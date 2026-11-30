@@ -35,6 +35,11 @@ struct FakeForge {
     unreachable: bool,
     /// When set, the forge refuses to enable auto-merge.
     refuse_auto_merge: bool,
+    /// When set, someone else (as the cleanup workflow does) deletes the
+    /// branch on the remote just before this forge is asked to.
+    delete_concurrently: bool,
+    /// When set, deleting a remote branch fails and leaves it there.
+    refuse_delete: bool,
 }
 
 impl FakeForge {
@@ -155,6 +160,13 @@ impl Forge for FakeForge {
 
     fn delete_remote_branch(&mut self, branch: &str, expected_tip: &str) -> Result<(), String> {
         self.calls.push(format!("delete_remote_branch {branch}"));
+        if self.refuse_delete {
+            return Err("the remote refused the deletion".to_string());
+        }
+        if self.delete_concurrently {
+            self.git
+                .delete_remote_branch(&self.checkout, REMOTE, branch, expected_tip)?;
+        }
         self.git
             .delete_remote_branch(&self.checkout, REMOTE, branch, expected_tip)
     }
@@ -307,6 +319,8 @@ impl Fixture {
                 calls: Vec::new(),
                 unreachable: false,
                 refuse_auto_merge: false,
+                delete_concurrently: false,
+                refuse_delete: false,
             },
             runner,
             root,
@@ -1957,4 +1971,33 @@ fn status_reports_tasks_and_the_worktrees_of_others() {
         .saying("task beta  ")
         .saying("cannot be read: git status")
         .saying("1 part of this report could not be read");
+}
+
+#[test]
+fn finish_takes_a_remote_branch_deleted_meanwhile_as_deleted() {
+    let mut fx = Fixture::new();
+    let main = fx.main.clone();
+    fx.merged_task("alpha");
+    // The cleanup workflow deletes the branch between the look and the
+    // deletion: this deletion loses the race and finds what it was for.
+    fx.forge.delete_concurrently = true;
+    fx.agent(&main, &["finish", "--task", "alpha"])
+        .ended(0)
+        .saying("remote branch: task/alpha was deleted on origin meanwhile, by someone else")
+        .saying("task alpha is finished");
+    assert_eq!(fx.remote_tip("task/alpha"), None);
+}
+
+#[test]
+fn finish_stops_when_a_remote_branch_it_cannot_delete_is_still_there() {
+    let mut fx = Fixture::new();
+    let main = fx.main.clone();
+    let task = fx.merged_task("alpha");
+    fx.forge.refuse_delete = true;
+    fx.agent(&main, &["finish", "--task", "alpha"])
+        .ended(1)
+        .saying("the remote refused the deletion")
+        .saying("not attempted: remove the worktree; delete the local branch");
+    assert_eq!(fx.remote_tip("task/alpha"), Some(task.head.clone()));
+    fx.assert_kept("alpha", &task.head);
 }
