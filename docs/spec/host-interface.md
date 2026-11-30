@@ -187,7 +187,8 @@ instead.
   written twice in one mapping. Keys keep their order. `<<` is an ordinary
   key: there are no merge keys.
 - An alias repeats the value its anchor names. A text may describe at most
-  1 000 000 values, counting what aliases repeat, nested at most 128 deep.
+  1 000 000 values, counting what aliases repeat, nested at most 128 deep,
+  and aliases may add at most 16 MiB of text to it.
 - Of tags, the ones of the core schema are accepted (`!!str` makes a string
   of any scalar). Any other tag is an error: a tag names an application
   type, and Prio constructs none.

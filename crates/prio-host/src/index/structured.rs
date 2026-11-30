@@ -28,6 +28,11 @@ pub const MAX_DEPTH: usize = 128;
 /// the reader stops long before that.
 pub const MAX_VALUES: usize = 1_000_000;
 
+/// How many bytes of text aliases may add to a YAML text, counting the copies
+/// kept for them. The count of values does not bound memory by itself: one
+/// long string is one value, and every alias to it repeats all of its bytes.
+pub const MAX_ALIAS_BYTES: usize = 16 << 20;
+
 /// The longest path a scalar is recorded with, in characters. A longer one
 /// is cut and ends in `…`.
 pub const MAX_PATH_CHARS: usize = 1_000;
@@ -414,6 +419,8 @@ struct Open {
     size: usize,
     /// How many of them are scalars.
     scalars: usize,
+    /// How many bytes of text its keys and scalars hold so far.
+    bytes: usize,
     /// How deeply collections nest inside it so far.
     inner_depth: usize,
 }
@@ -424,15 +431,10 @@ enum OpenKind {
     Mapping(Map<String, Json>, Option<String>),
 }
 
-/// A finished value that carries an anchor, with what an alias to it adds:
-/// how many values, how many scalars among them, and how many levels of
-/// nesting.
-#[derive(Clone)]
+/// A finished value that carries an anchor, with what an alias to it adds.
 struct Anchored {
     value: Json,
-    size: usize,
-    scalars: usize,
-    depth: usize,
+    part: Part,
 }
 
 struct YamlBuilder<'r> {
@@ -440,11 +442,26 @@ struct YamlBuilder<'r> {
     anchors: HashMap<usize, Anchored>,
     recorder: &'r mut Recorder,
     values: usize,
+    /// Bytes of text in the values built so far, counting every copy.
+    bytes: usize,
+    /// How many bytes that may come to: the text, and what aliases add.
+    bytes_allowed: usize,
     root: Option<Json>,
     documents: usize,
 }
 
 impl YamlBuilder<'_> {
+    /// Accounts for bytes of text that are about to be built or copied.
+    fn charge(&mut self, bytes: usize, line: usize) -> Result<(), String> {
+        self.bytes = self.bytes.saturating_add(bytes);
+        if self.bytes > self.bytes_allowed {
+            return Err(format!(
+                "line {line}: aliases add more than {MAX_ALIAS_BYTES} bytes to the text"
+            ));
+        }
+        Ok(())
+    }
+
     fn count(&mut self, values: usize, line: usize) -> Result<(), String> {
         self.values += values;
         if self.values > MAX_VALUES {
@@ -523,13 +540,16 @@ impl YamlBuilder<'_> {
                         }
                     };
                     *key = Some(name);
-                    // A key is part of its mapping, not a value in it.
+                    // A key is part of its mapping, not a value in it: it
+                    // adds its text and nothing else.
+                    open.bytes += part.bytes;
                     return Ok(());
                 }
             },
         }
         open.size += part.size;
         open.scalars += part.scalars;
+        open.bytes += part.bytes;
         open.inner_depth = open.inner_depth.max(part.depth);
         Ok(())
     }
@@ -547,22 +567,24 @@ impl YamlBuilder<'_> {
             }
             Event::Scalar(text, style, anchor, tag) => {
                 self.count(1, line)?;
+                self.charge(text.len(), line)?;
                 let key = self.at_key();
                 let value = scalar_value(&text, style, tag.as_deref(), key)
                     .map_err(|message| format!("line {line}: {message}"))?;
                 let part = Part {
                     size: 1,
                     scalars: 1,
+                    bytes: text.len(),
                     depth: 0,
                 };
                 if anchor != 0 {
+                    // The copy kept for the aliases to come is paid for.
+                    self.charge(part.bytes, line)?;
                     self.anchors.insert(
                         anchor,
                         Anchored {
                             value: value.clone(),
-                            size: part.size,
-                            scalars: part.scalars,
-                            depth: part.depth,
+                            part,
                         },
                     );
                 }
@@ -574,23 +596,26 @@ impl YamlBuilder<'_> {
                 self.add(value, part, line)?;
             }
             Event::Alias(anchor) => {
-                let anchored = self.anchors.get(&anchor).cloned().ok_or_else(|| {
-                    format!("line {line}: an alias to a value that is not complete yet")
-                })?;
-                self.fits(anchored.depth, line)?;
-                self.count(anchored.size, line)?;
+                // What an alias would repeat is measured, and refused,
+                // before anything is copied.
+                let part = self
+                    .anchors
+                    .get(&anchor)
+                    .map(|anchored| anchored.part)
+                    .ok_or_else(|| {
+                        format!("line {line}: an alias to a value that is not complete yet")
+                    })?;
+                self.fits(part.depth, line)?;
+                self.count(part.size, line)?;
+                self.charge(part.bytes, line)?;
+                let value = self.anchors[&anchor].value.clone();
                 if !self.at_key() {
                     self.enter();
                     self.recorder
-                        .value(&anchored.value, Some(line as u32), Some(anchored.scalars));
+                        .value(&value, Some(line as u32), Some(part.scalars));
                     self.leave();
                 }
-                let part = Part {
-                    size: anchored.size,
-                    scalars: anchored.scalars,
-                    depth: anchored.depth,
-                };
-                self.add(anchored.value, part, line)?;
+                self.add(value, part, line)?;
             }
             Event::SequenceStart(_, tag) | Event::MappingStart(_, tag)
                 if tag.as_deref().is_some_and(|tag| !is_core_tag(tag)) =>
@@ -617,22 +642,22 @@ impl YamlBuilder<'_> {
                 let part = Part {
                     size: open.size,
                     scalars: open.scalars,
+                    bytes: open.bytes,
                     depth: open.inner_depth + 1,
                 };
                 self.leave();
                 if open.anchor != 0 {
                     // Keeping a copy for the aliases to come costs as much as
-                    // the value is large, and is paid from the same budget:
+                    // the value is large, and is paid from the same budgets:
                     // otherwise anchors on every level of a nest of large
                     // collections would copy them many times over for free.
-                    self.count(open.size, line)?;
+                    self.count(part.size, line)?;
+                    self.charge(part.bytes, line)?;
                     self.anchors.insert(
                         open.anchor,
                         Anchored {
                             value: value.clone(),
-                            size: part.size,
-                            scalars: part.scalars,
-                            depth: part.depth,
+                            part,
                         },
                     );
                 }
@@ -656,16 +681,21 @@ impl YamlBuilder<'_> {
             anchor,
             size: 1,
             scalars: 0,
+            bytes: 0,
             inner_depth: 0,
         });
         Ok(())
     }
 }
 
-/// What a finished value adds to the collection it goes into.
+/// What a finished value adds to the collection it goes into: how many
+/// values, how many scalars among them, how many bytes of text, and how many
+/// levels of nesting.
+#[derive(Clone, Copy)]
 struct Part {
     size: usize,
     scalars: usize,
+    bytes: usize,
     depth: usize,
 }
 
@@ -712,6 +742,9 @@ fn read_yaml(text: &str, recorder: &mut Recorder) -> Result<Json, String> {
         anchors: HashMap::new(),
         recorder,
         values: 0,
+        bytes: 0,
+        // The text's own scalars and keys never come to more than the text.
+        bytes_allowed: text.len().saturating_add(MAX_ALIAS_BYTES),
         root: None,
         documents: 0,
     };
@@ -903,6 +936,38 @@ mod tests {
             error.starts_with(&format!("line {}: ", MAX_DEPTH)),
             "{error}"
         );
+    }
+
+    #[test]
+    fn aliases_are_paid_for_in_bytes_as_well_as_values() {
+        // One string of a mebibyte is one value. A hundred aliases to it are
+        // a hundred values and a hundred mebibytes; they are refused before
+        // the copy that would cross the budget is made.
+        let long = "x".repeat(1 << 20);
+        let aliases = vec!["*a"; 100].join(", ");
+        let text = format!("a: &a {long}\nb: [{aliases}]\n");
+        let error = parse_yaml(&text).unwrap_err();
+        assert!(error.contains("bytes to the text"), "{error}");
+        assert!(leaves(Format::Yaml, &text, 10, 10).is_err());
+        // The same through keys: an anchored mapping with a long key, which
+        // has to be written as an explicit key.
+        let text = format!(
+            "m: &m\n  ? {long}\n  : 1\nb: [{}]\n",
+            vec!["*m"; 100].join(", ")
+        );
+        assert!(parse_yaml(&text).unwrap_err().contains("bytes to the text"));
+        // And through the copies kept for anchors on every level of a nest.
+        let mut nest = format!("v0: &v0 [{long}]\n");
+        for level in 1..40 {
+            nest.push_str(&format!("v{level}: &v{level} [*v{}]\n", level - 1));
+        }
+        assert!(parse_yaml(&nest).unwrap_err().contains("bytes to the text"));
+        // Aliases within the budget are read, and a long text without
+        // aliases is never refused for its size.
+        let few = format!("a: &a {}\nb: [*a, *a, *a]\n", "y".repeat(1 << 20));
+        assert_eq!(parse_yaml(&few).unwrap()["b"].as_array().unwrap().len(), 3);
+        let plain = format!("a: {}\nb: {}\n", "z".repeat(10 << 20), "w".repeat(10 << 20));
+        assert!(parse_yaml(&plain).is_ok());
     }
 
     #[test]

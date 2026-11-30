@@ -155,6 +155,7 @@ the document holds, because each of these is bounded:
 | Characters of one recorded name or path | 1 000 | It is cut and ends in `…` |
 | Nesting of values in YAML, TOML and JSON | 128 | The document is not read: `failed` |
 | Values one YAML text may describe, counting what aliases repeat | 1 000 000 | `failed` |
+| Bytes of text that aliases add to a YAML text, counting the copies kept for them | 16 MiB | `failed` |
 | Scopes (modules, `impl`s, traits) followed into each other in Rust | 64 | Deeper scopes are not read; the extract says so |
 | Nesting of lists and records, and of types, in a `.prio` document | 64 | The document has an error: `failed` |
 
