@@ -1,0 +1,42 @@
+# Change plan
+
+prio: 0.1
+namespace: example.engineering.change_plan
+description: Compare a desired set with an observed set without applying any change.
+
+## schema Request
+desired: [string]
+observed: [string]
+
+## schema Result
+create: [string]
+retain: [string]
+remove: [string]
+
+## subagent main
+version: 0.1.0
+purpose: Compare a desired set with an observed set without applying any change.
+entry: main
+input: Request
+output: Result
+
+## script main
+```lua
+function main(input)
+  local want, have = {}, {}
+  local create, retain, remove = {}, {}, {}
+  for _, name in ipairs(input.desired) do want[name] = true end
+  for _, name in ipairs(input.observed) do have[name] = true end
+  for name in pairs(want) do
+    if have[name] then table.insert(retain, name)
+    else table.insert(create, name) end
+  end
+  for name in pairs(have) do
+    if not want[name] then table.insert(remove, name) end
+  end
+  table.sort(create)
+  table.sort(retain)
+  table.sort(remove)
+  return {create = create, retain = retain, remove = remove}
+end
+```

@@ -1,0 +1,27 @@
+# Structured redaction
+
+prio: 0.1
+namespace: example.security.redaction
+description: Create a new allowlisted report instead of copying sensitive fields.
+
+## schema Request
+payload: string
+
+## schema Result
+id: string
+status: string
+
+## subagent main
+version: 0.1.0
+purpose: Create a new allowlisted report instead of copying sensitive fields.
+entry: main
+input: Request
+output: Result
+
+## script main
+```lua
+function main(input)
+  local value = parse.json(input.payload)
+  return {id = value.id, status = value.status}
+end
+```

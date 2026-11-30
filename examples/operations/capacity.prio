@@ -1,0 +1,44 @@
+# Capacity allocation
+
+prio: 0.1
+namespace: example.operations.capacity
+description: Allocate finite capacity to requests in priority order.
+
+## schema Job
+name: string
+units: integer
+
+## schema Request
+capacity: integer
+jobs: [Job]
+
+## schema Result
+accepted: [string]
+deferred: [string]
+remaining: integer
+
+## subagent main
+version: 0.1.0
+purpose: Allocate finite capacity to requests in priority order.
+entry: main
+input: Request
+output: Result
+
+## script main
+```lua
+function main(input)
+  local remaining = input.capacity
+  local accepted, deferred = {}, {}
+  assert(remaining >= 0)
+  for _, job in ipairs(input.jobs) do
+    assert(job.units > 0)
+    if job.units <= remaining then
+      table.insert(accepted, job.name)
+      remaining = remaining - job.units
+    else
+      table.insert(deferred, job.name)
+    end
+  end
+  return {accepted = accepted, deferred = deferred, remaining = remaining}
+end
+```

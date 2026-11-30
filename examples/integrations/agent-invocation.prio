@@ -1,0 +1,24 @@
+# Subagent invocation
+
+prio: 0.1
+namespace: example.integrations.agent_invocation
+description: Invoke one explicitly named synthetic worker through the host adapter.
+
+## schema Request
+text: string
+
+## subagent delegate
+version: 0.1.0
+purpose: Delegate a synthetic summarization request
+entry: main
+input: Request
+dependencies: [example.worker/summarise]
+capabilities:
+- subagent.invoke:example.worker/summarise
+
+## script main
+```lua
+function main(input)
+  return agent.invoke("example.worker/summarise", {text = input.text})
+end
+```

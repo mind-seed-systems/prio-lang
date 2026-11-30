@@ -1,0 +1,27 @@
+# YAML settings
+
+prio: 0.1
+namespace: example.data_processing.yaml_settings
+description: Extract a typed field from a synthetic YAML document.
+
+## schema Request
+document: string
+
+## schema Result
+name: string
+workers: integer
+
+## subagent main
+version: 0.1.0
+purpose: Extract a typed field from a synthetic YAML document.
+entry: main
+input: Request
+output: Result
+
+## script main
+```lua
+function main(input)
+  local config = parse.yaml(input.document)
+  return {name = config.service.name, workers = config.service.workers}
+end
+```

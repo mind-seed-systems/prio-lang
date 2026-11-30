@@ -1,0 +1,23 @@
+# Host output
+
+prio: 0.1
+namespace: example.host.output_report
+description: Write a synthetic JSON report into the explicitly selected output directory.
+
+## schema Request
+title: string
+count: integer
+
+## subagent write_report
+version: 0.1.0
+purpose: Write a sample report
+entry: main
+input: Request
+capabilities: [out.write]
+
+## script main
+```lua
+function main(input)
+  return out.write("summary.json", encode.json({title = input.title, count = input.count}, {pretty = true}))
+end
+```

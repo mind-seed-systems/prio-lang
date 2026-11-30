@@ -1,0 +1,42 @@
+# Authorization plan
+
+prio: 0.1
+namespace: example.security.authorization_plan
+description: Deny by default unless an action is both requested and granted.
+
+> This illustrates a policy decision over supplied strings, not the actual host authority check.
+## schema Request
+action: string
+requested: [string]
+granted: [string]
+
+## schema Result
+allowed: boolean
+reason: string
+
+## subagent main
+version: 0.1.0
+purpose: Deny by default unless an action is both requested and granted.
+entry: main
+input: Request
+output: Result
+
+## script main
+```lua
+local function contains(values, target)
+  for _, value in ipairs(values) do
+    if value == target then return true end
+  end
+  return false
+end
+
+function main(input)
+  if not contains(input.requested, input.action) then
+    return {allowed = false, reason = "not-requested"}
+  end
+  if not contains(input.granted, input.action) then
+    return {allowed = false, reason = "not-granted"}
+  end
+  return {allowed = true, reason = "intersection"}
+end
+```

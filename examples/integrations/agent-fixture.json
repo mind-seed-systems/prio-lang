@@ -1,0 +1,25 @@
+{
+  "note": "Synthetic adapter for the discovery and invocation examples; no live agent.",
+  "contracts": [
+    {
+      "namespace": "example.worker",
+      "name": "summarise",
+      "version": "1.0.0",
+      "purpose": "Summarise synthetic text",
+      "input": "Request",
+      "output": "Summary",
+      "capabilities": [],
+      "schemas": {
+        "Request": {"text": "string"},
+        "Summary": {"summary": "string"}
+      }
+    }
+  ],
+  "invocations": [
+    {
+      "name": "example.worker/summarise",
+      "input": {"text": "sample"},
+      "output": {"summary": "recorded sample summary"}
+    }
+  ]
+}

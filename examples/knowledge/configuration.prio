@@ -1,0 +1,31 @@
+# Typed configuration
+
+prio: 0.1
+namespace: example.knowledge.configuration
+description: Use nested schemas, optional fields, maps and extension fields.
+x-example: synthetic
+
+## schema Limits
+workers: integer
+timeout-seconds: number
+enabled: boolean
+
+## schema Profile
+name: string
+limits: Limits
+labels: {string}
+description: string?
+*: any
+
+## record profile.local : Profile
+name: local
+limits: {workers: 2, timeout-seconds: 10.5, enabled: true}
+labels: {environment: development, region: local}
+description: null
+x-origin: example
+
+## record profile.batch : Profile
+name: batch
+limits: {workers: 8, timeout-seconds: 60, enabled: true}
+labels: {environment: test}
+description: A synthetic batch profile.

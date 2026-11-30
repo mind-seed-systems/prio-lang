@@ -119,6 +119,12 @@ Without Nix you need rustc 1.95.0 (see `rust-toolchain.toml`), a C linker with
 a static C library, `bubblewrap` and `prlimit`. [docs/development.md](docs/development.md)
 has the details and the test commands.
 
+## Examples
+
+The [example corpus](examples/README.md) contains structured knowledge,
+index declarations, offline programs with expected results, and scoped host
+integration examples across several domains.
+
 ## Installing
 
 ```console

@@ -1,0 +1,14 @@
+# Structured configuration declaration
+
+prio: 0.1
+namespace: example.indexing.structured_config
+description: Select JSON, YAML and TOML with a bounded file size.
+
+## index configuration
+source: fs
+root: .
+include: [**/*.json, **/*.yaml, **/*.yml, **/*.toml]
+exclude: [**/secrets/**]
+extract: [text, structured]
+visibility: private
+max-file-bytes: 65536

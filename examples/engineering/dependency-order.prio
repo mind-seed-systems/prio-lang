@@ -1,0 +1,49 @@
+# Dependency ordering
+
+prio: 0.1
+namespace: example.engineering.dependency_order
+description: Build a deterministic dependency order or report a blocked graph.
+
+## schema Component
+name: string
+needs: [string]
+
+## schema Request
+components: [Component]
+
+## schema Result
+complete: boolean
+ordered: [string]
+remaining: integer
+
+## subagent main
+version: 0.1.0
+purpose: Build a deterministic dependency order or report a blocked graph.
+entry: main
+input: Request
+output: Result
+
+## script main
+```lua
+function main(input)
+  local done, order = {}, {}
+  while #order < #input.components do
+    local next_name = nil
+    for _, component in ipairs(input.components) do
+      if not done[component.name] then
+        local ready = true
+        for _, name in ipairs(component.needs) do
+          if not done[name] then ready = false end
+        end
+        if ready and (next_name == nil or component.name < next_name) then
+          next_name = component.name
+        end
+      end
+    end
+    if next_name == nil then break end
+    done[next_name] = true
+    table.insert(order, next_name)
+  end
+  return {complete = #order == #input.components, ordered = order, remaining = #input.components - #order}
+end
+```

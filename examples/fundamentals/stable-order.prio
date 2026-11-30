@@ -1,0 +1,32 @@
+# Stable sorting
+
+prio: 0.1
+namespace: example.fundamentals.stable_order
+description: Preserve original order within equal priorities.
+
+## schema Item
+name: string
+priority: integer
+
+## schema Request
+items: [Item]
+
+## schema Result
+order: [string]
+
+## subagent main
+version: 0.1.0
+purpose: Preserve original order within equal priorities.
+entry: main
+input: Request
+output: Result
+
+## script main
+```lua
+function main(input)
+  table.sort(input.items, function(a, b) return a.priority > b.priority end)
+  local order = {}
+  for _, item in ipairs(input.items) do table.insert(order, item.name) end
+  return {order = order}
+end
+```

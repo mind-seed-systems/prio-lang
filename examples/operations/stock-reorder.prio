@@ -1,0 +1,34 @@
+# Stock reorder
+
+prio: 0.1
+namespace: example.operations.stock_reorder
+description: Calculate reorder suggestions from stock and minimum thresholds.
+
+## schema Stock
+on-hand: integer
+minimum: integer
+target: integer
+
+## schema Request
+stock: Stock
+
+## schema Result
+reorder: boolean
+quantity: integer
+
+## subagent main
+version: 0.1.0
+purpose: Calculate reorder suggestions from stock and minimum thresholds.
+entry: main
+input: Request
+output: Result
+
+## script main
+```lua
+function main(input)
+  local stock = input.stock
+  assert(stock["on-hand"] >= 0 and stock.minimum >= 0 and stock.target >= stock.minimum)
+  local reorder = stock["on-hand"] < stock.minimum
+  return {reorder = reorder, quantity = reorder and stock.target - stock["on-hand"] or 0}
+end
+```

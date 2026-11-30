@@ -1,0 +1,22 @@
+# GitHub evidence read
+
+prio: 0.1
+namespace: example.integrations.github_read
+description: Read an explicitly authorized fictional repository's open work without writing.
+
+## subagent read_work
+version: 0.1.0
+purpose: Read open issues and pull requests
+entry: main
+capabilities:
+- github.read:example-org/sample-repo
+
+## script main
+```lua
+function main()
+  local repo = "example-org/sample-repo"
+  local issues = github.issues(repo, {state = "open"})
+  local pulls = github.pulls(repo, {state = "open"})
+  return {issues = #issues, pulls = #pulls}
+end
+```

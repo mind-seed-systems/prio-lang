@@ -1,0 +1,32 @@
+# Incident timeline
+
+prio: 0.1
+namespace: example.knowledge.incident_timeline
+description: Record incident observations and follow-up evidence without attributing unsupported causes.
+
+## schema Event
+at: timestamp
+kind: "observation" | "mitigation" | "verification"
+detail: string
+
+## schema Incident
+title: string
+state: "investigating" | "resolved"
+events: [Event]
+root-cause: string?
+
+## record event.alert : Event
+at: 2026-03-01T10:00:00Z
+kind: observation
+detail: Synthetic service latency exceeded its threshold.
+
+## record event.rollback : Event
+at: 2026-03-01T10:10:00Z
+kind: mitigation
+detail: Reverted a configuration change.
+
+## record incident.latency : Incident
+title: Sample latency incident
+state: investigating
+events: [@event.alert, @event.rollback]
+root-cause: null

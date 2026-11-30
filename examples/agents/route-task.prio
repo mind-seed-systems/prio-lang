@@ -1,0 +1,28 @@
+# Task routing
+
+prio: 0.1
+namespace: example.agents.route_task
+description: Route a typed task to an illustrative role without invoking another agent.
+
+## schema Request
+kind: "review" | "research" | "implementation"
+requires-approval: boolean
+
+## schema Result
+role: string
+dispatch: boolean
+
+## subagent main
+version: 0.1.0
+purpose: Route a typed task to an illustrative role without invoking another agent.
+entry: main
+input: Request
+output: Result
+
+## script main
+```lua
+function main(input)
+  local roles = {review = "reviewer", research = "researcher", implementation = "builder"}
+  return {role = roles[input.kind], dispatch = not input["requires-approval"]}
+end
+```

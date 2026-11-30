@@ -1,0 +1,38 @@
+# Closures
+
+prio: 0.1
+namespace: example.fundamentals.closures
+description: Capture independent mutable state inside a function.
+
+## schema Request
+start: integer
+step: integer
+
+## schema Result
+first: integer
+second: integer
+independent: integer
+
+## subagent main
+version: 0.1.0
+purpose: Capture independent mutable state inside a function.
+entry: main
+input: Request
+output: Result
+
+## script main
+```lua
+local function counter(start, step)
+  local value = start
+  return function()
+    value = value + step
+    return value
+  end
+end
+
+function main(input)
+  local a = counter(input.start, input.step)
+  local b = counter(input.start, input.step)
+  return {first = a(), second = a(), independent = b()}
+end
+```

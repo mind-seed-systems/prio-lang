@@ -1,0 +1,29 @@
+# Work record
+
+prio: 0.1
+namespace: example.knowledge.task_contract
+description: Describe a bounded task and its acceptance evidence as data.
+
+## schema Criterion
+text: string
+state: "pending" | "passed" | "failed"
+
+## schema Task
+title: string
+scope: [string]
+excluded: [string]
+criteria: [Criterion]
+
+## record criterion.check : Criterion
+text: The example checks against the current grammar.
+state: pending
+
+## record criterion.review : Criterion
+text: Synthetic inputs and expected outputs are documented.
+state: pending
+
+## record task.sample : Task
+title: Document the sample workflow
+scope: [Examples, Tests]
+excluded: [Deployment, Live credentials]
+criteria: [@criterion.check, @criterion.review]

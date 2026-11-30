@@ -1,0 +1,20 @@
+# Capability denial
+
+prio: 0.1
+namespace: example.host.capability_denial
+description: Catch a denied clock request instead of treating it as success.
+
+## subagent read_or_defer
+version: 0.1.0
+purpose: Demonstrate host denial
+entry: main
+capabilities: [clock]
+
+## script main
+```lua
+function main()
+  local ok, result = pcall(function() return clock.now() end)
+  if ok then return {available = true, time = result.iso} end
+  return {available = false, kind = result.kind}
+end
+```

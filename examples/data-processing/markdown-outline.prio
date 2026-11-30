@@ -1,0 +1,28 @@
+# Markdown outline
+
+prio: 0.1
+namespace: example.data_processing.markdown_outline
+description: Extract heading anchors and links while ignoring fenced code.
+
+## schema Request
+document: string
+
+## schema Result
+headings: integer
+links: integer
+first-anchor: string
+
+## subagent main
+version: 0.1.0
+purpose: Extract heading anchors and links while ignoring fenced code.
+entry: main
+input: Request
+output: Result
+
+## script main
+```lua
+function main(input)
+  local outline = parse.markdown(input.document)
+  return {headings = #outline.headings, links = #outline.links, ["first-anchor"] = outline.headings[1].anchor}
+end
+```

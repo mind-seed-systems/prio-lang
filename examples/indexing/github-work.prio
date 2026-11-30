@@ -1,0 +1,14 @@
+# GitHub work declaration
+
+prio: 0.1
+namespace: example.indexing.github_work
+description: Describe a fictional repository's work evidence without making network calls.
+
+## index work
+source: github
+owner: example-org
+repos: [sample-repo]
+work: [issues, pulls, branches, runs, releases, milestones]
+include: [README.md, docs/**]
+extract: [text, markdown]
+visibility: private

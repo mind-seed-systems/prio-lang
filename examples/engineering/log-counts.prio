@@ -1,0 +1,36 @@
+# Log counts
+
+prio: 0.1
+namespace: example.engineering.log_counts
+description: Count synthetic severity-prefixed log entries and flag malformed lines.
+
+## schema Request
+lines: [string]
+
+## schema Result
+errors: integer
+warnings: integer
+info: integer
+unknown: integer
+
+## subagent main
+version: 0.1.0
+purpose: Count synthetic severity-prefixed log entries and flag malformed lines.
+entry: main
+input: Request
+output: Result
+
+## script main
+```lua
+function main(input)
+  local counts = {errors = 0, warnings = 0, info = 0, unknown = 0}
+  for _, line in ipairs(input.lines) do
+    local level = string.match(line, "^(%u+) ")
+    if level == "ERROR" then counts.errors = counts.errors + 1
+    elseif level == "WARN" then counts.warnings = counts.warnings + 1
+    elseif level == "INFO" then counts.info = counts.info + 1
+    else counts.unknown = counts.unknown + 1 end
+  end
+  return counts
+end
+```
