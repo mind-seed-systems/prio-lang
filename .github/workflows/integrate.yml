@@ -1,0 +1,117 @@
+name: Integrate
+
+# The integration policy, docs/development.md#integration: "Which pull
+# requests are integrated automatically".
+#
+# Integrating is the author's decision. `cargo xtask agent submit` labels a
+# pull request `integrate` and enables auto-merge with the author's own
+# credentials, for the head it pushed; GitHub then adds the pull request to
+# the merge queue once the required check `verify` has passed on that head.
+#
+# This workflow holds only the repository's token, and it can only take that
+# decision back: when a pull request stops being eligible (the label is
+# removed, it becomes a draft, its base is changed), it disables auto-merge
+# and, if the pull request is already queued, asks for it to be taken out of
+# the queue. It never enables anything, so nobody can get a pull request
+# merged through it who could not merge it themselves.
+#
+# The job reads the event and the pull request, and calls the API. It checks
+# out nothing, so no code from a pull request runs with this token. Whatever
+# comes from the event reaches the script through the environment and is
+# never substituted into the script.
+on:
+  pull_request:
+    types:
+      - unlabeled
+      - converted_to_draft
+      - edited
+
+# Disabling auto-merge needs `pull-requests: write`. Taking a pull request
+# out of the merge queue is refused with that alone ("Resource not
+# accessible by integration", observed on this repository) and needs
+# `contents: write`, as merging does. The job uses it for nothing else.
+permissions:
+  contents: write
+  pull-requests: write
+
+# One run at a time for a pull request, in the order of its events.
+concurrency:
+  group: integrate-${{ github.event.pull_request.number }}
+  cancel-in-progress: false
+
+jobs:
+  integrate:
+    name: integrate
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Take auto-merge back from a pull request that is not eligible
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_URL: ${{ github.event.pull_request.html_url }}
+          PR_ID: ${{ github.event.pull_request.node_id }}
+          HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
+          BASE_REPO: ${{ github.event.pull_request.base.repo.full_name }}
+          HEAD_REF: ${{ github.event.pull_request.head.ref }}
+        run: |
+          set -euo pipefail
+
+          # Where a pull request comes from is in the event. Whether it is
+          # open, a draft, labelled, based on main, set to merge or queued
+          # can have changed since the event, so those are read now: the
+          # decision is about the pull request as it is.
+          state="$(gh pr view "$PR_URL" --json state --jq .state)"
+          if [ "$state" != "OPEN" ]; then
+            echo "The pull request is $state: there is nothing to take back."
+            exit 0
+          fi
+          draft="$(gh pr view "$PR_URL" --json isDraft --jq '.isDraft | tostring')"
+          base="$(gh pr view "$PR_URL" --json baseRefName --jq .baseRefName)"
+          labelled="$(gh pr view "$PR_URL" --json labels --jq \
+            'any(.labels[]; .name | ascii_downcase == "integrate") | tostring')"
+          queued="$(gh api graphql -f id="$PR_ID" -f query='
+            query($id: ID!) {
+              node(id: $id) { ... on PullRequest { isInMergeQueue autoMergeRequest { enabledAt } } }
+            }' --jq '[(.data.node.isInMergeQueue | tostring), (.data.node.autoMergeRequest != null | tostring)] | join(" ")')"
+          read -r in_queue auto_merge <<<"$queued"
+
+          reasons=()
+          if [ "$HEAD_REPO" != "$BASE_REPO" ]; then
+            reasons+=("its head is not a branch of this repository")
+          fi
+          case "$HEAD_REF" in
+            task/*) ;;
+            *) reasons+=("its head is not a task/* branch") ;;
+          esac
+          if [ "$base" != "main" ]; then
+            reasons+=("it does not go into main")
+          fi
+          if [ "$draft" != "false" ]; then
+            reasons+=("it is a draft")
+          fi
+          if [ "$labelled" != "true" ]; then
+            reasons+=("it does not carry the label integrate")
+          fi
+
+          if [ "${#reasons[@]}" -eq 0 ]; then
+            echo "Eligible: whether it is integrated is its author's decision; nothing to take back."
+            exit 0
+          fi
+          printf 'Not eligible: %s.\n' "${reasons[@]}"
+
+          if [ "$auto_merge" = "true" ]; then
+            if gh pr merge --disable-auto "$PR_URL"; then
+              echo "Auto-merge is disabled."
+            else
+              echo "::warning::Auto-merge could not be disabled; the pull request may still be merged."
+            fi
+          fi
+          if [ "$in_queue" = "true" ]; then
+            if gh api graphql -f id="$PR_ID" -f query='
+              mutation($id: ID!) { dequeuePullRequest(input: {id: $id}) { clientMutationId } }' >/dev/null; then
+              echo "The pull request is taken out of the merge queue."
+            else
+              echo "::warning::The pull request could not be taken out of the merge queue and may still be merged; take it out by hand."
+            fi
+          fi

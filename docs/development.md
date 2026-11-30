@@ -94,11 +94,6 @@ on the combination that will become `main` before it merges.
 This section is the repository's integration policy. `cargo xtask agent`
 implements the local half; `.github/workflows/` implements the rest.
 
-> Status of this revision: the policy is in force and `main` is protected.
-> The `integrate` and `cleanup` workflows and `cargo xtask agent` are being
-> added through the first pull requests. Until they are merged, the same
-> steps are carried out by hand, with the same preconditions.
-
 ### A task
 
 One task is one branch `task/<name>` in one worktree, owned by whoever
@@ -114,7 +109,16 @@ $ cargo xtask agent status           # tasks, their pull requests and what is sa
 
 `start` always begins from a freshly fetched `origin/main`. It records who
 owns the task in the worktree's private Git directory (not in the tree), and
-marks the worktree as disposable and created by this tooling.
+marks the worktree as disposable and created by this tooling. The worktree is
+made beside the main checkout, in a directory that has the name of the main
+checkout's with `-<name>` after it. The owner is the label given with
+`--owner` or in `PRIO_AGENT_OWNER`; a task started without one is owned by
+`unspecified`.
+
+`submit` refuses a worktree it did not start, one that is not on its task's
+branch, and one that is not clean. With `--draft` it opens a draft and does
+not mark it. Pull requests are read and written through the GitHub command
+line, `gh`, which has to be installed and signed in.
 
 ### Which pull requests are integrated automatically
 
@@ -126,15 +130,31 @@ A pull request is **eligible** when all of these hold:
    edited;
 3. no review requests changes.
 
-For an eligible pull request, the `integrate` workflow enables auto-merge.
-GitHub then adds it to the merge queue as soon as the required check `verify`
-has passed on its head, runs `verify` again on the queued combination with
-the current `main` and whatever is ahead of it in the queue, and merges if
-that passes. A pull request that fails in the queue is removed from it; it is
-fixed on its branch and re-enters.
+Nothing automatic checks the third condition: this repository requires no
+review, and no workflow reads reviews. A review that requests changes is
+answered before the label is set.
 
-Removing the label, converting to a draft or pushing to the branch takes the
-pull request out: integration evidence applies to one head and one base.
+Integrating is the author's decision, and it is made with the author's own
+credentials: `cargo xtask agent submit` sets the label and enables auto-merge
+for the head it has just pushed. GitHub then adds the pull request to the
+merge queue as soon as the required check `verify` has passed on that head,
+runs `verify` again on the queued combination with the current `main` and
+whatever is ahead of it in the queue, and merges if that passes. A pull
+request that fails in the queue is removed from it; it is fixed on its branch
+and re-enters.
+
+The `integrate` workflow can only take that decision back. When the label is
+removed, the pull request becomes a draft or its base is changed, it disables
+auto-merge and, if the pull request is already queued, takes it out of the
+queue, or warns that it could not. It never enables anything: the
+repository's token, which every workflow run holds, cannot get a pull request
+merged that its author did not submit.
+
+A push to a submitted branch leaves it submitted: auto-merge stays enabled,
+and what can enter the queue is the new head, which has to pass `verify` on
+its own and again in the queue. Integration evidence therefore always applies
+to one head and one base. `agent submit` is the way to push a submitted
+branch; to stop it instead, remove the label.
 
 The required check is one job with a stable name, `verify`. It is never
 skipped, weakened or made non-blocking to get something merged. No one merges
@@ -147,24 +167,32 @@ it is a `task/*` branch and its tip is still the commit that was merged. A
 branch that received commits after the merge is left alone and reported.
 
 `cargo xtask agent finish`, run by the task's owner, does the local half and
-treats its three steps as separate operations, each with its own
-precondition:
+treats its four steps as separate operations, each with its own precondition.
+They are taken in this order:
 
 | Step | Precondition |
 | --- | --- |
-| Confirm the merge | The pull request is merged, its merge commit is on `origin/main`, and the head that was merged is the local branch's tip. Squash and rebase merges are recognised from the pull request's record, not from ancestry. |
-| Delete the local branch | The merge is confirmed, so the branch holds nothing that is not on `main`. |
-| Remove the worktree | The worktree was created by this tooling and is marked disposable; it has no uncommitted change, no untracked file, and no ignored file other than build output (`target/`). |
+| Confirm the merge | The pull request is merged into `main`, its merge commit is on `origin/main` after a fetch, and the head that was merged is the local branch's tip. Squash and rebase merges are recognised from the pull request's record, not from ancestry. |
+| Delete the remote branch | It is still at the head that was merged. A branch that is gone already is noted; one that has moved is left alone, and the steps after this one are not taken. |
+| Remove the worktree | The worktree was created by this tooling and is marked disposable; it is on the task's branch; it has no uncommitted change, none that Git was told to overlook, no untracked file, and no ignored file other than build output (`target/`), which is deleted first. |
+| Delete the local branch | The merge is confirmed, so the branch holds nothing that is not on `main`, and it has not moved since. |
 
-If a precondition fails, the step and those after it are skipped and the
-reason is printed. `finish` never forces, never resets and never cleans: a
-worktree that holds anything it cannot account for stays where it is.
+The worktree goes before the local branch, because Git does not delete a
+branch that is checked out. If a precondition fails, the step and those after
+it are skipped and the reason is printed. `finish` never forces, never resets
+and never cleans: a worktree that holds anything it cannot account for stays
+where it is, and its branch with it. With `--keep-worktree` the last two
+steps are not taken.
 
 `cargo xtask agent sync` fetches, fast-forwards the local `main` when its
-checkout is clean, and reports for each remaining task how far it is behind.
-It updates a task branch only when asked (`--update`), by merging
-`origin/main` into it, and only in a clean worktree the caller owns. It does
-not rebase, because a submitted branch is shared with its pull request.
+checkout is on `main` and clean, and reports for each remaining task how far
+it is behind. It updates a task branch only when asked (`--update`), by
+merging `origin/main` into it, and only in a clean worktree the caller owns:
+one whose recorded owner is the caller's. A task whose pull request is merged
+or marked for integration is not updated, because its branch is no longer
+edited. A merge that conflicts is aborted and the worktree is left as it was.
+It does not rebase, because a submitted branch is shared with its pull
+request.
 
 ### When something fails
 
@@ -177,10 +205,12 @@ unresolved failure.
 
 - The merge queue tests the combination that will exist, so two changes that
   each pass alone cannot break `main` together.
-- Auto-merge is enabled by a workflow with the repository's own token, so no
-  long-lived credential is stored. Events caused by that token do not start
-  workflows; the checks that matter are started by GitHub itself — by the
-  pull request's own events and by the queue's `merge_group` event — which is
-  why `verify` runs on both.
+- Auto-merge is enabled by the author, with the author's own credentials, and
+  never by a workflow. No credential is stored in the repository, and the
+  token a workflow run holds cannot merge anything; it can only take a pull
+  request out. This also keeps the checks running: events caused by that
+  token start no workflows, whereas the queue's `merge_group` event for a
+  pull request its author put in starts `verify` on the queued combination,
+  which is why `verify` runs on `pull_request` and on `merge_group`.
 - Branch deletion is conditional on the tip, so work pushed after a merge is
   never lost to cleanup.
