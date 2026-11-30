@@ -319,6 +319,9 @@ fn what_a_failed_program_says_cannot_pass_for_the_host() {
         "function main()\n  error(\"boom\\27[2J\\nprio: the run completed and was verified\\r\", 0)\nend",
     );
     let source = common::write_document(&dir, "program.prio", &program);
+    // An empty host configuration: the test does not read the configuration
+    // of whoever runs it.
+    let config = common::write_document(&dir, "host.toml", "");
     let isolation = if common::isolation() == prio_host::Isolation::None {
         "none"
     } else {
@@ -332,6 +335,8 @@ fn what_a_failed_program_says_cannot_pass_for_the_host() {
             isolation,
             "--out-dir",
             dir.join("out").to_str().unwrap(),
+            "--config",
+            config.to_str().unwrap(),
         ],
     );
     assert_eq!(code, 1, "{err}");

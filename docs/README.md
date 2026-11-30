@@ -7,6 +7,7 @@
 | [spec/host-interface.md](spec/host-interface.md) | The boundary between a program and its host: protocol, values, capabilities, isolation, functions |
 | [architecture.md](architecture.md) | The pipeline, the crates, the artifacts, what is and is not guaranteed |
 | [diagnostics.md](diagnostics.md) | Every diagnostic code |
+| [host-configuration.md](host-configuration.md) | The host configuration file: database connections and standing grants |
 | [data-handling.md](data-handling.md) | What is public, what is private, how the line is kept |
 | [orin.md](orin.md) | Subagents and the state of Orin integration |
 | [development.md](development.md) | Building, testing, the agent workflow and automatic integration |

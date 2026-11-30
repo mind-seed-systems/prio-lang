@@ -10,43 +10,118 @@ on the Rust standard library only.
 | Crate | Version | Licence |
 | --- | --- | --- |
 | `arraydeque` | 0.5.1 | MIT/Apache-2.0 |
+| `async-trait` | 0.1.92 | MIT OR Apache-2.0 |
+| `base64` | 0.22.1 | MIT OR Apache-2.0 |
 | `bitflags` | 2.13.2 | MIT OR Apache-2.0 |
 | `block-buffer` | 0.10.4 | MIT OR Apache-2.0 |
+| `block-buffer` | 0.12.1 | MIT OR Apache-2.0 |
+| `bumpalo` | 3.20.4 | MIT OR Apache-2.0 |
+| `byteorder` | 1.5.0 | Unlicense OR MIT |
+| `bytes` | 1.12.2 | MIT |
 | `cfg-if` | 1.0.5 | MIT OR Apache-2.0 |
+| `chacha20` | 0.10.2 | MIT OR Apache-2.0 |
+| `cmov` | 0.5.4 | Apache-2.0 OR MIT |
+| `const-oid` | 0.10.3 | Apache-2.0 OR MIT |
 | `cpufeatures` | 0.2.17 | MIT OR Apache-2.0 |
+| `cpufeatures` | 0.3.1 | MIT OR Apache-2.0 |
 | `crypto-common` | 0.1.7 | MIT OR Apache-2.0 |
+| `crypto-common` | 0.2.2 | MIT OR Apache-2.0 |
+| `ctutils` | 0.4.8 | Apache-2.0 OR MIT |
+| `deranged` | 0.5.9 | MIT OR Apache-2.0 |
 | `digest` | 0.10.7 | MIT OR Apache-2.0 |
+| `digest` | 0.11.3 | MIT OR Apache-2.0 |
 | `equivalent` | 1.0.3 | Apache-2.0 OR MIT |
 | `errno` | 0.3.15 | MIT OR Apache-2.0 |
+| `fallible-iterator` | 0.2.0 | MIT/Apache-2.0 |
 | `foldhash` | 0.2.0 | Zlib |
+| `futures-channel` | 0.3.34 | MIT OR Apache-2.0 |
+| `futures-core` | 0.3.34 | MIT OR Apache-2.0 |
+| `futures-sink` | 0.3.34 | MIT OR Apache-2.0 |
+| `futures-task` | 0.3.34 | MIT OR Apache-2.0 |
+| `futures-util` | 0.3.34 | MIT OR Apache-2.0 |
 | `generic-array` | 0.14.7 | MIT |
+| `getrandom` | 0.4.3 | MIT OR Apache-2.0 |
 | `hashbrown` | 0.17.2 | MIT OR Apache-2.0 |
+| `hmac` | 0.13.0 | MIT OR Apache-2.0 |
+| `hybrid-array` | 0.4.15 | MIT OR Apache-2.0 |
 | `indexmap` | 2.14.2 | Apache-2.0 OR MIT |
 | `itoa` | 1.0.19 | MIT OR Apache-2.0 |
+| `js-sys` | 0.3.107 | MIT OR Apache-2.0 |
 | `libc` | 0.2.191 | MIT OR Apache-2.0 |
+| `libredox` | 0.1.25 | MIT |
 | `linux-raw-sys` | 0.12.1 | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT |
+| `lock_api` | 0.4.14 | MIT OR Apache-2.0 |
+| `log` | 0.4.35 | MIT OR Apache-2.0 |
+| `md-5` | 0.11.0 | MIT OR Apache-2.0 |
 | `memchr` | 2.8.3 | Unlicense OR MIT |
+| `mio` | 1.2.5 | MIT |
+| `num-conv` | 0.2.2 | MIT OR Apache-2.0 |
+| `objc2-core-foundation` | 0.3.2 | Zlib OR Apache-2.0 OR MIT |
+| `objc2-system-configuration` | 0.3.2 | Zlib OR Apache-2.0 OR MIT |
+| `parking_lot` | 0.12.5 | MIT OR Apache-2.0 |
+| `parking_lot_core` | 0.9.12 | MIT OR Apache-2.0 |
+| `percent-encoding` | 2.3.2 | MIT OR Apache-2.0 |
+| `phf` | 0.13.1 | MIT |
+| `phf_shared` | 0.13.1 | MIT |
+| `pin-project-lite` | 0.2.18 | Apache-2.0 OR MIT |
+| `postgres` | 0.19.14 | MIT OR Apache-2.0 |
+| `postgres-protocol` | 0.6.12 | MIT OR Apache-2.0 |
+| `postgres-types` | 0.2.14 | MIT OR Apache-2.0 |
+| `powerfmt` | 0.2.1 | MIT OR Apache-2.0 |
 | `proc-macro2` | 1.0.107 | MIT OR Apache-2.0 |
 | `quote` | 1.0.47 | MIT OR Apache-2.0 |
+| `r-efi` | 6.0.0 | MIT OR Apache-2.0 OR LGPL-2.1-or-later |
+| `rand` | 0.10.4 | MIT OR Apache-2.0 |
+| `rand_core` | 0.10.1 | MIT OR Apache-2.0 |
+| `redox_syscall` | 0.5.18 | MIT |
 | `rustix` | 1.1.6 | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT |
+| `rustversion` | 1.0.23 | MIT OR Apache-2.0 |
 | `saphyr-parser` | 0.4.1 | MIT OR Apache-2.0 |
+| `scopeguard` | 1.2.0 | MIT OR Apache-2.0 |
 | `serde` | 1.0.229 | MIT OR Apache-2.0 |
 | `serde_core` | 1.0.229 | MIT OR Apache-2.0 |
 | `serde_derive` | 1.0.229 | MIT OR Apache-2.0 |
 | `serde_json` | 1.0.154 | MIT OR Apache-2.0 |
 | `serde_spanned` | 1.1.3 | MIT OR Apache-2.0 |
 | `sha2` | 0.10.9 | MIT OR Apache-2.0 |
+| `sha2` | 0.11.2 | MIT OR Apache-2.0 |
+| `siphasher` | 1.0.4 | MIT OR Apache-2.0 |
+| `slab` | 0.4.12 | MIT |
+| `smallvec` | 1.16.6 | MIT OR Apache-2.0 |
+| `socket2` | 0.6.5 | MIT OR Apache-2.0 |
+| `stringprep` | 0.1.5 | MIT/Apache-2.0 |
 | `syn` | 3.0.10 | MIT OR Apache-2.0 |
 | `thiserror` | 2.0.21 | MIT OR Apache-2.0 |
 | `thiserror-impl` | 2.0.21 | MIT OR Apache-2.0 |
+| `time` | 0.3.55 | MIT OR Apache-2.0 |
+| `time-core` | 0.1.9 | MIT OR Apache-2.0 |
+| `tinyvec` | 1.13.3 | Zlib OR Apache-2.0 OR MIT |
+| `tokio` | 1.54.1 | MIT |
+| `tokio-postgres` | 0.7.18 | MIT OR Apache-2.0 |
+| `tokio-util` | 0.7.20 | MIT |
 | `toml` | 1.2.3+spec-1.1.0 | MIT OR Apache-2.0 |
 | `toml_datetime` | 1.1.3+spec-1.1.0 | MIT OR Apache-2.0 |
 | `toml_parser` | 1.1.7+spec-1.1.0 | MIT OR Apache-2.0 |
 | `toml_writer` | 1.2.0+spec-1.1.0 | MIT OR Apache-2.0 |
 | `typenum` | 1.20.1 | MIT OR Apache-2.0 |
+| `unicode-bidi` | 0.3.18 | MIT OR Apache-2.0 |
 | `unicode-ident` | 1.0.27 | (MIT OR Apache-2.0) AND Unicode-3.0 |
+| `unicode-normalization` | 0.1.26 | (MIT OR Apache-2.0) AND Unicode-3.0 |
+| `unicode-properties` | 0.1.5 | (MIT OR Apache-2.0) AND Unicode-3.0 |
+| `uuid` | 1.29.3 | Apache-2.0 OR MIT |
 | `version_check` | 0.9.5 | MIT/Apache-2.0 |
+| `wasi` | 0.11.1+wasi-snapshot-preview1 | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT |
+| `wasi` | 0.14.7+wasi-0.2.4 | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT |
+| `wasip2` | 1.0.4+wasi-0.2.12 | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT |
+| `wasite` | 1.0.2 | Apache-2.0 OR BSL-1.0 OR MIT |
+| `wasm-bindgen` | 0.2.130 | MIT OR Apache-2.0 |
+| `wasm-bindgen-macro` | 0.2.130 | MIT OR Apache-2.0 |
+| `wasm-bindgen-macro-support` | 0.2.130 | MIT OR Apache-2.0 |
+| `wasm-bindgen-shared` | 0.2.130 | MIT OR Apache-2.0 |
+| `web-sys` | 0.3.107 | MIT OR Apache-2.0 |
+| `whoami` | 2.1.3 | Apache-2.0 OR BSL-1.0 OR MIT |
 | `windows-link` | 0.2.1 | MIT OR Apache-2.0 |
 | `windows-sys` | 0.61.2 | MIT OR Apache-2.0 |
 | `winnow` | 1.0.5 | MIT |
+| `wit-bindgen` | 0.57.1 | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT |
 | `zmij` | 1.0.23 | MIT |

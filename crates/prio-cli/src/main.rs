@@ -30,6 +30,8 @@ Options of run:
   --input-file <path>        Read the input value from a JSON file
   --grant <capability>       Grant a capability to the run (repeatable)
   --grant-requested          Grant every capability the contract requests
+  --config <path>            The host configuration: database connections and standing grants
+                             (default: $XDG_CONFIG_HOME/prio/host.toml, if it exists)
   --isolation <bwrap|none>   How the program is confined (default: bwrap)
   --timeout <seconds>        Wall-clock limit
   --out <dir>                Directory for documents the program writes

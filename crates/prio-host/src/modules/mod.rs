@@ -1,6 +1,7 @@
 //! Host modules: the implementations of the host interface.
 
 pub mod core;
+pub mod db;
 pub mod github;
 
 use std::path::PathBuf;
@@ -22,6 +23,9 @@ pub struct Context<'a> {
     pub out_dir: Option<&'a PathBuf>,
     /// Number of database transactions open in this run.
     pub open_transactions: &'a mut usize,
+    /// Set when the run is to stop: it was cancelled, or its time is up. A
+    /// module in the middle of something long gives it up and fails the call
+    /// with the kind `cancelled`.
     pub cancel: &'a Arc<AtomicBool>,
 }
 

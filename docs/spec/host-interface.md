@@ -16,8 +16,9 @@ the host does not hand it.
 | --- | --- |
 | Protocol, value encoding, capabilities, isolation, limits, cancellation | Implemented |
 | `parse.*`, `encode.json`, `hash.sha256`, `prio.*`, `clock.now`, `out.write` | Implemented |
+| `db.*` | Implemented for PostgreSQL. Connections are not encrypted: TLS is not supported in 0.1. |
 | `github.*`, `effects.*` | Implemented, and verified against scripted, synthetic responses only: nothing here has been exercised against GitHub itself. A host provides them only when it is started with them (see [Access](#access)). |
-| `db.*`, `index.*`, `agent.*` | Specified below; not implemented yet. A call fails with `host.unavailable`. |
+| `index.*`, `agent.*` | Specified below; not implemented yet. A call fails with `host.unavailable`. |
 
 ## Protocol
 
@@ -97,9 +98,15 @@ Functions without a capability (parsing, encoding, hashing, the program's own
 declarations) compute from their arguments and from the program's own build;
 they reach nothing else.
 
-`prio run` takes grants from `--grant <capability>` (repeatable) or
-`--grant-requested`, which grants what the contract requests. Granting is an
-act of the person running the host.
+`prio run` takes grants from `--grant <capability>` (repeatable), from
+`--grant-requested`, which grants what the contract requests, and from the
+[host configuration](../host-configuration.md), which can grant capabilities
+to the subagent of one document. A grant there names the document by its
+path, and may pin its content: the namespace and name a document gives its
+subagent are the document's own claim, and are never enough. A program such
+a grant reaches is built afresh for the run, never taken from a build
+directory. A run has all of them together. Granting is an act of the person
+running the host.
 
 ## Isolation and limits
 
@@ -135,6 +142,12 @@ of performing it. The program unwinds: cancellation is not an error and
 `pcall` does not catch it. If the program does not reach a host call within
 two seconds, the host kills it. A contract with `cancellation: immediate` is
 killed at once.
+
+A call that is in progress when the run is cancelled is interrupted where the
+host can interrupt it, and is then answered with the cancellation like a call
+that was never started. A database statement is such a call. It is
+interrupted in the same way when the run reaches its wall-clock limit; the
+program is killed then and gets no answer.
 
 A cancelled run leaves the database as its last committed transaction left
 it: an open transaction is rolled back. An external effect that was already
@@ -218,8 +231,10 @@ No capability: this is the program's own document.
 
 ### Databases
 
-PostgreSQL. Capability `db:<connection>`. The host's configuration defines
-each named connection; a program never sees an address or a credential.
+PostgreSQL. Capability `db:<connection>`. The host's
+[configuration](../host-configuration.md) defines each named connection; a
+program never sees an address or a credential. Connections are not encrypted:
+TLS is not supported in 0.1.
 
 ```lua
 local conn = db.connect("main")
@@ -240,10 +255,29 @@ end)
 | `conn:migrate(set, steps)` | Applies the migration steps not yet applied; returns `{applied = [versions], current = version}` |
 | `conn:close()` | — |
 
+**Connections.** `db.connect` checks the capability before it looks the name
+up: a program that may not use a connection learns nothing about it, not even
+whether it exists. A name the host does not have fails with
+`db.unknown_connection`, and a server that cannot be reached with
+`db.unavailable`. Each call opens a session of its own. A handle is good for
+the run that opened it, until `conn:close()`; a handle that is closed, or
+that the run never had, fails with `db.bad_handle`. Every function checks the
+capability again.
+
+**Statements.** `sql` is one statement. `conn:query` returns its rows; a
+statement that returns none gives an empty list. A record holds one value per
+name, so two columns with the same name fail with `db.duplicate_column`: name
+them apart with `AS`. `conn:exec` returns the count the server reports: rows
+inserted, updated or deleted, rows returned for a `SELECT`, and 0 for a
+statement that has no count.
+
 **Parameters** are always passed separately from the SQL text (`$1`, `$2`,
-…); there is no way to splice a value into a statement. The server says what
-type each parameter has, and the host converts the value to it or fails with
-`db.bad_parameter`.
+…); there is no way to splice a value into a statement. `params` is a list:
+its first item is `$1`. An item that is `nil`, and a parameter the list does
+not reach, is `NULL`; more items than the statement has parameters is an
+error. The server says what type each parameter has, and the host converts
+the value to it or fails with `db.bad_parameter`, which names the `position`
+and the `type`.
 
 | PostgreSQL type | From Prio | To Prio |
 | --- | --- | --- |
@@ -265,6 +299,51 @@ neither holds `12.50` exactly. A column of another type fails with
 `db.unsupported_type`, naming the column; cast it in SQL. A float that is NaN
 or infinite cannot cross the boundary.
 
+Nothing is guessed, and a value that does not fit its type is refused:
+
+- Nothing is converted between kinds beyond what the table says: an integer
+  may be sent where a float or a decimal is expected, but a float is not an
+  integer even when its value is whole, a string is not a number, and a
+  number is not a string.
+- A number sent to a `real` or a `double precision` becomes the nearest value
+  of that type, as a cast in PostgreSQL makes it: a float sent to a `real` is
+  rounded to the precision of `real`, and an integer beyond 2^53 may lose its
+  last digits. A number outside the range of `real` is not sent to one. A
+  `real` arrives as the float with the same value, which is usually not the
+  float its shortest decimal form would give: `0.1::real` is
+  `0.10000000149011612`.
+- A decimal sent as a string is digits with an optional `-` in front and an
+  optional fraction: no exponent, no spaces. Every digit is kept, also
+  trailing zeros. `NaN` and the infinities of `numeric` arrive as PostgreSQL
+  prints them and cannot be sent.
+- Timestamps and dates cover the years 0001 to 9999. A `timestamptz` is sent
+  with `Z` or an offset `±HH:MM` and always arrives in UTC, with `Z`,
+  whatever the time zone of the session. The fraction of a second has six
+  digits on arrival and is left out when it is zero. PostgreSQL keeps
+  microseconds: a finer fraction is refused rather than rounded.
+- A `uuid` is sent in the form `xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx`, in
+  either case, and arrives in lower case.
+- An array has one dimension. An element that is `NULL` is a hole in the
+  list.
+- JSON holds data, nested at most 100 levels deep in either direction. Its
+  numbers are integers and floats as everywhere at the boundary, and a number
+  that no float can hold does not cross. A value with a host handle in it is
+  not sent, and a value from the database in which a record has the key
+  `$prio` does not cross.
+- Text holds no zero byte, because PostgreSQL text has none.
+- `nil` is `NULL` for a parameter of any type, also of a type that cannot be
+  sent otherwise.
+
+Whether the columns of a result can cross is known before the statement
+runs: a statement with a column of an unsupported type, with two columns of
+one name, or with a column named `$prio` (`db.unrepresentable`) is refused
+and has no effect. Whether a value can cross is known only once the
+statement has run. A value that cannot — a float that is not finite, an
+`infinity` timestamp, a year outside the forms, an array of more than one
+dimension — fails the call with `db.unrepresentable` (for the array,
+`db.unsupported_type`), and what the statement did stays done, or is the
+transaction's to roll back.
+
 **Transactions.** `conn:transaction(body)` begins, calls the body and commits.
 If the body raises, the transaction is rolled back and the error propagates.
 With `retries = n`, a transaction that fails with a serialization failure or
@@ -277,20 +356,85 @@ repeat one; refusing them inside transactions makes both impossible rather
 than a matter of care. The pattern for an external effect is: commit the
 intention, perform the effect, record the result in a second transaction.
 
+So that no transaction is open without the host knowing, transactions are
+the host's to open and to end. `conn:transaction` does so through
+`db.begin(conn)`, `db.commit(conn)` and `db.rollback(conn)`, which fail with
+`db.transaction_open` and `db.no_transaction` when there is one already or
+none. The statements `BEGIN`, `START TRANSACTION`, `COMMIT`, `END`,
+`ROLLBACK`, `ABORT` and `PREPARE TRANSACTION` (which hands the transaction
+over to two-phase commit and leaves the session without one) are refused
+with `db.transaction_control` and are not sent. `SAVEPOINT`, `RELEASE` and
+`ROLLBACK TO SAVEPOINT` are ordinary statements, and `SET TRANSACTION` as the
+first statement of a body chooses its isolation level.
+
+An error inside a transaction leaves it failed, as PostgreSQL has it: every
+further statement fails until the transaction is rolled back, or rolled back
+to a savepoint. The host does not hide this. A commit that does not happen is
+an error, and it ends the transaction: that holds for a commit the server
+refuses, and for the commit of a failed transaction, which PostgreSQL would
+answer by rolling back without a word.
+
 **Migrations.** A step is `{version = n, name = "…", sql = "…"}`; versions
-count from 1 without gaps. Each pending step runs in its own transaction and
-is recorded with a checksum of its SQL. A step that was applied and has since
+count from 1 without gaps, and a list that is anything else fails with
+`db.bad_migration`. Each pending step runs in its own transaction and is
+recorded with a checksum of its SQL. A step that was applied and has since
 changed fails with `db.migration_changed`: applied history is not rewritten.
+
+- The SQL of a step may hold several statements. It runs inside the step's
+  transaction, together with the record of the step: a step that fails
+  leaves the steps before it applied and nothing of itself, and the error
+  names its `set` and `version` and lists the versions `applied` before it.
+- A step may not end that transaction. A step with a statement that opens
+  or ends a transaction (`BEGIN`, `START TRANSACTION`, `COMMIT`, `END`,
+  `ROLLBACK`, `ABORT`, `PREPARE TRANSACTION`, also with `AND CHAIN`) is
+  refused with `db.bad_migration` before anything is applied; the host
+  splits a step into its statements as PostgreSQL does, so strings, quoted
+  names, dollar quotes, comments and the `BEGIN ATOMIC` body of a function
+  hide nothing and are not mistaken for statements. After a step's SQL has
+  run, and before the step is recorded, the host checks that the
+  transaction is still the one it began; a step that ended it in a way the
+  splitting did not see fails with `db.bad_migration`, is not recorded, and
+  what can still be rolled back is. What such a step committed by itself
+  stays committed. `SAVEPOINT`, `RELEASE` and `ROLLBACK TO SAVEPOINT` stay
+  inside the step's transaction and are allowed.
+- What is applied is recorded in the table `prio_migrations`, in the schema
+  the connection creates tables in. The host creates it when it is missing.
+- Two runs that migrate the same set at the same time apply each step once:
+  the second waits, and then finds the step applied.
+- `current` is the highest version on record, which is higher than the last
+  step when the database was migrated by a newer program.
+- A migration does not run inside a transaction of the program
+  (`db.transaction_open`).
 
 **Time and cancellation.** Each statement runs under the connection's
 statement timeout (host configuration; 30 seconds by default) and fails with
-`db.timeout`. Cancelling a run cancels the statement in progress. When a run
-ends, the host rolls back an open transaction and closes the connections.
+`db.timeout`. The timeout is a setting of the session, which SQL can change
+for it. Cancelling a run cancels the statement in progress, and so does the
+end of the run's time limit. When a run ends, the host rolls back an open
+transaction and closes the connections.
+
+**Losing a connection.** When the server ends a session or cannot be reached
+any more, the call fails, with `db.unavailable` unless the server gives
+another reason for ending the session. The connection's transaction is gone
+with it, and its handle is closed: connect again. Closing that handle is
+still allowed, once. If the connection is lost while committing, the error
+is not marked retryable and has `outcome = "unknown"`, because it cannot be
+known whether the transaction was committed.
 
 Error kinds: `db.unknown_connection`, `db.unavailable` (retryable),
-`db.bad_parameter`, `db.unsupported_type`, `db.constraint`, `db.serialization`
-(retryable), `db.syntax`, `db.timeout`, `db.transaction_open`,
-`db.migration_changed`, `db.error`. Errors from the server carry `sqlstate`.
+`db.bad_handle`, `db.bad_parameter`, `db.unsupported_type`,
+`db.unrepresentable`, `db.duplicate_column`, `db.constraint`,
+`db.serialization` (retryable), `db.syntax`, `db.timeout`,
+`db.transaction_open`, `db.no_transaction`, `db.transaction_control`,
+`db.bad_migration`, `db.migration_changed`, `db.error`.
+
+Errors from the server carry its message and `sqlstate`, and `detail` when
+the server gives one. Their kind follows from the SQLSTATE: class 23 is
+`db.constraint`, with the name of the `constraint` when there is one; 40001
+and 40P01 are `db.serialization`; class 42 is `db.syntax`, which also covers
+names that do not exist and privileges that are missing; 57014 is
+`db.timeout`; class 08 and 57P01 to 57P03 are `db.unavailable`; everything
+else is `db.error`.
 
 ### The index
 

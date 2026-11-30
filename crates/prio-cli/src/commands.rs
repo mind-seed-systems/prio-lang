@@ -5,10 +5,14 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 
+use prio_host::config::Standing;
 use prio_host::modules::Module;
 use prio_host::modules::core::Core;
+use prio_host::modules::db::Db;
 use prio_host::modules::github::{GhCli, GitHub};
-use prio_host::{Capabilities, FileLedger, Host, Isolation, Outcome, Report, RunOptions};
+use prio_host::{
+    Capabilities, FileLedger, Host, HostConfig, Isolation, Outcome, Report, RunOptions,
+};
 use prio_lang::Diagnostic;
 use prio_lang::diag::printable;
 use serde_json::{Value as Json, json};
@@ -338,12 +342,76 @@ pub fn run(args: &[String], out: &mut dyn Write, err: &mut dyn Write) -> Command
             "report",
             "github",
             "ledger",
+            "config",
         ],
         &["force", "grant-requested", "quiet"],
     )?;
-    let output = match build_from(&options, "run", err)? {
-        Ok(output) => output,
-        Err(code) => return Ok(code),
+    // The host configuration is read before anything is built: a host that
+    // is configured wrongly runs nothing.
+    let config = match options.value("config") {
+        Some(path) => HostConfig::load(Path::new(path)),
+        None => HostConfig::load_default(),
+    }
+    .map_err(|problem| printable(&problem))?;
+    // The document is read and checked once. What the configuration grants
+    // is decided from this reading, the contract is this reading's, and the
+    // build compiles exactly the bytes that were read.
+    let source = options.one_file("run")?;
+    let loaded = match driver::read(&source) {
+        Ok(loaded) => loaded,
+        Err(error) => {
+            let _ = write!(err, "{}", error.render());
+            return Ok(1);
+        }
+    };
+    let agent = match driver::select(&loaded.checked, options.value("agent")) {
+        Ok(agent) => agent,
+        Err(error) => {
+            let _ = write!(err, "{}", error.render());
+            return Ok(1);
+        }
+    };
+    let (namespace, name) = (loaded.checked.namespace.clone(), agent.name.clone());
+    let requested = agent.capabilities.clone();
+    let inspection_dir = match options.value("out-dir") {
+        Some(dir) => PathBuf::from(dir),
+        None => driver::out_dir_for(&source, &loaded.checked, agent),
+    };
+    // The namespace and name are what the document says of itself, which
+    // anybody can write: a grant of the configuration applies only to the
+    // document it names, as it was read now.
+    let (configured, withheld) = match config.standing(&namespace, &name, &source, &loaded.sha256) {
+        Standing::Nothing => (None, None),
+        Standing::Granted(grant) => (Some(grant.capabilities.clone()), None),
+        Standing::Withheld(reason) => (None, Some(reason)),
+    };
+    // A program that a grant of the configuration reaches is built afresh,
+    // where nobody else can change it, and run from there. A build found in
+    // an output directory is only the word of whoever could write there that
+    // it is this program.
+    let private = if configured.is_some() {
+        Some(driver::PrivateDir::create().map_err(|problem| printable(&problem))?)
+    } else {
+        None
+    };
+    let build_options = BuildOptions {
+        source: source.clone(),
+        agent: options.value("agent").map(str::to_string),
+        out_dir: match &private {
+            Some(private) => Some(private.path().to_path_buf()),
+            None => options.value("out-dir").map(PathBuf::from),
+        },
+        force: private.is_some() || options.flag("force"),
+    };
+    let output = match driver::build_loaded(&build_options, loaded) {
+        Ok(output) => {
+            print_diagnostics(&output.warnings, &output.file, err);
+            output
+        }
+        Err(error) => {
+            let _ = write!(err, "{}", error.render());
+            return Ok(1);
+        }
     };
     let input = match (options.value("input"), options.value("input-file")) {
         (Some(_), Some(_)) => return Err("give --input or --input-file, not both".to_string()),
@@ -370,20 +438,27 @@ pub fn run(args: &[String], out: &mut dyn Write, err: &mut dyn Write) -> Command
         .into_iter()
         .map(str::to_string)
         .collect();
+    // What the contract requests, as the document was read now.
     if options.flag("grant-requested") {
-        let requested = output
-            .manifest
-            .get("program")
-            .and_then(|p| p.get("subagent"))
-            .and_then(|s| s.get("capabilities"))
-            .and_then(Json::as_array)
-            .cloned()
-            .unwrap_or_default();
-        granted.extend(
-            requested
-                .iter()
-                .filter_map(Json::as_str)
-                .map(str::to_string),
+        granted.extend(requested);
+    }
+    if let Some(capabilities) = &configured {
+        granted.extend(capabilities.iter().cloned());
+        if !capabilities.is_empty() {
+            let _ = writeln!(
+                err,
+                "prio: granted by the host configuration: {}",
+                printable(&capabilities.join(", "))
+            );
+        }
+    }
+    if let Some(reason) = &withheld {
+        let _ = writeln!(
+            err,
+            "prio: note: the grants of the host configuration to {}/{} do not apply to this run: {}",
+            printable(&namespace),
+            printable(&name),
+            printable(reason)
         );
     }
     let mut run_options = RunOptions {
@@ -399,11 +474,28 @@ pub fn run(args: &[String], out: &mut dyn Write, err: &mut dyn Write) -> Command
             .parse()
             .map_err(|_| "--timeout takes a number of seconds".to_string())?;
     }
-    let mut modules: Vec<Box<dyn Module>> = vec![Box::new(Core { fixed_time: None })];
+    let mut modules: Vec<Box<dyn Module>> = vec![
+        Box::new(Core { fixed_time: None }),
+        Box::new(Db::new(config.connections)),
+    ];
     modules.extend(github_module(&options)?);
     let mut host = Host::new(modules);
     let report = host.run(&output.executable, &output.manifest, &run_options, out);
     print_outcome(&report, err);
+    // A private build is copied where the person running asked for the
+    // artifacts, to be looked at; it was run from where it was made, and the
+    // directory it was made in goes.
+    if let Some(private) = private {
+        if let Err(problem) = driver::publish(&output, &inspection_dir) {
+            let _ = writeln!(
+                err,
+                "prio: note: the artifacts of the run were not copied to {}: {}",
+                printable(&inspection_dir.display().to_string()),
+                printable(&problem)
+            );
+        }
+        drop(private);
+    }
     if let Some(path) = options.value("report") {
         let text = serde_json::to_string_pretty(&report_json(&report)).unwrap_or_default();
         std::fs::write(path, format!("{text}\n"))
