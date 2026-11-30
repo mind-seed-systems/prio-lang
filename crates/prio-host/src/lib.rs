@@ -8,6 +8,7 @@
 
 pub mod error;
 pub mod host;
+pub mod index;
 pub mod modules;
 pub mod policy;
 pub mod sandbox;

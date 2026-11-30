@@ -43,7 +43,8 @@ uses a code this page does not list or the page lists one that has no case.
 | P0105 | A list or inline record that is not closed or is missing a separator, or unquoted text in one that holds `:`, `[` or `{`. |
 | P0106 | A malformed key in an inline record. |
 | P0107 | Text after a complete value. |
-| P0108 | A malformed type in a schema. |
+| P0108 | A malformed type in a schema, or one nested more than 64 deep. |
+| P0109 | Lists and inline records nested more than 64 deep. |
 
 ## P1xxx — script syntax
 

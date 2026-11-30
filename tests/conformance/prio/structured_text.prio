@@ -1,0 +1,128 @@
+# Conformance: reading YAML and TOML
+
+prio: 0.1
+namespace: conformance.prio
+
+> YAML and TOML become the same values JSON does. Where a lenient reading
+> would change what a text says, the text is refused.
+## subagent structured_text
+version: 0.1.0
+purpose: The mapping of YAML and TOML to values
+entry: main
+
+## script main
+```lua
+local function refused(f)
+  local ok, err = pcall(f)
+  return ok, type(err) == "table" and err.kind or err
+end
+
+function main()
+  local workflow = parse.yaml([[
+name: verify
+on:
+  pull_request:
+  push:
+    branches: [main]
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with: {fetch-depth: 0}
+      - run: |
+          make
+          make test
+]])
+  -- `on` is a key, not a boolean: scalars follow YAML 1.2.
+  print(workflow.name, workflow.on.push.branches[1], workflow.on.pull_request)
+  local job = workflow.jobs.verify
+  print(job["runs-on"], job["timeout-minutes"], math.type(job["timeout-minutes"]))
+  print(#job.steps, job.steps[1].uses, job.steps[1].with["fetch-depth"])
+  print(job.steps[2].run == "make\nmake test\n")
+  -- A mapping keeps the order of its keys.
+  local names = {}
+  for name in pairs(workflow) do
+    names[#names + 1] = name
+  end
+  print(table.concat(names, " "))
+
+  -- Scalars.
+  local scalars = parse.yaml("[1, 1.0, 0x10, true, null, ~, yes, '1', 1.2.3, 2026-01-02]")
+  local kinds = {}
+  for index = 1, 10 do
+    local value = scalars[index]
+    kinds[index] = math.type(value) or type(value)
+  end
+  print(table.concat(kinds, " "))
+  print(scalars[3], scalars[7], scalars[10])
+  -- An alias repeats a value.
+  local shared = parse.yaml("base: &base {level: 1}\ncopy: *base\n")
+  print(shared.copy.level, shared.copy ~= shared.base)
+  -- An empty text is nil, and nil is a value: a function that returns it
+  -- returns one value, not none.
+  print(parse.yaml(""), parse.yaml("# only a comment"))
+  print(select("#", parse.yaml("")), select("#", parse.json("null")), tostring(parse.json("null")))
+
+  -- What has no faithful reading is an error.
+  print(refused(function() return parse.yaml("a: 1\na: 2\n") end))
+  print(refused(function() return parse.yaml("---\na: 1\n---\nb: 2\n") end))
+  print(refused(function() return parse.yaml("a: .inf\n") end))
+  print(refused(function() return parse.yaml("a: !custom 1\n") end))
+  print(refused(function() return parse.yaml("a: [1, 2\n") end))
+
+  local manifest = parse.toml([=[
+[package]
+name = "demo"
+version = "0.1.0"
+edition = "2024"
+released = 2026-01-02T03:04:05Z
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+
+[[bin]]
+name = "first"
+
+[[bin]]
+name = "second"
+]=])
+  print(manifest.package.name, manifest.package.version, manifest.package.edition)
+  -- A date or a time is text.
+  print(manifest.package.released, type(manifest.package.released))
+  print(manifest.dependencies.serde.features[1], #manifest.bin, manifest.bin[2].name)
+  local numbers = parse.toml("whole = 3\nfraction = 3.0\nhex = 0xff\nbig = 9_000_000\n")
+  print(math.type(numbers.whole), math.type(numbers.fraction), numbers.hex, numbers.big)
+  print(refused(function() return parse.toml("a = 1\na = 2\n") end))
+  print(refused(function() return parse.toml("a = inf\n") end))
+  print(refused(function() return parse.toml("a = \n") end))
+end
+```
+
+## record expect
+stdout:
+```text
+verify	main	nil
+ubuntu-24.04	45	integer
+2	actions/checkout@v4	0
+true
+name on jobs
+integer float integer boolean nil nil string string string string
+16	yes	2026-01-02
+1	true
+nil	nil
+1	1	nil
+false	parse.error
+false	parse.error
+false	parse.error
+false	parse.error
+false	parse.error
+demo	0.1.0	2024
+2026-01-02T03:04:05Z	string
+derive	2	second
+integer	float	255	9000000
+false	parse.error
+false	parse.error
+false	parse.error
+```

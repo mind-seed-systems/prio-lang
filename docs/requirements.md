@@ -28,7 +28,7 @@ evidence exists and that it is not public, and nothing more.
 | 12 | Diagnostics mapped to `.prio` positions; rustc diagnostics mapped back and kept raw | done | `tests/host.rs::compiler_findings_are_reported_against_the_prio_source`; `rustc_diag` tests; [diagnostics.md](diagnostics.md) |
 | 13 | Semantic verification independent of the implementation; differential testing against a pinned Lua where equivalence is promised | done | `tests/conformance/lua` (15 programs, each compared with Lua 5.4.7); `tests/conformance/prio` (15 programs for Prio's own semantics, expected output from the specification); `tests/diagnostics` (14 documents with the complete list of what each is reported with; every documented code has a case) |
 | 14 | Native-knowledge indexing (records declared in `.prio`) | open | — |
-| 15 | External-source indexing with identity, revision, hash, retrieval time, visibility, extraction status | open | — |
+| 15 | External-source indexing with identity, revision, hash, retrieval time, visibility, extraction status | partial | Reading is done: the walk of a directory with its completeness, the patterns, the classification of content and the five extractors ([indexing.md](indexing.md); unit tests in `crates/prio-host/src/index`). Missing: the store, scans, and the `index.*` functions |
 | 16 | PostgreSQL: named connections, parameterised queries, structured results, transactions, errors | open | Specified in [spec/host-interface.md](spec/host-interface.md#databases) |
 | 17 | PostgreSQL migrations, connection life cycle, timeouts, cancellation | open | — |
 | 18 | Incremental refresh; confirmed deletion; partial scans delete nothing; staleness | open | — |
@@ -44,5 +44,5 @@ evidence exists and that it is not public, and nothing more.
 | 28 | Automatic integration in this repository only: merge queue, required checks on `pull_request` and `merge_group`, observed end to end | open | Policy: [development.md](development.md#integration) |
 | 29 | Safe cleanup and synchronisation after a merge | open | — |
 | 30 | Canonical checkout and verified installation on the development machine | partial | The repository is at its canonical location. Installation is not done yet. Details are held privately. |
-| 31 | MVP documentation | partial | This directory. Missing: indexing, the reconciliation workload |
+| 31 | MVP documentation | partial | This directory. Missing: the index store, the reconciliation workload |
 | 32 | Future-language specification and roadmap | open | — |

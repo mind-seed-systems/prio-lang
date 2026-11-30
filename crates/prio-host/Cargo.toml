@@ -13,6 +13,19 @@ prio-rt = { path = "../prio-rt" }
 prio-lang = { path = "../prio-lang" }
 serde_json = { version = "1", features = ["preserve_order"] }
 sha2 = "0.10"
+# The `structured` extractor and `parse.toml`.
+toml = { version = "1", default-features = false, features = ["std", "parse", "preserve_order"] }
+# The `structured` extractor and `parse.yaml`: the event parser, so that the
+# host decides what a document may expand to.
+saphyr-parser = "0.4"
+# The `rust` extractor: the tokens of a source file, with their lines. Only
+# the lexer is used, which keeps its own stack; nothing follows the grammar
+# of Rust into as many calls as a file nests.
+proc-macro2 = { version = "1", default-features = false, features = ["span-locations"] }
+# The walk of a directory: every file and directory is opened relative to
+# the directory that holds it and never through a symbolic link, which the
+# standard library has no way to say.
+rustix = { version = "1", default-features = false, features = ["std", "fs"] }
 
 [lints]
 workspace = true

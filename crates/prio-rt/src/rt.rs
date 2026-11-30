@@ -323,7 +323,8 @@ impl Rt {
         Ok(())
     }
 
-    fn receive(&self) -> Result<Value, String> {
+    /// The next message of the host, and how many `values` it carries.
+    fn receive(&self) -> Result<(Value, Option<usize>), String> {
         let mut channel = self.channel.borrow_mut();
         if channel.closed {
             return Err("the host channel is closed".to_string());
@@ -334,7 +335,9 @@ impl Rt {
                 channel.closed = true;
                 Err("the host closed the channel".to_string())
             }
-            Ok(_) => wire::decode(&line).map_err(|e| format!("malformed host message: {e}")),
+            Ok(_) => {
+                wire::decode_message(&line).map_err(|e| format!("malformed host message: {e}"))
+            }
             Err(e) => {
                 channel.closed = true;
                 Err(format!("cannot read from the host: {e}"))
@@ -359,7 +362,7 @@ impl Rt {
         if let Err(message) = self.send(request) {
             return Err(self.channel_fault(span, message));
         }
-        let reply = match self.receive() {
+        let (reply, count) = match self.receive() {
             Ok(reply) => reply,
             Err(message) => return Err(self.channel_fault(span, message)),
         };
@@ -368,8 +371,15 @@ impl Rt {
         };
         let reply = reply.borrow();
         if reply.get_str(b"ok").truthy() {
+            // As many values as the host sent: a `nil` it returned is a value,
+            // also when it is the last one.
             let values = match reply.get_str(b"values") {
-                Value::Table(list) => wire::list_items(&list.borrow()),
+                Value::Table(list) => {
+                    let list = list.borrow();
+                    (1..=count.unwrap_or(0) as i64)
+                        .map(|index| list.get_int(index))
+                        .collect()
+                }
                 _ => Vec::new(),
             };
             return Ok(Multi::from_vec(values));

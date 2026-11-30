@@ -95,7 +95,11 @@ pub type TypeError = (String, usize);
 
 /// Parses a type expression.
 pub fn parse_type(text: &str) -> Result<Type, TypeError> {
-    let mut parser = Parser { text, pos: 0 };
+    let mut parser = Parser {
+        text,
+        pos: 0,
+        depth: 0,
+    };
     let parsed = parser.union()?;
     parser.skip_ws();
     if parser.pos != text.len() {
@@ -104,9 +108,14 @@ pub fn parse_type(text: &str) -> Result<Type, TypeError> {
     Ok(parsed)
 }
 
+/// How deeply a type may nest.
+pub const MAX_TYPE_DEPTH: usize = 64;
+
 struct Parser<'a> {
     text: &'a str,
     pos: usize,
+    /// How many brackets the position is inside of.
+    depth: usize,
 }
 
 impl Parser<'_> {
@@ -152,13 +161,27 @@ impl Parser<'_> {
         Ok(parsed)
     }
 
+    /// The type inside a bracket that was just opened.
+    fn inner(&mut self) -> Result<Type, TypeError> {
+        if self.depth >= MAX_TYPE_DEPTH {
+            return Err((
+                format!("a type nests at most {MAX_TYPE_DEPTH} deep"),
+                self.pos,
+            ));
+        }
+        self.depth += 1;
+        let parsed = self.union();
+        self.depth -= 1;
+        parsed
+    }
+
     fn primary(&mut self) -> Result<Type, TypeError> {
         self.skip_ws();
         let start = self.pos;
         match self.peek() {
             Some('[') => {
                 self.pos += 1;
-                let inner = self.union()?;
+                let inner = self.inner()?;
                 if !self.eat(']') {
                     return Err(("expected ']'".to_string(), self.pos));
                 }
@@ -166,7 +189,7 @@ impl Parser<'_> {
             }
             Some('{') => {
                 self.pos += 1;
-                let inner = self.union()?;
+                let inner = self.inner()?;
                 if !self.eat('}') {
                     return Err(("expected '}'".to_string(), self.pos));
                 }
@@ -174,7 +197,7 @@ impl Parser<'_> {
             }
             Some('(') => {
                 self.pos += 1;
-                let inner = self.union()?;
+                let inner = self.inner()?;
                 if !self.eat(')') {
                     return Err(("expected ')'".to_string(), self.pos));
                 }
@@ -233,6 +256,23 @@ pub struct Schema {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn types_nest_to_a_stated_depth() {
+        let nest = |open: &str, close: &str, depth: usize| {
+            format!("{}string{}", open.repeat(depth), close.repeat(depth))
+        };
+        for (open, close) in [("[", "]"), ("{", "}"), ("(", ")")] {
+            assert!(parse_type(&nest(open, close, MAX_TYPE_DEPTH)).is_ok());
+            let (message, _) = parse_type(&nest(open, close, MAX_TYPE_DEPTH + 1)).unwrap_err();
+            assert_eq!(message, "a type nests at most 64 deep");
+            // On an ordinary stack, however far beyond the limit.
+            assert!(parse_type(&open.repeat(1_000_000)).is_err());
+        }
+        // Members of a union do not add up.
+        let wide = vec!["[string]"; 1000].join(" | ");
+        assert!(parse_type(&wide).is_ok());
+    }
 
     #[test]
     fn types_parse_and_render_canonically() {

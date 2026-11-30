@@ -131,3 +131,74 @@ fn examples_check_and_are_formatted() {
     }
     assert!(count > 0, "no examples found");
 }
+
+fn markdown_files(dir: &Path, out: &mut Vec<std::path::PathBuf>) {
+    for entry in std::fs::read_dir(dir).unwrap().filter_map(|e| e.ok()) {
+        let path = entry.path();
+        if path.is_dir() {
+            markdown_files(&path, out);
+        } else if path.extension().is_some_and(|ext| ext == "md") {
+            out.push(path);
+        }
+    }
+}
+
+/// A link from one document of the repository to another leads somewhere:
+/// the file is there, and so is the heading when the link names one.
+#[test]
+fn links_between_documents_resolve() {
+    let root = common::workspace();
+    let mut files = Vec::new();
+    markdown_files(&root.join("docs"), &mut files);
+    for name in ["README.md", "AGENTS.md", "NOTICE.md"] {
+        files.push(root.join(name));
+    }
+    let outline = |path: &Path| {
+        prio_host::modules::core::markdown_outline(&std::fs::read_to_string(path).unwrap())
+    };
+    let anchors = |path: &Path| -> BTreeSet<String> {
+        outline(path)["headings"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|heading| heading["anchor"].as_str().map(str::to_string))
+            .collect()
+    };
+    let mut broken = Vec::new();
+    let mut checked = 0;
+    for file in &files {
+        let here = file.strip_prefix(&root).unwrap().display().to_string();
+        for link in outline(file)["links"].as_array().into_iter().flatten() {
+            let target = link["target"].as_str().unwrap_or_default();
+            // Links to other sites are not this test's business.
+            if target.contains("://") || target.starts_with("mailto:") {
+                continue;
+            }
+            let (path, anchor) = match target.split_once('#') {
+                Some((path, anchor)) => (path, Some(anchor)),
+                None => (target, None),
+            };
+            let resolved = if path.is_empty() {
+                file.clone()
+            } else {
+                file.parent().unwrap().join(path)
+            };
+            checked += 1;
+            if !resolved.exists() {
+                broken.push(format!("{here}:{}: {target}: no such file", link["line"]));
+                continue;
+            }
+            if let Some(anchor) = anchor
+                && resolved.extension().is_some_and(|ext| ext == "md")
+                && !anchors(&resolved).contains(anchor)
+            {
+                broken.push(format!(
+                    "{here}:{}: {target}: no such heading",
+                    link["line"]
+                ));
+            }
+        }
+    }
+    assert!(checked > 30, "only {checked} links were found");
+    assert!(broken.is_empty(), "\n{}", broken.join("\n"));
+}
