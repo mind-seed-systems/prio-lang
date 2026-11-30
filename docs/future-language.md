@@ -170,6 +170,17 @@ checked against what changed.
 ### 3.5 The host interface version
 **Status: implemented.** Recorded in every build and checked before a run.
 
+### 3.6 Prio Native Block Syntax (PNBS)
+**Status: accepted direction; grammar proposed.** Replace Markdown-derived
+headings and fences with typed, recursively nested blocks, preserving the
+one native pipeline and existing declaration identities. See
+[decision 0004](decisions/0004-native-block-syntax.md) and the
+[fixture corpus](../tests/fixtures/pnbs/README.md). Version activation,
+normative grammar, compatibility migration, parser/checker/formatter,
+index extraction and source mapping are not implemented. The fixture
+revision number is provisional; schedule the incompatible format change
+explicitly before the stable-format promise.
+
 ## 4. Errors, state, transactions, recovery and replay
 
 ### 4.1 Errors as values

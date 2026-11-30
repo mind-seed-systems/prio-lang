@@ -1,0 +1,25 @@
+@document "Knowledge"
+  prio: 0.2
+  namespace: example.knowledge
+  @group systems
+    @group local
+      @record core : Service
+        name: Example core
+        @txt description
+A local service.
+        @end txt
+        @json config
+{"enabled":true,"workers":4}
+        @end json
+      @end record
+    @end group
+  @end group
+  @schema Service
+    name: string
+    description: string
+    config: string
+  @end schema
+  @record link
+    target: @core
+  @end record
+@end document

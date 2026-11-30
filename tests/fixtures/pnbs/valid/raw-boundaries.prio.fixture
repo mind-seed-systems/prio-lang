@@ -1,0 +1,22 @@
+@document "Raw boundaries"
+prio: 0.2
+namespace: example.raw
+@group samples
+    @txt collision until END_TEXT
+  leading spaces
+
+@end txt
+@end group
+@script pretend
+    @lua
+    @end lua
+  @end txt END_TEXT
+ @txt empty
+ @end txt
+@txt unicode
+Žluťoučký kôň — λ
+	indented
+last payload line
+@end txt
+@end group
+@end document

@@ -1,0 +1,9 @@
+@document "Invalid"
+prio: 0.2
+namespace: example.invalid
+@script main
+  @rust
+fn main() {}
+  @end rust
+@end script
+@end document
