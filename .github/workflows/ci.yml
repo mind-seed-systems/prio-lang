@@ -54,5 +54,8 @@ jobs:
       - name: Dependency list is current
         run: nix develop --command cargo xtask licenses --check
 
+      - name: Unicode table is current
+        run: nix develop --command cargo xtask unicode --check
+
       - name: Leak check
         run: nix develop --command cargo xtask leak-check --all

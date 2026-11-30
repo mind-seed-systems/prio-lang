@@ -2,6 +2,7 @@
 
 mod leak;
 mod licenses;
+mod unicode;
 
 use std::process::ExitCode;
 
@@ -16,6 +17,11 @@ cargo xtask <command>
   licenses [--check]
         Write docs/dependencies.md from the lockfile; with --check, fail if
         the file is out of date.
+
+  unicode [--check] [--ucd <directory>]
+        Derive the table of characters that are not shown as themselves from
+        the Unicode Character Database in $PRIO_UCD_DIR; with --check, fail
+        if the table in the source tree differs.
 ";
 
 fn main() -> ExitCode {
@@ -28,6 +34,7 @@ fn main() -> ExitCode {
     let result = match command.as_str() {
         "leak-check" => leak::run(&args),
         "licenses" => licenses::run(&args),
+        "unicode" => unicode::run(&args),
         "help" | "--help" | "-h" => {
             print!("{USAGE}");
             Ok(0)

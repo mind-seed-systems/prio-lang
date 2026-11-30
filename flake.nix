@@ -59,6 +59,8 @@
             # library inside its sandbox. Only `prio build` uses this path; it
             # must not be on the ordinary linker search path.
             PRIO_STATIC_LIBC = "${pkgs.glibc.static}/lib";
+            # The data `cargo xtask unicode` derives its table from.
+            PRIO_UCD_DIR = "${pkgs.unicode-character-database}/share/unicode";
           };
         }
       );

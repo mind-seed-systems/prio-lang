@@ -59,9 +59,9 @@ tests pass.
 8. **Text from outside is data wherever it goes.** What a document, a file
    name or a running program says is never code and never terminal control:
    it reaches generated Rust as an escaped literal, and it reaches a person
-   through `prio_lang::diag::printable`, with control characters made
-   visible. A program's own output (`print`) is the one thing passed through
-   as it is.
+   through `prio_lang::diag::printable`, which writes every character that
+   is not shown as itself as a visible escape. A program's own output
+   (`print`) is the one thing passed through as it is.
 
 ## Verification
 

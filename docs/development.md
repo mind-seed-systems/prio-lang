@@ -33,11 +33,18 @@ cargo xtask leak-check
 git diff --check
 ```
 
+CI runs two more, which matter when their inputs change: `cargo xtask
+licenses --check` (the dependency list matches the lockfile) and `cargo xtask
+unicode --check` (the table of characters that are not shown as themselves is
+what the pinned Unicode Character Database gives). Without `--check`, each
+rewrites its file.
+
 | Variable | Effect |
 | --- | --- |
 | `PRIO_REQUIRE_LUA=1` | The conformance suite fails if the reference Lua is missing, instead of skipping the comparison. CI sets it. |
 | `PRIO_TEST_ISOLATION=none` | Tests run programs without a sandbox. For environments that cannot provide one; an explicit choice, never a fallback. Sandbox tests then report themselves as not run. |
 | `PRIO_CACHE_DIR` | Where the compiled runtime is cached. `.cargo/config.toml` points it at `target/` for everything Cargo runs. |
+| `PRIO_UCD_DIR` | The Unicode Character Database that `cargo xtask unicode` reads. The development shell sets it. |
 
 What the suites are:
 

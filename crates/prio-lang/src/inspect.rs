@@ -295,9 +295,10 @@ mod display_tests {
 
     /// The same data with every string made hostile: a terminal escape, a
     /// line break followed by text that would read as a line of its own, a
-    /// carriage return and a bidirectional override.
+    /// carriage return, a bidirectional override, an invisible tag character
+    /// and a variation selector.
     fn poison(data: &Data, keys_too: bool) -> Data {
-        let bad = |text: &str| format!("{text}\u{1b}[2J\nINJECTED LINE\r\u{202e}");
+        let bad = |text: &str| format!("{text}\u{1b}[2J\nINJECTED LINE\r\u{202e}\u{e0041}\u{fe0f}");
         match data {
             Data::Str(text) => Data::Str(bad(text)),
             Data::List(items) => {
@@ -330,7 +331,10 @@ mod display_tests {
             hostile.chars().all(|c| c == '\n' || !c.is_control()),
             "{hostile:?}"
         );
-        assert!(!hostile.contains('\u{202e}'), "{hostile:?}");
+        // Nor a character that reorders text, or one that is invisible.
+        for hidden in ['\u{202e}', '\u{e0041}', '\u{fe0f}'] {
+            assert!(!hostile.contains(hidden), "{hostile:?}");
+        }
         // No value added a line, and no line begins with injected text.
         assert_eq!(hostile.lines().count(), benign.lines().count(), "{hostile}");
         assert!(

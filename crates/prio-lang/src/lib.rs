@@ -15,6 +15,7 @@ pub mod inspect;
 pub mod lua;
 pub mod source;
 pub mod types;
+pub mod unicode_tables;
 
 pub use diag::{Diagnostic, Severity};
 pub use source::{SourceFile, Span};
