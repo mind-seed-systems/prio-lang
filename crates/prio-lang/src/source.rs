@@ -30,6 +30,8 @@ pub enum LoadError {
     ByteOrderMark,
     /// A carriage return that is not part of a CRLF line ending, at a line.
     LoneCarriageReturn(u32),
+    /// The file's name holds a control character.
+    UnusableName,
 }
 
 impl std::fmt::Display for LoadError {
@@ -38,6 +40,9 @@ impl std::fmt::Display for LoadError {
             LoadError::NotUtf8 => write!(f, "the file is not valid UTF-8"),
             LoadError::ByteOrderMark => {
                 write!(f, "the file starts with a byte order mark; remove it")
+            }
+            LoadError::UnusableName => {
+                write!(f, "the file's name contains a control character")
             }
             LoadError::LoneCarriageReturn(line) => {
                 write!(
@@ -61,6 +66,10 @@ pub struct SourceFile {
 impl SourceFile {
     /// Reads source bytes. The name is what diagnostics show.
     pub fn load(name: &str, bytes: &[u8]) -> Result<SourceFile, LoadError> {
+        // The name appears in diagnostics and in generated files.
+        if name.chars().any(char::is_control) {
+            return Err(LoadError::UnusableName);
+        }
         let text = std::str::from_utf8(bytes).map_err(|_| LoadError::NotUtf8)?;
         if text.starts_with('\u{feff}') {
             return Err(LoadError::ByteOrderMark);
@@ -164,6 +173,10 @@ mod tests {
         assert_eq!(
             SourceFile::load("t", b"# t\na\rb").unwrap_err(),
             LoadError::LoneCarriageReturn(2)
+        );
+        assert_eq!(
+            SourceFile::load("a\nb.prio", b"# t\n").unwrap_err(),
+            LoadError::UnusableName
         );
     }
 }
