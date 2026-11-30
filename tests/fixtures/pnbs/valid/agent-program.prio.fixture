@@ -1,0 +1,33 @@
+@document "Greeting"
+prio: 0.2
+namespace: example.greet
+@schema Request
+  name: string
+@end schema
+@group contracts
+  @subagent greet
+    version: 0.1.0
+    purpose: Greet a caller
+    entry: main
+    input: Request
+  @end subagent
+@end group
+@group code
+  @script helper
+    @lua
+function greet(name)
+  return "Hello, " .. name
+end
+    @end lua
+  @end script
+  @group entry
+    @script main
+      @lua
+function main(input)
+  return greet(input.name)
+end
+      @end lua
+    @end script
+  @end group
+@end group
+@end document

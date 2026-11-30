@@ -1,0 +1,19 @@
+@document "Index plan"
+prio: 0.2
+namespace: example.index
+@record service
+  name: Example
+@end record
+@group plan
+@index docs
+  source: fs
+  root: ./docs
+  include: ["**/*.prio"]
+  extract: [text, prio]
+  visibility: private
+@end index
+@record evidence
+  target: @service
+@end record
+@end group
+@end document

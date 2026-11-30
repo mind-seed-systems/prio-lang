@@ -1,0 +1,498 @@
+{
+  "format": "pnbs-fixture-v1",
+  "status": "proposed-not-implemented",
+  "cases": [
+    {
+      "id": "nested-knowledge",
+      "source": "valid/nested-knowledge.prio.fixture",
+      "expect": {
+        "status": "valid",
+        "version": "0.2",
+        "namespace": "example.knowledge",
+        "blocks": [
+          "document",
+          "document/group:systems",
+          "document/group:systems/group:local",
+          "document/group:systems/group:local/record:core",
+          "document/group:systems/group:local/record:core/txt:description",
+          "document/group:systems/group:local/record:core/json:config",
+          "document/schema:Service",
+          "document/record:link"
+        ],
+        "identities": [
+          "example.knowledge/record/core",
+          "example.knowledge/schema/Service",
+          "example.knowledge/record/link"
+        ],
+        "script_order": [],
+        "build_eligible": false,
+        "fields": {
+          "example.knowledge/record/core": {
+            "name": "Example core"
+          },
+          "example.knowledge/record/link": {
+            "target": {
+              "ref": "example.knowledge/record/core"
+            }
+          }
+        },
+        "payloads": [
+          {
+            "path": "document/group:systems/group:local/record:core/txt:description",
+            "kind": "txt",
+            "start_line": 9,
+            "end_line_exclusive": 10,
+            "text": "A local service.\n"
+          },
+          {
+            "path": "document/group:systems/group:local/record:core/json:config",
+            "kind": "json",
+            "start_line": 12,
+            "end_line_exclusive": 13,
+            "text": "{\"enabled\":true,\"workers\":4}\n"
+          }
+        ]
+      }
+    },
+    {
+      "id": "agent-program",
+      "source": "valid/agent-program.prio.fixture",
+      "expect": {
+        "status": "valid",
+        "version": "0.2",
+        "namespace": "example.greet",
+        "blocks": [
+          "document",
+          "document/schema:Request",
+          "document/group:contracts",
+          "document/group:contracts/subagent:greet",
+          "document/group:code",
+          "document/group:code/script:helper",
+          "document/group:code/script:helper/lua",
+          "document/group:code/group:entry",
+          "document/group:code/group:entry/script:main",
+          "document/group:code/group:entry/script:main/lua"
+        ],
+        "identities": [
+          "example.greet/schema/Request",
+          "example.greet/subagent/greet",
+          "example.greet/script/helper",
+          "example.greet/script/main"
+        ],
+        "script_order": [
+          "example.greet/script/helper",
+          "example.greet/script/main"
+        ],
+        "build_eligible": true,
+        "fields": {
+          "example.greet/subagent/greet": {
+            "version": "0.1.0",
+            "purpose": "Greet a caller",
+            "entry": "main",
+            "input": "Request"
+          }
+        },
+        "payloads": [
+          {
+            "path": "document/group:code/script:helper/lua",
+            "kind": "lua",
+            "start_line": 18,
+            "end_line_exclusive": 21,
+            "text": "function greet(name)\n  return \"Hello, \" .. name\nend\n"
+          },
+          {
+            "path": "document/group:code/group:entry/script:main/lua",
+            "kind": "lua",
+            "start_line": 26,
+            "end_line_exclusive": 29,
+            "text": "function main(input)\n  return greet(input.name)\nend\n"
+          }
+        ]
+      }
+    },
+    {
+      "id": "inert-source",
+      "source": "valid/inert-source.prio.fixture",
+      "expect": {
+        "status": "valid",
+        "version": "0.2",
+        "namespace": "example.archive",
+        "blocks": [
+          "document",
+          "document/group:snippets",
+          "document/group:snippets/lua:example",
+          "document/group:snippets/rust:source",
+          "document/group:snippets/asm:listing",
+          "document/group:snippets/sql:query",
+          "document/group:snippets/html:fragment",
+          "document/group:snippets/prio:embedded"
+        ],
+        "identities": [],
+        "script_order": [],
+        "build_eligible": false,
+        "fields": {},
+        "payloads": [
+          {
+            "path": "document/group:snippets/lua:example",
+            "kind": "lua",
+            "start_line": 6,
+            "end_line_exclusive": 7,
+            "text": "print(\"not executed\")\n"
+          },
+          {
+            "path": "document/group:snippets/rust:source",
+            "kind": "rust",
+            "start_line": 9,
+            "end_line_exclusive": 10,
+            "text": "fn main() { println!(\"sample\"); }\n"
+          },
+          {
+            "path": "document/group:snippets/asm:listing",
+            "kind": "asm",
+            "start_line": 12,
+            "end_line_exclusive": 13,
+            "text": "mov eax, 1\n"
+          },
+          {
+            "path": "document/group:snippets/sql:query",
+            "kind": "sql",
+            "start_line": 15,
+            "end_line_exclusive": 16,
+            "text": "SELECT 1;\n"
+          },
+          {
+            "path": "document/group:snippets/html:fragment",
+            "kind": "html",
+            "start_line": 18,
+            "end_line_exclusive": 19,
+            "text": "<div>Example</div>\n"
+          },
+          {
+            "path": "document/group:snippets/prio:embedded",
+            "kind": "prio",
+            "start_line": 21,
+            "end_line_exclusive": 31,
+            "text": "@document \"Nested source\"\nprio: 0.2\nnamespace: example.embedded\n@script main\n@lua\nfunction main() return 1 end\n@end lua\n@end script\n@end document\n@end prio\n"
+          }
+        ]
+      }
+    },
+    {
+      "id": "raw-boundaries",
+      "source": "valid/raw-boundaries.prio.fixture",
+      "expect": {
+        "status": "valid",
+        "version": "0.2",
+        "namespace": "example.raw",
+        "blocks": [
+          "document",
+          "document/group:samples",
+          "document/group:samples/txt:collision",
+          "document/group:samples/txt:empty",
+          "document/group:samples/txt:unicode"
+        ],
+        "identities": [],
+        "script_order": [],
+        "build_eligible": false,
+        "fields": {},
+        "payloads": [
+          {
+            "path": "document/group:samples/txt:collision",
+            "kind": "txt",
+            "start_line": 6,
+            "end_line_exclusive": 13,
+            "text": "  leading spaces\n\n@end txt\n@end group\n@script pretend\n    @lua\n    @end lua\n"
+          },
+          {
+            "path": "document/group:samples/txt:empty",
+            "kind": "txt",
+            "start_line": 15,
+            "end_line_exclusive": 15,
+            "text": ""
+          },
+          {
+            "path": "document/group:samples/txt:unicode",
+            "kind": "txt",
+            "start_line": 17,
+            "end_line_exclusive": 20,
+            "text": "Žluťoučký kôň — λ\n\tindented\nlast payload line\n"
+          }
+        ]
+      }
+    },
+    {
+      "id": "index-and-reference",
+      "source": "valid/index-and-reference.prio.fixture",
+      "expect": {
+        "status": "valid",
+        "version": "0.2",
+        "namespace": "example.index",
+        "blocks": [
+          "document",
+          "document/record:service",
+          "document/group:plan",
+          "document/group:plan/index:docs",
+          "document/group:plan/record:evidence"
+        ],
+        "identities": [
+          "example.index/record/service",
+          "example.index/index/docs",
+          "example.index/record/evidence"
+        ],
+        "script_order": [],
+        "build_eligible": false,
+        "fields": {
+          "example.index/index/docs": {
+            "source": "fs",
+            "root": "./docs",
+            "include": [
+              "**/*.prio"
+            ],
+            "extract": [
+              "text",
+              "prio"
+            ],
+            "visibility": "private"
+          },
+          "example.index/record/evidence": {
+            "target": {
+              "ref": "example.index/record/service"
+            }
+          }
+        },
+        "payloads": []
+      }
+    },
+    {
+      "id": "migration-target",
+      "source": "valid/migration-target.prio.fixture",
+      "expect": {
+        "status": "valid",
+        "version": "0.2",
+        "namespace": "example.migration",
+        "blocks": [
+          "document",
+          "document/record:item",
+          "document/subagent:read",
+          "document/script:main",
+          "document/script:main/lua"
+        ],
+        "identities": [
+          "example.migration/record/item",
+          "example.migration/subagent/read",
+          "example.migration/script/main"
+        ],
+        "script_order": [
+          "example.migration/script/main"
+        ],
+        "build_eligible": true,
+        "fields": {
+          "example.migration/record/item": {
+            "name": "Example",
+            "tags": [
+              "one",
+              "two"
+            ]
+          },
+          "example.migration/subagent/read": {
+            "version": "0.1.0",
+            "purpose": "Return the input",
+            "entry": "main"
+          }
+        },
+        "payloads": [
+          {
+            "path": "document/script:main/lua",
+            "kind": "lua",
+            "start_line": 15,
+            "end_line_exclusive": 18,
+            "text": "function main(input)\n  return input\nend\n"
+          }
+        ],
+        "migration_from": "legacy/migration-source.prio.fixture"
+      }
+    },
+    {
+      "id": "mismatched-close",
+      "source": "invalid/mismatched-close.prio.fixture",
+      "expect": {
+        "status": "invalid",
+        "primary_diagnostic": {
+          "category": "mismatched-close",
+          "line": 5,
+          "column": 1
+        },
+        "build_eligible": false
+      }
+    },
+    {
+      "id": "unclosed-group",
+      "source": "invalid/unclosed-group.prio.fixture",
+      "expect": {
+        "status": "invalid",
+        "primary_diagnostic": {
+          "category": "unclosed-structural-block",
+          "line": 4,
+          "column": 1
+        },
+        "build_eligible": false
+      }
+    },
+    {
+      "id": "unclosed-raw",
+      "source": "invalid/unclosed-raw.prio.fixture",
+      "expect": {
+        "status": "invalid",
+        "primary_diagnostic": {
+          "category": "unclosed-raw-block",
+          "line": 4,
+          "column": 1
+        },
+        "build_eligible": false
+      }
+    },
+    {
+      "id": "unknown-block",
+      "source": "invalid/unknown-block.prio.fixture",
+      "expect": {
+        "status": "invalid",
+        "primary_diagnostic": {
+          "category": "unknown-block-kind",
+          "line": 4,
+          "column": 1
+        },
+        "build_eligible": false
+      }
+    },
+    {
+      "id": "duplicate-record",
+      "source": "invalid/duplicate-record.prio.fixture",
+      "expect": {
+        "status": "invalid",
+        "primary_diagnostic": {
+          "category": "duplicate-section-identity",
+          "line": 9,
+          "column": 9
+        },
+        "build_eligible": false
+      }
+    },
+    {
+      "id": "duplicate-field",
+      "source": "invalid/duplicate-field.prio.fixture",
+      "expect": {
+        "status": "invalid",
+        "primary_diagnostic": {
+          "category": "duplicate-field",
+          "line": 6,
+          "column": 8
+        },
+        "build_eligible": false
+      }
+    },
+    {
+      "id": "script-without-lua",
+      "source": "invalid/script-without-lua.prio.fixture",
+      "expect": {
+        "status": "invalid",
+        "primary_diagnostic": {
+          "category": "script-missing-lua",
+          "line": 4,
+          "column": 1
+        },
+        "build_eligible": false
+      }
+    },
+    {
+      "id": "script-non-lua",
+      "source": "invalid/script-non-lua.prio.fixture",
+      "expect": {
+        "status": "invalid",
+        "primary_diagnostic": {
+          "category": "invalid-block-placement",
+          "line": 5,
+          "column": 3
+        },
+        "build_eligible": false
+      }
+    },
+    {
+      "id": "script-two-lua",
+      "source": "invalid/script-two-lua.prio.fixture",
+      "expect": {
+        "status": "invalid",
+        "primary_diagnostic": {
+          "category": "script-multiple-lua",
+          "line": 8,
+          "column": 3
+        },
+        "build_eligible": false
+      }
+    },
+    {
+      "id": "nested-document",
+      "source": "invalid/nested-document.prio.fixture",
+      "expect": {
+        "status": "invalid",
+        "primary_diagnostic": {
+          "category": "invalid-block-placement",
+          "line": 4,
+          "column": 1
+        },
+        "build_eligible": false
+      }
+    },
+    {
+      "id": "multiple-roots",
+      "source": "invalid/multiple-roots.prio.fixture",
+      "expect": {
+        "status": "invalid",
+        "primary_diagnostic": {
+          "category": "multiple-root-documents",
+          "line": 5,
+          "column": 1
+        },
+        "build_eligible": false
+      }
+    },
+    {
+      "id": "unsupported-version",
+      "source": "invalid/unsupported-version.prio.fixture",
+      "expect": {
+        "status": "invalid",
+        "primary_diagnostic": {
+          "category": "unsupported-version",
+          "line": 2,
+          "column": 7
+        },
+        "build_eligible": false
+      }
+    },
+    {
+      "id": "invalid-terminator",
+      "source": "invalid/invalid-terminator.prio.fixture",
+      "expect": {
+        "status": "invalid",
+        "primary_diagnostic": {
+          "category": "invalid-raw-delimiter",
+          "line": 4,
+          "column": 19
+        },
+        "build_eligible": false
+      }
+    },
+    {
+      "id": "nested-section-in-record",
+      "source": "invalid/nested-section-in-record.prio.fixture",
+      "expect": {
+        "status": "invalid",
+        "primary_diagnostic": {
+          "category": "invalid-block-placement",
+          "line": 5,
+          "column": 3
+        },
+        "build_eligible": false
+      }
+    }
+  ]
+}

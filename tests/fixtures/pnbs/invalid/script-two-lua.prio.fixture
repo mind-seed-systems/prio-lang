@@ -1,0 +1,12 @@
+@document "Invalid"
+prio: 0.2
+namespace: example.invalid
+@script main
+  @lua
+function main() return 1 end
+  @end lua
+  @lua
+function other() return 2 end
+  @end lua
+@end script
+@end document

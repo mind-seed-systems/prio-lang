@@ -1,0 +1,6 @@
+@document "Invalid"
+prio: 0.2
+namespace: example.invalid
+@script main
+@end script
+@end document
