@@ -179,6 +179,20 @@ promises Lua's behaviour, against the reference Lua interpreter.
 The reference interpreter is a test oracle. It is an external program the
 test suite starts; no part of `prio` contains or calls an interpreter.
 
+## Text shown to people
+
+Diagnostics quote the source; `prio inspect` and `prio agents` show what
+documents say; `prio run` reports what a failed program raised. All of that
+is text someone else wrote. Before it is printed, every control character
+and every Unicode character that reorders or hides text is replaced by a
+visible `\u{..}` escape, and a value is shown on one line. A document cannot
+clear the screen, recolour the output or add a line that reads as the
+tool's own.
+
+The exception is deliberate: what a program prints with `print` is its
+output and is passed through unchanged. JSON output (`--json`, the run
+report) is escaped by being JSON.
+
 ## The host
 
 See [spec/host-interface.md](spec/host-interface.md) for the protocol, the

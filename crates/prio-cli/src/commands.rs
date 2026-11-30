@@ -8,6 +8,7 @@ use std::sync::atomic::AtomicBool;
 use prio_host::modules::core::Core;
 use prio_host::{Capabilities, Host, Isolation, Outcome, Report, RunOptions};
 use prio_lang::Diagnostic;
+use prio_lang::diag::printable;
 use serde_json::{Value as Json, json};
 
 use crate::driver::{self, BuildError, BuildOptions, BuildOutput};
@@ -230,10 +231,11 @@ fn print_outcome(report: &Report, err: &mut dyn Write) {
         Outcome::Failed {
             message, traceback, ..
         } => {
-            let _ = writeln!(err, "prio: the program failed: {message}");
+            let _ = writeln!(err, "prio: the program failed: {}", printable(message));
             for entry in traceback {
-                let function = entry.get("function").and_then(Json::as_str).unwrap_or("?");
-                let file = entry.get("file").and_then(Json::as_str).unwrap_or("");
+                let function =
+                    printable(entry.get("function").and_then(Json::as_str).unwrap_or("?"));
+                let file = printable(entry.get("file").and_then(Json::as_str).unwrap_or(""));
                 let line = entry.get("line").and_then(Json::as_u64).unwrap_or(0);
                 if line > 0 {
                     let _ = writeln!(err, "    in {function} at {file}:{line}");
@@ -252,23 +254,29 @@ fn print_outcome(report: &Report, err: &mut dyn Write) {
             );
         }
         Outcome::Refused { reason } => {
-            let _ = writeln!(err, "prio: the host refused to run the program: {reason}");
+            let _ = writeln!(
+                err,
+                "prio: the host refused to run the program: {}",
+                printable(reason)
+            );
         }
         Outcome::Crashed { detail } => {
-            let _ = writeln!(err, "prio: {detail}");
-            if !report.stderr.trim().is_empty() {
-                let _ = writeln!(err, "{}", report.stderr.trim_end());
+            let _ = writeln!(err, "prio: {}", printable(detail));
+            // What the program wrote to its standard error, line by line and
+            // marked, so that none of it can pass for a message of the host.
+            for line in report.stderr.trim_end().lines() {
+                let _ = writeln!(err, "    | {}", printable(line));
             }
         }
         Outcome::ContractViolation { problems } => {
             let _ = writeln!(err, "prio: the program broke its contract:");
             for problem in problems {
-                let _ = writeln!(err, "    {problem}");
+                let _ = writeln!(err, "    {}", printable(problem));
             }
         }
     }
     for note in &report.notes {
-        let _ = writeln!(err, "prio: note: {note}");
+        let _ = writeln!(err, "prio: note: {}", printable(note));
     }
 }
 
@@ -521,17 +529,19 @@ pub fn agents(args: &[String], out: &mut dyn Write, err: &mut dyn Write) -> Comm
         );
     } else {
         for contract in &contracts {
-            let text = |key: &str| {
-                contract
-                    .get(key)
-                    .and_then(Json::as_str)
-                    .unwrap_or("")
-                    .to_string()
-            };
-            let requests: Vec<&str> = contract
+            // What a contract says is the document's text, not the tool's: it
+            // is shown with control characters made visible, one line each.
+            let raw = |key: &str| contract.get(key).and_then(Json::as_str).unwrap_or("");
+            let text = |key: &str| printable(raw(key));
+            let requests: Vec<String> = contract
                 .get("capabilities")
                 .and_then(Json::as_array)
-                .map(|list| list.iter().filter_map(Json::as_str).collect())
+                .map(|list| {
+                    list.iter()
+                        .filter_map(Json::as_str)
+                        .map(printable)
+                        .collect()
+                })
                 .unwrap_or_default();
             let _ = writeln!(
                 out,
@@ -539,7 +549,7 @@ pub fn agents(args: &[String], out: &mut dyn Write, err: &mut dyn Write) -> Comm
                 text("namespace"),
                 text("name"),
                 text("version"),
-                text("purpose").lines().next().unwrap_or(""),
+                printable(raw("purpose").lines().next().unwrap_or("")),
                 text("document"),
                 if requests.is_empty() {
                     "nothing".to_string()
@@ -555,7 +565,8 @@ pub fn agents(args: &[String], out: &mut dyn Write, err: &mut dyn Write) -> Comm
             documents.len()
         );
         for problem in &problems {
-            let _ = writeln!(err, "prio: {problem}");
+            // A problem names a file found on disk; its name is data too.
+            let _ = writeln!(err, "prio: {}", printable(problem));
         }
     }
     Ok(if problems.is_empty() { 0 } else { 1 })
