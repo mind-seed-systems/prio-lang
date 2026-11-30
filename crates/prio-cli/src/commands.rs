@@ -344,6 +344,18 @@ fn github_module(options: &Options) -> Result<Option<Box<dyn Module>>, String> {
 
 /// `prio run`: build if needed, then run under the host.
 pub fn run(args: &[String], out: &mut dyn Write, err: &mut dyn Write) -> CommandResult {
+    run_cancellable(args, out, err, Arc::new(AtomicBool::new(false)))
+}
+
+/// [`run`], cancelled when `cancel` is set. The `prio` command sets it when
+/// it receives an interrupt or a termination signal; the host then cancels
+/// the run as `docs/spec/host-interface.md` says.
+pub fn run_cancellable(
+    args: &[String],
+    out: &mut dyn Write,
+    err: &mut dyn Write,
+    cancel: Arc<AtomicBool>,
+) -> CommandResult {
     let options = Options::parse(
         args,
         &[
@@ -483,7 +495,7 @@ pub fn run(args: &[String], out: &mut dyn Write, err: &mut dyn Write) -> Command
         input,
         granted: Capabilities::parse(&granted),
         out_dir: options.value("out").map(PathBuf::from),
-        cancel: Arc::new(AtomicBool::new(false)),
+        cancel,
         ..RunOptions::default()
     };
     if let Some(timeout) = options.value("timeout") {
