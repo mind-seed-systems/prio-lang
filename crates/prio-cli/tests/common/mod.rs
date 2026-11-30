@@ -89,7 +89,7 @@ pub fn run_built_with(
 
 /// Runs a built program with the core host modules and the ones given, after
 /// `adjust` has had its say about the run.
-pub fn run_built_with(
+pub fn run_built_adjusted(
     output: &BuildOutput,
     input: Json,
     granted: &[&str],

@@ -188,10 +188,9 @@ store, keyed by the subagent's identity and readable by the next run, is not
 built yet.
 
 ### 4.4 Transactions and external effects
-**Status:** a host refusing external effects while a database transaction is
-open **implemented**; database transactions themselves **accepted**: specified
-in the [host interface](spec/host-interface.md#databases), built with the `db`
-module.
+**Status: implemented.** Database transactions of the `db` module, with retries
+on serialization failures, and a host that refuses every external effect
+while a transaction is open ([host interface](spec/host-interface.md#databases)).
 
 ### 4.5 Idempotent external effects
 **Status: implemented.** The ledger of the
@@ -341,10 +340,10 @@ when granted, by others.
 ## 9. Connectors
 
 ### 9.1 Databases
-**Status:** PostgreSQL **accepted**: specified in the
-[host interface](spec/host-interface.md#databases) and built with the `db`
-module. An embedded SQLite store for single-user installations, behind the
-same `db` namespace, **proposed**.
+**Status:** PostgreSQL **implemented** (the `db` module of the
+[host interface](spec/host-interface.md#databases); no TLS in 0.1). An embedded
+SQLite store for single-user installations, behind the same `db` namespace,
+**proposed**.
 
 ### 9.2 Files
 **Status:** reading through index declarations and writing through `out.write`

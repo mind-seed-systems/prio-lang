@@ -38,7 +38,7 @@ fn run_with(
     let source = common::write_document(&dir, "program.prio", document);
     let output = common::build_file(&source, &dir.join("out")).unwrap_or_else(|e| panic!("{e}"));
     let connections = BTreeMap::from([("main".to_string(), ConnectionConfig::new(url))]);
-    let (report, _) = common::run_built_with(
+    let (report, _) = common::run_built_adjusted(
         &output,
         Json::Null,
         granted,
@@ -584,7 +584,7 @@ end
         false
     });
     let started = Instant::now();
-    let (report, _) = common::run_built_with(
+    let (report, _) = common::run_built_adjusted(
         &output,
         Json::Null,
         &["db:main"],
