@@ -149,6 +149,7 @@ evidence for it and is kept current.
 - [Diagnostics](docs/diagnostics.md)
 - [Public and private data](docs/data-handling.md)
 - [Development and agent workflow](docs/development.md)
+- [The language to come](docs/future-language.md): specification of intent and roadmap
 
 ## Inspiration
 
