@@ -1,0 +1,35 @@
+# Schema validation
+
+prio: 0.1
+namespace: example.data_processing.schema_validation
+description: Validate dynamically parsed content against a named schema.
+
+## schema Payload
+name: string
+quantity: integer
+
+## schema Request
+document: string
+
+## schema Result
+valid: boolean
+name: string?
+kind: string?
+
+## subagent main
+version: 0.1.0
+purpose: Validate dynamically parsed content against a named schema.
+entry: main
+input: Request
+output: Result
+
+## script main
+```lua
+function main(input)
+  local ok, value = pcall(function()
+    return prio.check("Payload", parse.json(input.document))
+  end)
+  if ok then return {valid = true, name = value.name} end
+  return {valid = false, kind = value.kind}
+end
+```

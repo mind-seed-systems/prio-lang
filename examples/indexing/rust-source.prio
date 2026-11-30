@@ -1,0 +1,14 @@
+# Rust source index declaration
+
+prio: 0.1
+namespace: example.indexing.rust_source
+description: Describe a source-code index with explicit extraction and exclusions.
+
+## index code
+source: fs
+root: ../../crates
+include: [**/*.rs, **/Cargo.toml]
+exclude: [**/target/**, **/generated/**]
+extract: [text, rust, structured]
+visibility: public
+max-file-bytes: 524288

@@ -1,0 +1,36 @@
+# Release readiness
+
+prio: 0.1
+namespace: example.engineering.release_readiness
+description: Derive readiness only from explicit verification outcomes.
+
+## schema Check
+name: string
+status: "passed" | "failed" | "missing"
+
+## schema Request
+checks: [Check]
+
+## schema Result
+ready: boolean
+passed: integer
+blocked: integer
+
+## subagent main
+version: 0.1.0
+purpose: Derive readiness only from explicit verification outcomes.
+entry: main
+input: Request
+output: Result
+
+## script main
+```lua
+function main(input)
+  local passed, blocked = 0, 0
+  for _, check in ipairs(input.checks) do
+    if check.status == "passed" then passed = passed + 1
+    else blocked = blocked + 1 end
+  end
+  return {ready = passed > 0 and blocked == 0, passed = passed, blocked = blocked}
+end
+```

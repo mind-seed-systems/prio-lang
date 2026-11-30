@@ -113,33 +113,42 @@ fn the_script_specification_lists_the_library() {
     );
 }
 
+fn files_with_extension(dir: &Path, extension: &str, out: &mut Vec<std::path::PathBuf>) {
+    for entry in std::fs::read_dir(dir).unwrap() {
+        let entry = entry.unwrap();
+        let path = entry.path();
+        if entry.file_type().unwrap().is_dir() {
+            files_with_extension(&path, extension, out);
+        } else if path.extension().is_some_and(|ext| ext == extension) {
+            out.push(path);
+        }
+    }
+}
+
 #[test]
 fn examples_check_and_are_formatted() {
     let root = common::workspace();
-    let mut count = 0;
-    for entry in std::fs::read_dir(root.join("examples"))
-        .unwrap()
-        .filter_map(|entry| entry.ok())
-    {
-        let path = entry.path();
-        if path.extension().is_some_and(|ext| ext == "prio") {
-            count += 1;
-            if let Err(error) = prio_cli::driver::load(&path) {
-                panic!("{}:\n{}", path.display(), error.render());
-            }
-        }
-    }
-    assert!(count > 0, "no examples found");
-}
-
-fn markdown_files(dir: &Path, out: &mut Vec<std::path::PathBuf>) {
-    for entry in std::fs::read_dir(dir).unwrap().filter_map(|e| e.ok()) {
-        let path = entry.path();
-        if path.is_dir() {
-            markdown_files(&path, out);
-        } else if path.extension().is_some_and(|ext| ext == "md") {
-            out.push(path);
-        }
+    let mut paths = Vec::new();
+    files_with_extension(&root.join("examples"), "prio", &mut paths);
+    paths.sort();
+    assert!(!paths.is_empty(), "no examples found");
+    let mut namespaces = BTreeSet::new();
+    for path in paths {
+        let (file, checked, warnings) = prio_cli::driver::load(&path)
+            .unwrap_or_else(|error| panic!("{}:\n{}", path.display(), error.render()));
+        assert!(warnings.is_empty(), "{}: {warnings:?}", path.display());
+        assert!(
+            namespaces.insert(checked.namespace.clone()),
+            "{}: repeated example namespace {}",
+            path.display(),
+            checked.namespace
+        );
+        assert_eq!(
+            prio_lang::fmt::format_document(&file, &checked.document),
+            std::fs::read_to_string(&path).unwrap(),
+            "{} is not in canonical form",
+            path.display()
+        );
     }
 }
 
@@ -149,7 +158,8 @@ fn markdown_files(dir: &Path, out: &mut Vec<std::path::PathBuf>) {
 fn links_between_documents_resolve() {
     let root = common::workspace();
     let mut files = Vec::new();
-    markdown_files(&root.join("docs"), &mut files);
+    files_with_extension(&root.join("docs"), "md", &mut files);
+    files_with_extension(&root.join("examples"), "md", &mut files);
     for name in ["README.md", "AGENTS.md", "NOTICE.md"] {
         files.push(root.join(name));
     }

@@ -1,0 +1,25 @@
+# Unit conversion
+
+prio: 0.1
+namespace: example.science.unit_conversion
+description: Convert bounded Celsius readings to Fahrenheit.
+
+## schema Request
+celsius: number
+
+## schema Result
+fahrenheit: number
+
+## subagent main
+version: 0.1.0
+purpose: Convert bounded Celsius readings to Fahrenheit.
+entry: main
+input: Request
+output: Result
+
+## script main
+```lua
+function main(input)
+  return {fahrenheit = input.celsius * 9.0 / 5.0 + 32.0}
+end
+```

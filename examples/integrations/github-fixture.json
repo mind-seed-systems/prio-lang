@@ -1,0 +1,26 @@
+[
+  {
+    "note": "Synthetic repository identity.",
+    "method": "GET",
+    "path": "/repos/example-org/sample-repo",
+    "status": 200,
+    "body": {"id": 1001, "name": "sample-repo", "full_name": "example-org/sample-repo"}
+  },
+  {
+    "note": "Two Issues and a pull request in the Issues endpoint. Prio excludes the pull request.",
+    "method": "GET",
+    "path": "/repos/example-org/sample-repo/issues?state=open&sort=created&direction=asc&per_page=100",
+    "status": 200,
+    "body": [
+      {"number": 1, "title": "Write a guide", "state": "open"},
+      {"number": 2, "title": "Add a sample", "state": "open", "pull_request": {}},
+      {"number": 3, "title": "Review the guide", "state": "open"}
+    ]
+  },
+  {
+    "method": "GET",
+    "path": "/repos/example-org/sample-repo/pulls?state=open&sort=created&direction=asc&per_page=100",
+    "status": 200,
+    "body": [{"number": 2, "title": "Add a sample", "state": "open", "draft": false}]
+  }
+]

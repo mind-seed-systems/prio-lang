@@ -1,0 +1,26 @@
+# Accessibility findings
+
+prio: 0.1
+namespace: example.knowledge.accessibility_audit
+description: Link synthetic interface findings to review evidence and suggested changes.
+
+## schema Finding
+area: string
+severity: "low" | "medium" | "high"
+evidence: string
+recommendation: string
+verified: boolean
+
+## record finding.keyboard : Finding
+area: Keyboard navigation
+severity: high
+evidence: Synthetic dialog cannot be dismissed with the keyboard.
+recommendation: Implement keyboard dismissal and return focus.
+verified: false
+
+## record finding.labels : Finding
+area: Form labels
+severity: medium
+evidence: A sample field has no accessible label.
+recommendation: Associate a visible label with the control.
+verified: false

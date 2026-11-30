@@ -1,0 +1,29 @@
+# Service dependency map
+
+prio: 0.1
+namespace: example.knowledge.service_map
+description: Describe components and explicit dependency links.
+
+## schema Service
+name: string
+kind: "api" | "worker" | "database"
+dependencies: [Service]
+owner: string
+
+## record service.store : Service
+name: Record store
+kind: database
+dependencies: []
+owner: Platform
+
+## record service.worker : Service
+name: Import worker
+kind: worker
+dependencies: [@service.store]
+owner: Processing
+
+## record service.api : Service
+name: Catalog API
+kind: api
+dependencies: [@service.store, @service.worker]
+owner: Interface

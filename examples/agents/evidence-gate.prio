@@ -1,0 +1,28 @@
+# Evidence gate
+
+prio: 0.1
+namespace: example.agents.evidence_gate
+description: Distinguish unavailable evidence from a failed check before proposing execution.
+
+## schema Request
+evidence: "passed" | "failed" | "unavailable"
+approved: boolean
+
+## schema Result
+decision: "proceed" | "stop" | "defer"
+
+## subagent main
+version: 0.1.0
+purpose: Distinguish unavailable evidence from a failed check before proposing execution.
+entry: main
+input: Request
+output: Result
+
+## script main
+```lua
+function main(input)
+  if input.evidence == "failed" then return {decision = "stop"} end
+  if input.evidence == "unavailable" or not input.approved then return {decision = "defer"} end
+  return {decision = "proceed"}
+end
+```

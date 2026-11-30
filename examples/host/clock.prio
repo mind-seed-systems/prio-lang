@@ -1,0 +1,23 @@
+# Host clock
+
+prio: 0.1
+namespace: example.host.clock
+description: Request the time through an explicit host capability.
+
+## schema Result
+unix: integer
+iso: timestamp
+
+## subagent read_clock
+version: 0.1.0
+purpose: Read the time from the host
+entry: main
+output: Result
+capabilities: [clock]
+
+## script main
+```lua
+function main()
+  return clock.now()
+end
+```

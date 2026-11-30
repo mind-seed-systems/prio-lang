@@ -1,0 +1,26 @@
+# Learning notes
+
+prio: 0.1
+namespace: example.knowledge.learning_notes
+description: Preserve concepts, prerequisites and a worked explanation.
+
+## schema Concept
+name: string
+summary: string
+prerequisites: [Concept]
+example: string?
+
+## record concept.integer : Concept
+name: Integer
+summary: A whole number.
+prerequisites: []
+
+## record concept.modulo : Concept
+name: Remainder
+summary: The remainder of Euclidean division for positive divisors.
+prerequisites: [@concept.integer]
+example:
+```text
+17 = 3 * 5 + 2
+17 modulo 5 = 2
+```

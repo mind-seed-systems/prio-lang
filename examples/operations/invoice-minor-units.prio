@@ -1,0 +1,38 @@
+# Invoice totals
+
+prio: 0.1
+namespace: example.operations.invoice_minor_units
+description: Use bounded integer minor units to avoid binary floating-point prices.
+
+## schema Line
+quantity: integer
+unit-cents: integer
+
+## schema Request
+lines: [Line]
+
+## schema Result
+subtotal-cents: integer
+line-count: integer
+
+## subagent main
+version: 0.1.0
+purpose: Use bounded integer minor units to avoid binary floating-point prices.
+entry: main
+input: Request
+output: Result
+
+## script main
+```lua
+function main(input)
+  local cents = 0
+  assert(#input.lines <= 1000)
+  for _, line in ipairs(input.lines) do
+    local price = line["unit-cents"]
+    assert(line.quantity >= 0 and line.quantity <= 1000000)
+    assert(price >= 0 and price <= 1000000)
+    cents = cents + line.quantity * price
+  end
+  return {["subtotal-cents"] = cents, ["line-count"] = #input.lines}
+end
+```

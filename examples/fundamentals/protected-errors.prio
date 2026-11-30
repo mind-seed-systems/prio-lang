@@ -1,0 +1,33 @@
+# Protected errors
+
+prio: 0.1
+namespace: example.fundamentals.protected_errors
+description: Handle a deliberately raised error without terminating the run.
+
+## schema Request
+value: integer
+
+## schema Result
+accepted: boolean
+value: integer?
+
+## subagent main
+version: 0.1.0
+purpose: Handle a deliberately raised error without terminating the run.
+entry: main
+input: Request
+output: Result
+
+## script main
+```lua
+local function nonnegative(value)
+  if value < 0 then error("negative value") end
+  return value
+end
+
+function main(input)
+  local ok, value = pcall(nonnegative, input.value)
+  if ok then return {accepted = true, value = value} end
+  return {accepted = false}
+end
+```

@@ -1,0 +1,22 @@
+# Value forms
+
+prio: 0.1
+namespace: example.knowledge.value_forms
+description: Demonstrate scalar types, nested collections, block strings and quoted values.
+
+## record values
+enabled: true
+count: 7
+ratio: 0.25
+absent: null
+literal-boolean: "true"
+identifier: 007
+nested: {labels: [alpha, beta], metrics: {count: 3, valid: true}}
+items:
+- {name: sample, count: 2}
+- a string, with a comma
+text:
+```text
+A multiline note.
+A colon: inside text.
+```
