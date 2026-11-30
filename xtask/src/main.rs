@@ -1,5 +1,6 @@
 //! Development automation: `cargo xtask <command>`.
 
+mod agent;
 mod leak;
 mod licenses;
 mod unicode;
@@ -24,22 +25,28 @@ cargo xtask <command>
         if the table in the source tree differs.
 ";
 
+/// Every command: the short ones above, then `agent` and its own.
+fn usage() -> String {
+    format!("{USAGE}\n{}", agent::USAGE)
+}
+
 fn main() -> ExitCode {
     let mut args: Vec<String> = std::env::args().skip(1).collect();
     if args.is_empty() {
-        eprint!("{USAGE}");
+        eprint!("{}", usage());
         return ExitCode::from(2);
     }
     let command = args.remove(0);
     let result = match command.as_str() {
+        "agent" => agent::run(&args),
         "leak-check" => leak::run(&args),
         "licenses" => licenses::run(&args),
         "unicode" => unicode::run(&args),
         "help" | "--help" | "-h" => {
-            print!("{USAGE}");
+            print!("{}", usage());
             Ok(0)
         }
-        other => Err(format!("unknown command '{other}'\n\n{USAGE}")),
+        other => Err(format!("unknown command '{other}'\n\n{}", usage())),
     };
     match result {
         Ok(code) => ExitCode::from(code),

@@ -1,0 +1,77 @@
+name: Cleanup
+
+# The integration policy, docs/development.md#integration: "After a merge".
+#
+# When a pull request from a task/* branch of this repository is merged, the
+# branch is deleted if, and only if, it is still at the commit that was
+# merged. A branch that received commits after the merge is kept and
+# reported: that work is nowhere else. `cargo xtask agent finish` applies the
+# same rule from a checkout, for a branch this job did not get to.
+#
+# The job reads the event and calls the API. It checks out nothing. Whatever
+# comes from the event reaches the script through the environment and is
+# never substituted into the script.
+on:
+  pull_request:
+    types:
+      - closed
+
+permissions:
+  contents: write
+
+jobs:
+  cleanup:
+    name: cleanup
+    if: >-
+      github.event.pull_request.merged == true &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      startsWith(github.event.pull_request.head.ref, 'task/')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Delete the merged task branch
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          BRANCH: ${{ github.event.pull_request.head.ref }}
+          MERGED_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+
+          # The branch name becomes part of an API address and of what this
+          # job prints. A name with any other character is not handled.
+          if ! [[ "$BRANCH" =~ ^task/[A-Za-z0-9._/-]+$ ]]; then
+            echo "::notice::The merged branch has a name this job does not put into an address; it was kept."
+            exit 0
+          fi
+
+          if answer="$(gh api "repos/$REPO/git/ref/heads/$BRANCH" --jq '.object.sha' 2>&1)"; then
+            tip="$answer"
+          elif grep -q 'HTTP 404' <<<"$answer"; then
+            echo "The branch $BRANCH is already gone."
+            exit 0
+          else
+            echo "$answer" >&2
+            exit 1
+          fi
+          if ! [[ "$tip" =~ ^[0-9a-f]{40,64}$ ]]; then
+            echo "The API did not answer with a commit for $BRANCH." >&2
+            exit 1
+          fi
+
+          if [ "$tip" != "$MERGED_SHA" ]; then
+            echo "::notice::The branch $BRANCH received commits after the merge and was kept: it is at $tip, and $MERGED_SHA was merged."
+            exit 0
+          fi
+
+          # The API cannot delete on a condition, so a push that lands
+          # between the answer above and this request is not seen here.
+          if answer="$(gh api -X DELETE "repos/$REPO/git/refs/heads/$BRANCH" 2>&1)"; then
+            echo "Deleted the branch $BRANCH, which was at the merged commit $MERGED_SHA."
+          elif grep -q 'Reference does not exist' <<<"$answer"; then
+            echo "The branch $BRANCH is already gone."
+          else
+            echo "$answer" >&2
+            exit 1
+          fi
