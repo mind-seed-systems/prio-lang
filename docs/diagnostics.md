@@ -12,8 +12,9 @@ error[P2001]: undeclared variable 'total'
    = note: Prio has no implicit globals; declare the variable with 'local'
 ```
 
-Errors stop a build. Warnings do not. A test (`diagnostics_are_documented`)
-fails when the source uses a code this page does not list.
+Errors stop a build. Warnings do not. Every code on this page has a case
+under `tests/diagnostics` that produces it, and tests fail when the source
+uses a code this page does not list or the page lists one that has no case.
 
 ## P0xxx — the document
 
@@ -39,7 +40,7 @@ fails when the source uses a code this page does not list.
 | P0102 | A number that is out of range. |
 | P0103 | A malformed quoted string. |
 | P0104 | A malformed reference. |
-| P0105 | A list or inline record that is not closed or is missing a separator. |
+| P0105 | A list or inline record that is not closed or is missing a separator, or unquoted text in one that holds `:`, `[` or `{`. |
 | P0106 | A malformed key in an inline record. |
 | P0107 | Text after a complete value. |
 | P0108 | A malformed type in a schema. |
@@ -86,7 +87,7 @@ fails when the source uses a code this page does not list.
 
 | Code | Meaning |
 | --- | --- |
-| P3001 | The scripts call a host function that needs a capability the contract does not request. |
+| P3001 | Code the subagent can run calls a host function that needs a capability the contract does not request. |
 | P3002 | A subagent version that is not `MAJOR.MINOR.PATCH`. |
 | P3003 | A malformed dependency. |
 | P3004 | An unknown capability, a capability missing its argument, or one with an argument it does not take. |
@@ -98,7 +99,7 @@ fails when the source uses a code this page does not list.
 | P3010 | The entry point is not a function declared at the top level, or is reassigned. |
 | P3011 | The entry point takes more than one parameter. |
 | P3012 | `input` or `output` names a schema the document does not have. |
-| P3013 | *(warning)* A capability is requested but nothing in the scripts needs it. |
+| P3013 | *(warning)* A capability is requested but nothing the subagent can run needs it. |
 | P3100 | An unknown index source. |
 | P3101 | An index declaration is missing a field its source needs, or has one that belongs to another source. |
 | P3102 | An unknown extractor, kind of work evidence or visibility. |

@@ -1,0 +1,122 @@
+# Conformance: the order of a traversal
+
+prio: 0.1
+namespace: conformance.prio
+
+> Lua leaves the order of `pairs` open and forbids adding keys while a
+> traversal runs. Prio defines both: the sequence first, then every other key
+> in the order it was inserted, over the keys present when the traversal
+> starts.
+## subagent traversal
+version: 0.1.0
+purpose: Deterministic traversal with pairs
+entry: main
+
+## script main
+```lua
+local function keys(t)
+  local out = {}
+  for key in pairs(t) do
+    out[#out + 1] = tostring(key)
+  end
+  return table.concat(out, " ")
+end
+
+function main()
+  -- The sequence comes first, whenever its elements were stored. The other
+  -- keys follow in the order they were inserted, whatever their type.
+  local t = {}
+  t.zeta = 1
+  t.alpha = 2
+  t[3] = "three"
+  t[1] = "one"
+  t[2] = "two"
+  t.mid = 3
+  t[true] = "yes"
+  t[2.5] = "half"
+  t[10] = "ten"
+  print(keys(t))
+  -- A constructor inserts its fields from left to right.
+  print(keys({b = 1, a = 2, "first", c = 3, "second"}))
+  -- A key that was removed is gone. Inserted again, it is a new key.
+  local again = {a = 1, b = 2, c = 3}
+  again.a = nil
+  again.a = 10
+  print(keys(again))
+  -- Assigning to a key that exists keeps its place.
+  again.b = 20
+  print(keys(again))
+  -- A key that joins the sequence is visited with it.
+  local joined = {x = 1}
+  joined[2] = "b"
+  joined.y = 2
+  print(keys(joined))
+  joined[1] = "a"
+  print(keys(joined))
+
+  -- The keys visited are the ones present at the start. A key removed on
+  -- the way is skipped; a key added on the way is not visited; a value
+  -- changed on the way is seen as changed.
+  local s = {a = 1, b = 2, c = 3}
+  for key, value in pairs(s) do
+    if key == "a" then
+      s.b = nil
+      s.d = 4
+      s.c = 30
+    end
+    print(key, value)
+  end
+  print(keys(s))
+  -- The same holds for the sequence.
+  local q = {10, 20, 30}
+  for key, value in pairs(q) do
+    if key == 1 then
+      q[4] = 40
+      q[3] = nil
+    end
+    print(key, value)
+  end
+  print(keys(q))
+
+  -- ipairs is Lua's: it reads the table as it goes.
+  local r = {1, 2, 3}
+  for index, value in ipairs(r) do
+    if index == 1 then
+      r[4] = 4
+      r[3] = nil
+    end
+    print(index, value)
+  end
+
+  -- A float key with an integer value is that integer key.
+  local f = {}
+  f[1.0] = "a"
+  f[2 ^ 53] = "b"
+  print(f[1], #f, f[9007199254740992])
+  for key in pairs(f) do
+    print(key, math.type(key))
+  end
+end
+```
+
+## record expect
+stdout:
+```text
+1 2 3 zeta alpha mid true 2.5 10
+1 2 b a c
+b c a
+b c a
+x 2 y
+1 2 x y
+a	1
+c	30
+a c d
+1	10
+2	20
+1 2 4
+1	1
+2	2
+a	1	b
+1	integer
+9007199254740992	integer
+```

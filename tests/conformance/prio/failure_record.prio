@@ -1,0 +1,23 @@
+# Conformance: a failure whose error is a record
+
+prio: 0.1
+namespace: conformance.prio
+
+> A failed host call raises a record, and a program can raise one too. When
+> nothing catches it, the failure reads as its kind and its message.
+## subagent failure_record
+version: 0.1.0
+purpose: A run that fails with a record
+entry: main
+errors: [work.refused]
+
+## script main
+```lua
+function main()
+  error({kind = "work.refused", message = "nothing to do", retryable = false})
+end
+```
+
+## record expect
+status: failed
+error: work.refused: nothing to do

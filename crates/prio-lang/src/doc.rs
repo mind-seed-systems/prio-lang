@@ -167,6 +167,9 @@ pub struct Section {
     pub schema: Option<Ident>,
     pub fields: Vec<Field>,
     pub code: Option<Code>,
+    /// A code block was written but could not be the code of the section,
+    /// which was reported. The section then has no code, and says so once.
+    pub code_rejected: bool,
     pub comments: Vec<String>,
     /// The heading line.
     pub span: Span,
@@ -420,6 +423,18 @@ impl Inline<'_> {
                 while let Some(c) = self.peek() {
                     if matches!(c, ',' | ']' | '}') {
                         break;
+                    }
+                    // Unquoted text inside a list or a record holds none of
+                    // these. Otherwise a forgotten comma would turn two
+                    // fields into one string without a word.
+                    if matches!(c, '[' | '{' | ':') {
+                        return Err(self.error(
+                            "P0105",
+                            self.pos,
+                            format!(
+                                "unexpected '{c}': a ',' is missing before it, or the text needs quotes"
+                            ),
+                        ));
                     }
                     self.pos += c.len_utf8();
                 }
@@ -793,6 +808,7 @@ impl DocParser<'_> {
                 schema: None,
                 fields: Vec::new(),
                 code: None,
+                code_rejected: false,
                 comments,
                 span: line_span,
             });
@@ -861,6 +877,7 @@ impl DocParser<'_> {
             schema,
             fields: Vec::new(),
             code: None,
+            code_rejected: false,
             comments,
             span: line_span,
         });
@@ -923,6 +940,9 @@ impl DocParser<'_> {
                 span,
                 "the code of a script section is a ```lua block",
             );
+            if let Some(section) = self.document.sections.last_mut() {
+                section.code_rejected = true;
+            }
             return;
         }
         let Some(section) = self.document.sections.last_mut() else {
@@ -1301,6 +1321,15 @@ mod tests {
         assert_eq!(codes("# T\na: 1\na: 2\n"), ["P0010"]);
         assert_eq!(codes("# T\n## record r\n## record r\n"), ["P0011"]);
         assert_eq!(codes("# T\nk: [a, b\n"), ["P0105"]);
+        // Unquoted text inside a list or a record holds no colon and no
+        // bracket: a forgotten comma is an error, not a longer string.
+        assert_eq!(codes("# T\nk: {a: 1 b: 2}\n"), ["P0105"]);
+        assert_eq!(codes("# T\nk: [db:main]\n"), ["P0105"]);
+        assert_eq!(codes("# T\nk: [a [b]]\n"), ["P0105"]);
+        assert_eq!(codes("# T\nk: [a {b: 1}]\n"), ["P0105"]);
+        assert!(codes("# T\nk: [\"db:main\", {a: \"1 b: 2\"}]\n").is_empty());
+        // On a field line the same text is one string to the end of the line.
+        assert!(codes("# T\nk: db:main and {more} [text]\n").is_empty());
         assert_eq!(codes("# T\nk: \"open\n"), ["P0103"]);
         assert_eq!(codes("# T\nk: \"a\" b\n"), ["P0107"]);
         assert_eq!(codes("# T\nk: @bad/\n"), ["P0104"]);

@@ -78,6 +78,9 @@ pub fn check_scripts(
     let mut chunks = Vec::new();
     for section in document.sections_of(SectionKind::Script) {
         let Some(code) = &section.code else {
+            if section.code_rejected {
+                continue;
+            }
             diags.push(Diagnostic::error(
                 "P2000",
                 section.span,
@@ -964,9 +967,11 @@ impl Lower<'_> {
                     Some(ExprKind::Str(text)) => String::from_utf8(text.clone()).ok(),
                     _ => None,
                 };
+                let func = self.ctx().id;
                 self.host_uses.push(HostUse {
                     function,
                     span,
+                    func,
                     subject,
                 });
             }

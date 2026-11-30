@@ -1,0 +1,57 @@
+# Index declarations, schemas and records
+
+prio: 0.1
+namespace: diag.declarations
+
+## index unknown-source
+source: ftp
+
+## index fs-without-root
+source: fs
+
+## index fs-with-github-fields
+source: fs
+root: ./docs
+owner: example-org
+repos: [alpha]
+
+## index github-without-fields
+source: github
+
+## index unknown-choices
+source: fs
+root: ./docs
+extract: [text, telepathy]
+visibility: secret
+
+## index unknown-work
+source: github
+owner: example-org
+repos: [alpha]
+work: [issues, gossip]
+
+## schema Broken
+listed:
+- string
+other: Missing
+
+## schema Note
+title: string
+tags: [string]
+related: Note?
+
+## record typed : Note
+title: 5
+tags: [a, 2]
+extra: not in the schema
+
+## record incomplete : Note
+tags: []
+
+## record untyped : Unknown
+anything: goes
+
+## record references : Note
+title: References
+tags: []
+related: @nowhere

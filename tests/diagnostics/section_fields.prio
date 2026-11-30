@@ -1,0 +1,30 @@
+# Section fields
+
+prio: 0.1
+namespace: diag.fields
+
+## subagent misspelt
+version: 1.0.0
+purpose: A misspelt field must not be ignored
+entry: main
+capabilites: [clock]
+x-note: accepted
+
+## subagent incomplete
+x-note: nothing that is required
+
+## subagent wrong-kinds
+version: [1, 0, 0]
+purpose: {text: no}
+entry: main
+capabilities: clock
+
+## index wrong-kind
+source: fs
+root: [not, a, string]
+
+## script main
+```lua
+function main()
+end
+```

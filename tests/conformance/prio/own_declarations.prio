@@ -1,0 +1,107 @@
+# Conformance: a program and its own document
+
+prio: 0.1
+namespace: conformance.prio
+
+> A program can read the records its document declares, check a value
+> against a schema of the document, and learn which run it is.
+## schema Note
+title: string
+tags: [string]
+weight: integer?
+
+## record note.first : Note
+title: First
+tags: [a, b]
+
+## record loose.item
+anything: 1.5
+
+## record note.second : Note
+title: Second
+tags: []
+weight: 3
+
+## subagent own_declarations
+version: 1.2.3
+purpose: Records, schemas and the identity of a run
+entry: main
+capabilities: [clock, out.write]
+
+## script main
+```lua
+function main()
+  -- Records come in document order, with or without a schema. The record
+  -- that says what this program must print is one of them.
+  local records = prio.records()
+  for _, record in ipairs(records) do
+    print(record.id, record.schema, record.data.title, record.data.weight, record.data.anything)
+  end
+  -- An empty list in a record is an empty table.
+  print(#records[1].data.tags, #records[3].data.tags)
+  local notes = prio.records("Note")
+  print(#notes, notes[1].id, notes[2].id)
+  print(#prio.records("Unknown"))
+
+  -- A value that conforms comes back.
+  local checked = prio.check("Note", {title = "x", tags = {"t"}})
+  print(checked.title, checked.tags[1], checked.weight)
+  -- One that does not is an error that says what is wrong and where.
+  local ok, err = pcall(function() return prio.check("Note", {title = 5, tags = "no"}) end)
+  print(ok, err.kind, err.retryable, #err.problems)
+  ok, err = pcall(function() return prio.check("Note", {title = "x", tags = {}, extra = true}) end)
+  print(ok, ok or err.kind)
+  ok, err = pcall(function() return prio.check("Missing", {}) end)
+  print(ok, err.kind)
+
+  local run = prio.run()
+  print(run.namespace, run.subagent, run.version, type(run.run_id), type(run.build))
+
+  -- The test host has a fixed clock.
+  local now = clock.now()
+  print(now.unix, now.iso, math.type(now.unix))
+
+  local written = out.write("notes/result.txt", "hello\n")
+  print(written.name, written.bytes, written.sha256 == hash.sha256("hello\n"))
+  for _, name in ipairs({"../escape.txt", "/absolute.txt", "a//b.txt", "", "with space.txt"}) do
+    ok, err = pcall(function() return out.write(name, "x") end)
+    print(ok, err.kind)
+  end
+
+  local outline = parse.markdown("# Title\n\nSee [the spec](docs/spec.md) and ![logo](logo.png).\n\n## Second part\n\n```\n# not a heading\n```\n")
+  for _, heading in ipairs(outline.headings) do
+    print(heading.level, heading.text, heading.line, heading.anchor)
+  end
+  for _, link in ipairs(outline.links) do
+    print(link.text, link.target, link.line, link.image)
+  end
+end
+```
+
+## record expect
+stdout:
+```text
+note.first	Note	First	nil	nil
+loose.item	nil	nil	nil	1.5
+note.second	Note	Second	3	nil
+expect	nil	nil	nil	nil
+2	0
+2	note.first	note.second
+0
+x	t	nil
+false	schema.mismatch	false	2
+false	schema.mismatch
+false	schema.mismatch
+conformance.prio	own_declarations	1.2.3	string	string
+1796004245	2026-11-30T02:04:05Z	integer
+notes/result.txt	6	true
+false	out.bad_name
+false	out.bad_name
+false	out.bad_name
+false	out.bad_name
+false	out.bad_name
+1	Title	1	title
+2	Second part	5	second-part
+the spec	docs/spec.md	3	false
+logo	logo.png	3	true
+```

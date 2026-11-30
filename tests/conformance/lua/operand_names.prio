@@ -1,0 +1,263 @@
+# Conformance: operand names in error messages
+
+prio: 0.1
+namespace: conformance.lua
+
+> A failed operation says what it was applied to, in the words of Lua: a
+> variable is a local or an upvalue, an indexed value is a field.
+## subagent operand_names
+version: 0.1.0
+purpose: Lua-compatible descriptions of operands in error messages
+entry: main
+
+## script main
+```lua
+local up = nil
+local upt = {}
+
+local function strip(message)
+  return (tostring(message):gsub("^[^:]+:%d+: ", ""))
+end
+
+local function try(label, f)
+  local _, err = pcall(f)
+  print(label, strip(err))
+end
+
+local function variables()
+  local x = nil
+  try("local", function() local a = nil; return a + 1 end)
+  try("local on the right", function() local a = nil; return 1 + a end)
+  try("first of two", function() local a, b = nil, nil; return a + b end)
+  try("second when the first is a number", function() local a, b = 1, nil; return a * b end)
+  try("upvalue", function() return x + 1 end)
+  try("module variable", function() return up + 1 end)
+  try("parameter", (function(p) return function() return p + 1 end end)(nil))
+  try("loop variable", function() for i, v in ipairs({false}) do return v + i end end)
+  try("in parentheses", function() local a = nil; return (a) + 1 end)
+  try("boolean", function() local flag = true; return flag + 1 end)
+  try("function", function() local f = print; return f * 2 end)
+  try("table", function() local a = {}; return a / 2 end)
+end
+
+local function fields()
+  local t = {}
+  local k = "key"
+  try("field", function() return t.count + 1 end)
+  try("field on the right", function() return 1 - t.count end)
+  try("field of a module variable", function() return upt.n * 2 end)
+  try("string key", function() return t["count"] + 1 end)
+  try("long string key", function() return t["a key that is longer than forty characters, for sure"].x end)
+  try("empty string key", function() return t[""].x end)
+  try("variable key", function() return t[k] + 1 end)
+  try("local string key", function() local key = "name"; return t[key].x end)
+  try("small integer key", function() return t[1] + 1 end)
+  try("integer key 0", function() return t[0].x end)
+  try("integer key 255", function() return t[255].x end)
+  try("integer key 256", function() return t[256].x end)
+  try("hexadecimal key", function() return t[0x10].x end)
+  try("negative key", function() return t[-1].x end)
+  try("float key", function() return t[1.0].x end)
+  try("boolean key", function() return t[true].x end)
+  try("field in parentheses", function() return (t.count) + 1 end)
+  try("two fields", function() return t.a + t.b end)
+  try("field and local", function() local a = nil; return t.a + a end)
+  try("nested field", function() return t.a.b + 1 end)
+  try("field of a constructor", function() return ({}).x.y end)
+  try("field of a call", function() return (strip("")).x.y end)
+  try("field of a string", function() local s = "x"; return s.nope.deeper end)
+end
+
+local function unnamed()
+  local s = "str"
+  try("nil literal", function() return nil + 1 end)
+  try("call result", function() return (function() end)() + 1 end)
+  try("method result", function() return s:len(1) + nil end)
+  try("index of a method result", function() return s:len().x end)
+  try("call of a call result", function() strip("")() end)
+  try("float literal", function() return 1.5 | 1 end)
+  try("nil literal concatenated", function() return "x" .. nil end)
+end
+
+local function operations()
+  local x = nil
+  local t = {}
+  local k = "key"
+  try("power", function() local a = nil; return a ^ 2 end)
+  try("floor division", function() return t.x // 2 end)
+  try("modulo", function() return 7 % t.x end)
+  try("unary minus", function() local a = nil; return -a end)
+  try("unary minus of a field", function() return -t.count end)
+  try("unary minus in parentheses", function() return -(t.count) end)
+  try("concatenation", function() local a = nil; return a .. "x" end)
+  try("concatenation on the right", function() local a = nil; return "x" .. a end)
+  try("concatenation after a number", function() local a = nil; return 1 .. a end)
+  try("concatenation of a field", function() return "n=" .. t.count end)
+  try("concatenation of a table", function() local a = {}; return a .. "x" end)
+  try("concatenation in a chain", function() local a = nil; return "a" .. "b" .. a .. "c" end)
+  try("concatenation of two", function() local a, b = nil, {}; return a .. b end)
+  try("bitwise or", function() local a = nil; return a | 1 end)
+  try("bitwise and of a table", function() local a = {}; return a & 1 end)
+  try("float without integer value", function() local a = 1.5; return a | 1 end)
+  try("float on the right", function() local a = 1.5; return 1 & a end)
+  try("float field", function() t.f = 2.5; return t.f ~ 1 end)
+  try("float, then nil", function() local a, b = 1.5, nil; return a | b end)
+  try("nil, then float", function() local a, b = nil, 1.5; return a | b end)
+  try("bitwise not", function() local a = 1.5; return ~a end)
+  try("bitwise not of nil", function() local a = nil; return ~a end)
+  try("shift count", function() local a = nil; return 1 << a end)
+  try("shifted float", function() local a = 2.5; return a << 1 end)
+  try("float shift count", function() local a = 2.5; return 1 >> a end)
+  try("length", function() local a = nil; return #a end)
+  try("length of a field", function() return #t.list end)
+  try("length of an upvalue", function() return #x end)
+  try("length in parentheses", function() return #(t.list) end)
+  try("index", function() local a = nil; return a.b end)
+  try("index of a field", function() return t.a.b end)
+  try("index of a variable key", function() return t[k].b end)
+  try("index of an integer key", function() return t[1].b end)
+  try("index of an upvalue", function() return x.b end)
+  try("index of a string's field", function() return ("abc").x.y end)
+  try("call", function() local f = nil; f() end)
+  try("call of a field", function() t.go() end)
+  try("call of a field in parentheses", function() (t.go)() end)
+  try("call of a method", function() t:go() end)
+  try("call of an upvalue", function() x() end)
+  try("call of a variable key", function() t[k]() end)
+  try("call of an integer key", function() t[1]() end)
+  try("call through a nil field", function() t.a.go() end)
+  try("call of a number", function() local n = 5; n() end)
+  try("method of nil", function() local o = nil; o:go() end)
+  try("method of a nil field", function() t.obj:go() end)
+  try("method of a number", function() local n = 5; n:go() end)
+  try("missing method of a string", function() local s = "x"; s:nope() end)
+  try("store through nil", function() local a = nil; a.b = 1 end)
+  try("store through a nil field", function() t.a.b = 1 end)
+  try("store through an upvalue", function() x.b = 1 end)
+  try("store through a variable key", function() t[k].b = 1 end)
+end
+
+local function not_described()
+  local t = {}
+  try("comparison", function() local a = nil; return a < 1 end)
+  try("comparison of a field", function() return t.a < 1 end)
+  try("loop limit", function() local a = nil; for i = 1, a do end end)
+  try("loop limit from a field", function() for i = 1, t.n do end end)
+  try("division by zero", function() local a = 0; return 1 // a end)
+  try("modulo by zero", function() local a = 0; return 1 % a end)
+end
+
+function main()
+  variables()
+  fields()
+  unnamed()
+  operations()
+  not_described()
+end
+```
+
+## record expect
+lua: true
+stdout:
+```text
+local	attempt to perform arithmetic on a nil value (local 'a')
+local on the right	attempt to perform arithmetic on a nil value (local 'a')
+first of two	attempt to perform arithmetic on a nil value (local 'a')
+second when the first is a number	attempt to perform arithmetic on a nil value (local 'b')
+upvalue	attempt to perform arithmetic on a nil value (upvalue 'x')
+module variable	attempt to perform arithmetic on a nil value (upvalue 'up')
+parameter	attempt to perform arithmetic on a nil value (upvalue 'p')
+loop variable	attempt to perform arithmetic on a boolean value (local 'v')
+in parentheses	attempt to perform arithmetic on a nil value (local 'a')
+boolean	attempt to perform arithmetic on a boolean value (local 'flag')
+function	attempt to perform arithmetic on a function value (local 'f')
+table	attempt to perform arithmetic on a table value (local 'a')
+field	attempt to perform arithmetic on a nil value (field 'count')
+field on the right	attempt to perform arithmetic on a nil value (field 'count')
+field of a module variable	attempt to perform arithmetic on a nil value (field 'n')
+string key	attempt to perform arithmetic on a nil value (field 'count')
+long string key	attempt to index a nil value (field 'a key that is longer than forty characters, for sure')
+empty string key	attempt to index a nil value (field '')
+variable key	attempt to perform arithmetic on a nil value (field '?')
+local string key	attempt to index a nil value (field '?')
+small integer key	attempt to perform arithmetic on a nil value (field 'integer index')
+integer key 0	attempt to index a nil value (field 'integer index')
+integer key 255	attempt to index a nil value (field 'integer index')
+integer key 256	attempt to index a nil value (field '?')
+hexadecimal key	attempt to index a nil value (field 'integer index')
+negative key	attempt to index a nil value (field '?')
+float key	attempt to index a nil value (field '?')
+boolean key	attempt to index a nil value (field '?')
+field in parentheses	attempt to perform arithmetic on a nil value (field 'count')
+two fields	attempt to perform arithmetic on a nil value (field 'a')
+field and local	attempt to perform arithmetic on a nil value (field 'a')
+nested field	attempt to index a nil value (field 'a')
+field of a constructor	attempt to index a nil value (field 'x')
+field of a call	attempt to index a nil value (field 'x')
+field of a string	attempt to index a nil value (field 'nope')
+nil literal	attempt to perform arithmetic on a nil value
+call result	attempt to perform arithmetic on a nil value
+method result	attempt to perform arithmetic on a nil value
+index of a method result	attempt to index a number value
+call of a call result	attempt to call a string value
+float literal	number has no integer representation
+nil literal concatenated	attempt to concatenate a nil value
+power	attempt to perform arithmetic on a nil value (local 'a')
+floor division	attempt to perform arithmetic on a nil value (field 'x')
+modulo	attempt to perform arithmetic on a nil value (field 'x')
+unary minus	attempt to perform arithmetic on a nil value (local 'a')
+unary minus of a field	attempt to perform arithmetic on a nil value (field 'count')
+unary minus in parentheses	attempt to perform arithmetic on a nil value (field 'count')
+concatenation	attempt to concatenate a nil value (local 'a')
+concatenation on the right	attempt to concatenate a nil value (local 'a')
+concatenation after a number	attempt to concatenate a nil value (local 'a')
+concatenation of a field	attempt to concatenate a nil value (field 'count')
+concatenation of a table	attempt to concatenate a table value (local 'a')
+concatenation in a chain	attempt to concatenate a nil value (local 'a')
+concatenation of two	attempt to concatenate a nil value (local 'a')
+bitwise or	attempt to perform bitwise operation on a nil value (local 'a')
+bitwise and of a table	attempt to perform bitwise operation on a table value (local 'a')
+float without integer value	number (local 'a') has no integer representation
+float on the right	number (local 'a') has no integer representation
+float field	number (field 'f') has no integer representation
+float, then nil	attempt to perform bitwise operation on a nil value (local 'b')
+nil, then float	attempt to perform bitwise operation on a nil value (local 'a')
+bitwise not	number (local 'a') has no integer representation
+bitwise not of nil	attempt to perform bitwise operation on a nil value (local 'a')
+shift count	attempt to perform bitwise operation on a nil value (local 'a')
+shifted float	number (local 'a') has no integer representation
+float shift count	number (local 'a') has no integer representation
+length	attempt to get length of a nil value (local 'a')
+length of a field	attempt to get length of a nil value (field 'list')
+length of an upvalue	attempt to get length of a nil value (upvalue 'x')
+length in parentheses	attempt to get length of a nil value (field 'list')
+index	attempt to index a nil value (local 'a')
+index of a field	attempt to index a nil value (field 'a')
+index of a variable key	attempt to index a nil value (field '?')
+index of an integer key	attempt to index a nil value (field 'integer index')
+index of an upvalue	attempt to index a nil value (upvalue 'x')
+index of a string's field	attempt to index a nil value (field 'x')
+call	attempt to call a nil value (local 'f')
+call of a field	attempt to call a nil value (field 'go')
+call of a field in parentheses	attempt to call a nil value (field 'go')
+call of a method	attempt to call a nil value (method 'go')
+call of an upvalue	attempt to call a nil value (upvalue 'x')
+call of a variable key	attempt to call a nil value (field '?')
+call of an integer key	attempt to call a nil value (field 'integer index')
+call through a nil field	attempt to index a nil value (field 'a')
+call of a number	attempt to call a number value (local 'n')
+method of nil	attempt to index a nil value (local 'o')
+method of a nil field	attempt to index a nil value (field 'obj')
+method of a number	attempt to index a number value (local 'n')
+missing method of a string	attempt to call a nil value (method 'nope')
+store through nil	attempt to index a nil value (local 'a')
+store through a nil field	attempt to index a nil value (field 'a')
+store through an upvalue	attempt to index a nil value (upvalue 'x')
+store through a variable key	attempt to index a nil value (field '?')
+comparison	attempt to compare nil with number
+comparison of a field	attempt to compare nil with number
+loop limit	bad 'for' limit (number expected, got nil)
+loop limit from a field	bad 'for' limit (number expected, got nil)
+division by zero	attempt to divide by zero
+modulo by zero	attempt to perform 'n%0'
+```

@@ -1,0 +1,6 @@
+# What only the Rust compiler sees. These are warnings of prio build.
+build
+P9004 13:16
+P9001 18:9
+P9002 20:3
+P9003 24:5

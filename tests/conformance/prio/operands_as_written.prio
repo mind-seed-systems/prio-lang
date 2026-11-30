@@ -1,0 +1,45 @@
+# Conformance: operands described as they are written
+
+prio: 0.1
+namespace: conformance.prio
+
+> A failed operation names its operand the way Lua does (see
+> `lua/operand_names.prio`). Lua's compiler folds constant expressions and
+> replaces constant variables by their values before it can name anything;
+> Prio describes the expression as the program wrote it.
+## subagent operands_as_written
+version: 0.1.0
+purpose: Operand names where Lua's compiler shows through
+entry: main
+
+## script main
+```lua
+local function failure(f)
+  local _, err = pcall(f)
+  return (tostring(err):gsub("^[^:]+:%d+: ", ""))
+end
+
+function main()
+  local t = {}
+  -- A constant variable is a variable. Lua names nothing here.
+  print(failure(function() local a <const> = nil; return a + 1 end))
+  print(failure(function() local a <const> = nil; return a.b end))
+  print(failure(function() local n <const> = 5; return n() end))
+  -- A key that is not a literal is not known. Lua says `field 'name'` and
+  -- `field 'integer index'` for these.
+  print(failure(function() local key <const> = "name"; return t[key].x end))
+  print(failure(function() local i <const> = 1; return t[i].x end))
+  print(failure(function() return t[1 + 1].x end))
+end
+```
+
+## record expect
+stdout:
+```text
+attempt to perform arithmetic on a nil value (local 'a')
+attempt to index a nil value (local 'a')
+attempt to call a number value (local 'n')
+attempt to index a nil value (field '?')
+attempt to index a nil value (field '?')
+attempt to index a nil value (field '?')
+```

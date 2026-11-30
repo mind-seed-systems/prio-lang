@@ -1,0 +1,51 @@
+# Conformance: a numeric loop without a start, an end or a direction
+
+prio: 0.1
+namespace: conformance.prio
+
+> When the start, the limit or the step of a numeric `for` is NaN, the
+> reference Lua runs the loop once, never, or without end, depending on which
+> of the three it is and on the other two. In Prio such a loop does not run.
+## subagent numeric_for
+version: 0.1.0
+purpose: Numeric loops over NaN
+entry: main
+
+## script main
+```lua
+local function count(first, last, step)
+  local n = 0
+  for _ = first, last, step do
+    n = n + 1
+    if n == 5 then
+      break
+    end
+  end
+  return n
+end
+
+function main()
+  local nan = 0 / 0
+  print(count(1, nan, 1), count(1, nan, -1), count(1.0, nan, 1), count(1.0, nan, -1))
+  print(count(nan, 3, 1), count(nan, 3, -1), count(nan, nan, 1))
+  print(count(1, 3, nan), count(3, 1, nan), count(3.0, 1.0, nan))
+  -- A step of zero is an error before anything else, as in Lua.
+  print(pcall(count, 1, nan, 0))
+  print(pcall(count, 1.0, nan, 0.0))
+  -- Every other loop is Lua's.
+  print(count(1, 3, 1), count(3, 1, -1), count(1, 0, 1), count(1.0, 2.0, 0.5))
+  print(count(1, math.huge, 1), count(1, -math.huge, 1), count(1, -math.huge, -1))
+end
+```
+
+## record expect
+stdout:
+```text
+0	0	0	0
+0	0	0
+0	0	0
+false	numeric_for.prio:18: 'for' step is zero
+false	numeric_for.prio:18: 'for' step is zero
+3	3	0	3
+5	0	5
+```

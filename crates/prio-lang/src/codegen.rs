@@ -178,8 +178,8 @@ struct Gen<'a> {
     map: Vec<MapEntry>,
     var_names: Vec<String>,
     func_names: Vec<String>,
-    spans: Vec<(u32, u32, String)>,
-    span_ids: HashMap<(u32, u32, String), u32>,
+    spans: Vec<SpanKey>,
+    span_ids: HashMap<SpanKey, u32>,
     f: FnState,
 }
 
@@ -235,6 +235,19 @@ fn bytes_literal(bytes: &[u8]) -> String {
 }
 
 /// A Rust string literal.
+/// Line, column, and the descriptions of the left and right operands.
+type SpanKey = (u32, u32, String, String);
+
+/// A field name as an error message shows it: up to the first zero byte, as
+/// Lua prints it.
+fn field_name(name: &[u8]) -> String {
+    let end = name
+        .iter()
+        .position(|byte| *byte == 0)
+        .unwrap_or(name.len());
+    String::from_utf8_lossy(&name[..end]).into_owned()
+}
+
 fn string_literal(text: &str) -> String {
     format!("{text:?}")
 }
@@ -310,7 +323,7 @@ impl<'a> Gen<'a> {
             map: Vec::new(),
             var_names,
             func_names,
-            spans: vec![(0, 0, String::new())],
+            spans: vec![(0, 0, String::new(), String::new())],
             span_ids: HashMap::new(),
             f: FnState::default(),
         }
@@ -319,8 +332,14 @@ impl<'a> Gen<'a> {
     // ----- tables -------------------------------------------------------
 
     fn sp(&mut self, span: Span, hint: &str) -> u32 {
+        self.sp2(span, hint, "")
+    }
+
+    /// A span for a binary operation: `left` and `right` describe its
+    /// operands.
+    fn sp2(&mut self, span: Span, left: &str, right: &str) -> u32 {
         let (line, col) = self.file.line_col(span.start);
-        let key = (line, col, hint.to_string());
+        let key = (line, col, left.to_string(), right.to_string());
         if let Some(id) = self.span_ids.get(&key) {
             return *id;
         }
@@ -619,12 +638,13 @@ impl<'a> Gen<'a> {
             "static SPANS: [prio_rt::SpanInfo; {}] = [",
             self.spans.len()
         ));
-        for (line, col, hint) in &self.spans {
+        for (line, col, hint, hint2) in &self.spans {
             w.line(&format!(
-                "    prio_rt::SpanInfo {{ file: 0, line: {}, col: {}, hint: {} }},",
+                "    prio_rt::SpanInfo {{ file: 0, line: {}, col: {}, hint: {}, hint2: {} }},",
                 line,
                 col,
-                string_literal(hint)
+                string_literal(hint),
+                string_literal(hint2)
             ));
         }
         w.line("];");
@@ -700,8 +720,10 @@ impl<'a> Gen<'a> {
         } else {
             "args"
         };
+        // One value for the run: a function is equal to itself.
         format!(
-            "({{ let g = g.clone(); Value::func({}, move |rt, {}| {}(rt, &g, rt.take_call_span(){})) }})",
+            "rt.module_function({}, || {{ let g = g.clone(); Value::func({}, move |rt, {}| {}(rt, &g, rt.take_call_span(){})) }})",
+            function,
             string_literal(&func.name),
             args_name,
             self.func_names[function as usize],
@@ -730,22 +752,33 @@ impl<'a> Gen<'a> {
     }
 
     /// How an expression reads in an error message, for the operations that
-    /// say what they were applied to.
+    /// say what they were applied to. The descriptions are Lua's: a variable
+    /// is a `local` or an `upvalue`, an indexed value is a `field`, named
+    /// when the key is a string literal.
     fn hint(&self, expr: &Expr) -> String {
         match &expr.kind {
+            ExprKind::Paren(inner) if !inner.is_multi() => self.hint(inner),
+            ExprKind::Index(_, key) => match &key.kind {
+                ExprKind::Str(name) => format!("field '{}'", field_name(name)),
+                // Lua reads small integer literals with an instruction of
+                // their own, and says so.
+                ExprKind::Int(index) if (0..=255).contains(index) => {
+                    "field 'integer index'".to_string()
+                }
+                _ => "field '?'".to_string(),
+            },
             ExprKind::Var(var) => {
                 let info = self.m.var(*var);
-                if !info.module && info.func != self.f.id {
+                // As in Lua: a variable of an enclosing function, or of the
+                // module when read inside a function, is an upvalue.
+                if info.func != self.f.id {
                     format!("upvalue '{}'", info.name)
                 } else {
                     format!("local '{}'", info.name)
                 }
             }
-            ExprKind::Field(_, name) => format!("field '{}'", String::from_utf8_lossy(name)),
-            ExprKind::Call(call) => match &call.callee {
-                Callee::Method(_, name) => format!("method '{}'", String::from_utf8_lossy(name)),
-                _ => String::new(),
-            },
+            ExprKind::Field(_, name) => format!("field '{}'", field_name(name)),
+            // The result of a call has no name, whatever was called.
             _ => String::new(),
         }
     }
@@ -769,7 +802,7 @@ impl<'a> Gen<'a> {
             ExprKind::Float(f) => format!("Value::Float({})", float_literal(*f)),
             ExprKind::Str(s) => format!("prio_rt::lit({})", bytes_literal(s)),
             ExprKind::Var(var) => self.read(*var),
-            ExprKind::Builtin(def) => format!("stdlib::value_of({})", string_literal(def.name)),
+            ExprKind::Builtin(def) => format!("rt.library_function({})", string_literal(def.name)),
             ExprKind::Closure(function) => self.closure_value(*function),
             ExprKind::Index(object, key) => {
                 let hint = self.hint(object);
@@ -840,7 +873,7 @@ impl<'a> Gen<'a> {
                 return format!("Value::Bool({})", self.cond(&whole));
             }
         };
-        let id = self.sp(span, "");
+        let id = self.sp2(span, &self.hint(left), &self.hint(right));
         format!(
             "ops::{}(rt, {}, {}, {})?",
             function,

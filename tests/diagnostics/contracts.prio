@@ -1,0 +1,89 @@
+# Contracts
+
+prio: 0.1
+namespace: diag.contracts
+
+## schema Request
+name: string
+
+## subagent uses-more-than-it-requests
+version: 1.0.0
+purpose: Calls a host function whose capability it does not request
+entry: reads_the_clock
+
+## subagent requests-more-than-it-uses
+version: 1.0.0
+purpose: Requests a capability nothing needs
+entry: does_nothing
+capabilities: [clock]
+
+## subagent malformed
+version: 1.0
+purpose: Fields whose values are not what the field holds
+entry: does_nothing
+dependencies: [nonsense, "other.ns/worker@1.0", other.ns/worker]
+capabilities: [telepathy, db, "clock:utc", out.write, out.write]
+state: ["db:main"]
+lifecycle: forever
+errors: ["Not A Kind", fine.kind]
+cancellation: never
+timeout: soon
+memory: lots
+
+## subagent resumable-without-state
+version: 1.0.0
+purpose: A resumable subagent must say where its state is
+entry: does_nothing
+lifecycle: resumable
+
+## subagent no-such-entry
+version: 1.0.0
+purpose: The entry point does not exist
+entry: nowhere
+
+## subagent entry-is-a-number
+version: 1.0.0
+purpose: The entry point names something that is not a function
+entry: limit
+
+## subagent entry-is-reassigned
+version: 1.0.0
+purpose: The entry point is a variable that is assigned again
+entry: replaced
+
+## subagent entry-takes-two
+version: 1.0.0
+purpose: The entry point takes more than the input
+entry: two_parameters
+
+## subagent unknown-schemas
+version: 1.0.0
+purpose: The input and output name schemas the document does not have
+entry: does_nothing
+input: Missing
+output: AlsoMissing
+
+## script main
+```lua
+local limit = 5
+
+local function helper()
+  return limit
+end
+
+local function replaced()
+end
+
+replaced = helper
+
+function reads_the_clock()
+  return clock.now()
+end
+
+function does_nothing()
+  helper()
+end
+
+function two_parameters(_input, _extra)
+end
+```

@@ -124,17 +124,9 @@ pub fn builtin(name: &str) -> Option<&'static BuiltinDef> {
     BUILTINS.iter().find(|def| def.name == name)
 }
 
-/// The library function with a Prio name, as a value. `nil` when there is no
-/// such function, which checked code never asks for.
-pub fn value_of(name: &str) -> Value {
-    match builtin(name) {
-        Some(def) => builtin_value(def),
-        None => Value::Nil,
-    }
-}
-
-/// A library function as a first-class value.
-pub fn builtin_value(def: &'static BuiltinDef) -> Value {
+/// A library function as a new first-class value. Programs get the value
+/// through [`Rt::library_function`], which keeps one per function.
+pub(crate) fn builtin_value(def: &'static BuiltinDef) -> Value {
     let function = def.func;
     Value::native(def.name, move |rt, args| {
         function(rt, args, rt.take_call_span())
@@ -151,7 +143,7 @@ pub fn string_function(name: &[u8]) -> Option<Builtin> {
 }
 
 /// `("text").name`: the member of the `string` library, or `nil`.
-pub fn string_member(name: &[u8]) -> Value {
+pub fn string_member(rt: &Rt, name: &[u8]) -> Value {
     let Ok(name) = std::str::from_utf8(name) else {
         return Value::Nil;
     };
@@ -159,7 +151,7 @@ pub fn string_member(name: &[u8]) -> Value {
         .iter()
         .find(|def| def.name.strip_prefix("string.") == Some(name))
     {
-        Some(def) => builtin_value(def),
+        Some(def) => rt.library_function(def.name),
         None => Value::Nil,
     }
 }
@@ -174,15 +166,24 @@ fn type_of(args: &[Value], index: usize) -> &'static str {
 }
 
 /// `bad argument #n to 'function' (message)`.
+///
+/// As in Lua, a function called with the method syntax does not count the
+/// object: `("x"):rep({})` has a bad argument #1, and when the object itself
+/// is what is wrong the message says so.
 pub(crate) fn arg_error(rt: &Rt, span: u32, index: usize, function: &str, message: &str) -> Fault {
+    let number = if span & crate::rt::METHOD_CALL == 0 {
+        index + 1
+    } else if index == 0 {
+        return rt.error(
+            span,
+            format!("calling '{function}' on bad self ({message})"),
+        );
+    } else {
+        index
+    };
     rt.error(
         span,
-        format!(
-            "bad argument #{} to '{}' ({})",
-            index + 1,
-            function,
-            message
-        ),
+        format!("bad argument #{number} to '{function}' ({message})"),
     )
 }
 

@@ -1,0 +1,87 @@
+# Conformance: sorting
+
+prio: 0.1
+namespace: conformance.prio
+
+> Lua's sort is not stable and may raise "invalid order function" when the
+> comparison is not an order. Prio's sort is stable and never raises that.
+## subagent sorting
+version: 0.1.0
+purpose: A stable sort
+entry: main
+
+## script main
+```lua
+local function names(people)
+  local out = {}
+  for index, person in ipairs(people) do
+    out[index] = person.name
+  end
+  return table.concat(out, " ")
+end
+
+local function by_age(x, y)
+  return x.age < y.age
+end
+
+function main()
+  local people = {
+    {name = "dana", age = 30},
+    {name = "ali", age = 25},
+    {name = "cy", age = 30},
+    {name = "bo", age = 25},
+    {name = "eve", age = 30},
+    {name = "fay", age = 20},
+  }
+  -- Elements that compare equal keep their order.
+  table.sort(people, by_age)
+  print(names(people))
+  -- So sorting by one key and then by another sorts by both.
+  table.sort(people, function(x, y) return x.name > y.name end)
+  print(names(people))
+  table.sort(people, by_age)
+  print(names(people))
+
+  -- The same on a table large enough to be merged in several passes.
+  local items = {}
+  for index = 1, 200 do
+    items[index] = {key = (index * 7) % 5, order = index}
+  end
+  table.sort(items, function(x, y) return x.key < y.key end)
+  local sorted, stable = true, true
+  for index = 2, #items do
+    local before, after = items[index - 1], items[index]
+    if before.key > after.key then
+      sorted = false
+    end
+    if before.key == after.key and before.order > after.order then
+      stable = false
+    end
+  end
+  print(sorted, stable)
+
+  -- A comparison that is not an order does not raise. What it leaves is
+  -- some arrangement of the same elements.
+  local t = {3, 1, 2, 5, 4}
+  print(pcall(table.sort, t, function() return true end))
+  table.sort(t)
+  print(table.concat(t, " "))
+  -- An error raised by the comparison is the program's own.
+  print(pcall(table.sort, {2, 1}, function() error("stop", 0) end))
+  -- Values that have no order cannot be sorted.
+  print((pcall(table.sort, {1, "x"})))
+end
+```
+
+## record expect
+stdout:
+```text
+fay ali bo dana cy eve
+fay eve dana cy bo ali
+fay bo ali eve dana cy
+true	true
+true
+1 2 3 4 5
+false	stop
+false
+```

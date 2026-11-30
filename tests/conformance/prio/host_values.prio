@@ -1,0 +1,104 @@
+# Conformance: values at the host boundary
+
+prio: 0.1
+namespace: conformance.prio
+
+> What crosses between a program and the host is JSON. This program states
+> how values map, with the two functions that expose the mapping directly.
+## subagent host_values
+version: 0.1.0
+purpose: The mapping of values at the host boundary
+entry: main
+
+## script main
+```lua
+local function refused(f)
+  local ok, err = pcall(f)
+  -- The value never left the program: the error is the program's own, a
+  -- string with a position, not a record from the host.
+  return ok, type(err), err:find("cannot cross the host boundary", 1, true) ~= nil
+end
+
+function main()
+  local value = parse.json([[{
+    "name": "x", "missing": null, "list": [1, null, 3],
+    "whole": 1, "fraction": 1.0, "big": 9007199254740993,
+    "beyond": 18446744073709551616, "nested": {"flag": true},
+    "no_items": [], "no_fields": {}
+  }]])
+  -- null is nil: a field that is null is absent, a position that is null is
+  -- a hole.
+  print(value.name, value.missing, value.nested.flag)
+  print(#value.list, value.list[1], value.list[2], value.list[3])
+  -- An integer stays an integer and a float a float. An integer beyond 64
+  -- bits arrives as a float.
+  print(math.type(value.whole), math.type(value.fraction), value.fraction)
+  print(value.big, math.type(value.big), math.type(value.beyond))
+  -- A record keeps the order of its fields.
+  local names = {}
+  for name in pairs(value) do
+    names[#names + 1] = name
+  end
+  print(table.concat(names, " "))
+  -- An empty list and an empty record are the same empty table.
+  print(type(value.no_items), #value.no_items, type(value.no_fields))
+
+  -- The way out.
+  print(encode.json({b = 2, a = 1, list = {1, 2, 3}, nested = {x = true}}))
+  print(encode.json({1, nil, 3}), encode.json({}), encode.json("x"), encode.json(nil))
+  print(encode.json(1), encode.json(1.0), encode.json(1.5), encode.json(-0.0))
+  -- A float reads back as the same float, however large or small.
+  local same = true
+  for _, float in ipairs({2 ^ 53, 1e100, 5e-324, 0.1, -1.5e300, 1e15}) do
+    local again = parse.json(encode.json(float))
+    same = same and math.type(again) == "float" and again == float
+  end
+  print(same)
+  print(encode.json({a = 1, b = nil}), encode.json(true))
+  print(encode.json("line\nbreak \"quoted\" back\\slash caf\u{E9}"))
+  local back = parse.json(encode.json({whole = 3, fraction = 3.0}))
+  print(math.type(back.whole), math.type(back.fraction))
+
+  -- What has no encoding does not cross.
+  print(refused(function() return encode.json({1, 2, x = 3}) end))
+  print(refused(function() return encode.json(0 / 0) end))
+  print(refused(function() return encode.json(math.huge) end))
+  print(refused(function() return encode.json(print) end))
+  print(refused(function() return encode.json("\255") end))
+  print(refused(function() return encode.json({["$prio"] = 1}) end))
+
+  print(hash.sha256("abc"))
+  print(hash.sha256(""))
+
+  -- A call that fails in the host raises a record.
+  local ok, err = pcall(function() return parse.json("{not json") end)
+  print(ok, type(err), err.kind, err.retryable, type(err.message))
+end
+```
+
+## record expect
+stdout:
+```text
+x	nil	true
+1	1	nil	3
+integer	float	1.0
+9007199254740993	integer	float
+name list whole fraction big beyond nested no_items no_fields
+table	0	table
+{"b":2,"a":1,"list":[1,2,3],"nested":{"x":true}}
+[1,null,3]	[]	"x"	null
+1	1.0	1.5	-0.0
+true
+{"a":1}	true
+"line\nbreak \"quoted\" back\\slash café"
+integer	float
+false	string	true
+false	string	true
+false	string	true
+false	string	true
+false	string	true
+false	string	true
+ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad
+e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855
+false	table	parse.error	false	string
+```

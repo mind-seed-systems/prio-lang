@@ -1,0 +1,73 @@
+# Conformance: where an error says it happened
+
+prio: 0.1
+namespace: conformance.prio
+
+> A position in an error message names the document and the line in the
+> document, not a position inside a script section.
+## subagent error_positions
+version: 0.1.0
+purpose: Positions in error messages
+entry: main
+
+## script helpers
+```lua
+local function thrower()
+  error("deep", 2)
+end
+
+local function caller()
+  thrower()
+end
+
+local function level_one()
+  error("one")
+end
+```
+
+## script main
+```lua
+function main()
+  -- Level 1, the default: where error was called.
+  print(select(2, pcall(level_one)))
+  -- Level 0: no position.
+  print(select(2, pcall(function() error("zero", 0) end)))
+  -- Level 2: where the function that called error was called.
+  print(select(2, pcall(caller)))
+  -- A function that the library called has no such place.
+  print(select(2, pcall(thrower)))
+  -- Nor has error itself when the library calls it.
+  print(select(2, pcall(error, "by the library")))
+  -- A value that is not a string carries no position.
+  print(select(2, pcall(error, 42)), type(select(2, pcall(error, {}))))
+
+  -- A failed operation: the line of the operation, also when its statement
+  -- began earlier.
+  print(select(2, pcall(function()
+    local t = {}
+    local value = t.a or
+      t.b.c
+    return value
+  end)))
+  -- A library function called by the program: the line of the call.
+  print(select(2, pcall(function()
+    return ("x"):rep({})
+  end)))
+  -- Called by the library, it has no line.
+  print(select(2, pcall(string.rep)))
+end
+```
+
+## record expect
+stdout:
+```text
+error_positions.prio:24: one
+zero
+error_positions.prio:20: deep
+deep
+by the library
+42	table
+error_positions.prio:49: attempt to index a nil value (field 'b')
+error_positions.prio:54: bad argument #1 to 'rep' (number expected, got table)
+bad argument #1 to 'rep' (string expected, got no value)
+```

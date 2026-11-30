@@ -1,0 +1,76 @@
+# Conformance: a module
+
+prio: 0.1
+namespace: conformance.prio
+
+> The script sections of a document are one module. Its top-level statements
+> run once, in document order, before the entry point is called. A function
+> declared at the top level is visible in the whole module, before and after
+> its declaration.
+## subagent module
+version: 0.1.0
+purpose: The module formed by the script sections
+entry: main
+
+## script first
+```lua
+local log = {}
+local counter = 0
+
+local function bump()
+  counter = counter + 1
+  return counter
+end
+
+log[#log + 1] = "the first section runs"
+log[#log + 1] = "a function of a later section is callable here: " .. later()
+```
+
+## script second
+```lua
+function later()
+  return "later " .. bump()
+end
+
+log[#log + 1] = "the second section runs"
+
+function main(input)
+  for _, line in ipairs(log) do
+    print(line)
+  end
+  -- A module variable is one variable, shared by the functions that see it.
+  print(counter, bump(), counter)
+  -- Functions call each other whatever their order.
+  print(ping(3))
+  -- The entry point receives the input of the run.
+  print(input)
+end
+
+log[#log + 1] = "a statement after the entry point runs before it is called"
+
+function ping(n)
+  if n == 0 then
+    return "ping"
+  end
+  return pong(n - 1)
+end
+
+function pong(n)
+  if n == 0 then
+    return "pong"
+  end
+  return ping(n - 1)
+end
+```
+
+## record expect
+stdout:
+```text
+the first section runs
+a function of a later section is callable here: later 1
+the second section runs
+a statement after the entry point runs before it is called
+1	2	2
+pong
+nil
+```

@@ -14,8 +14,9 @@ use crate::rt::Rt;
 use crate::table::KeyError;
 use crate::value::{Multi, PResult, Str, VResult, Value};
 
-fn describe(rt: &Rt, value: &Value, span: u32) -> String {
-    let hint = rt.hint(span);
+/// `a nil value`, or `a nil value (local 'x')` when the compiler recorded
+/// what the operand was.
+fn described(value: &Value, hint: &str) -> String {
     if hint.is_empty() {
         format!("a {} value", value.type_name())
     } else {
@@ -23,17 +24,37 @@ fn describe(rt: &Rt, value: &Value, span: u32) -> String {
     }
 }
 
-fn arith_error(rt: &Rt, a: &Value, b: &Value, span: u32) -> Fault {
-    let culprit = if matches!(a, Value::Int(_) | Value::Float(_)) {
-        b
+fn describe(rt: &Rt, value: &Value, span: u32) -> String {
+    described(value, rt.hint(span))
+}
+
+fn is_number(value: &Value) -> bool {
+    matches!(value, Value::Int(_) | Value::Float(_))
+}
+
+/// The operand a failed binary operation blames, with its description: the
+/// left one unless it is acceptable, as in Lua.
+fn culprit<'a>(
+    rt: &Rt,
+    a: &'a Value,
+    b: &'a Value,
+    span: u32,
+    acceptable: fn(&Value) -> bool,
+) -> (&'a Value, &'static str) {
+    if acceptable(a) {
+        (b, rt.hint2(span))
     } else {
-        a
-    };
+        (a, rt.hint(span))
+    }
+}
+
+fn arith_error(rt: &Rt, a: &Value, b: &Value, span: u32) -> Fault {
+    let (value, hint) = culprit(rt, a, b, span, is_number);
     rt.error(
         span,
         format!(
-            "attempt to perform arithmetic on a {} value",
-            culprit.type_name()
+            "attempt to perform arithmetic on {}",
+            described(value, hint)
         ),
     )
 }
@@ -151,19 +172,33 @@ pub fn unm(rt: &Rt, a: &Value, span: u32) -> VResult {
     }
 }
 
-fn bit_operand(rt: &Rt, value: &Value, span: u32) -> Result<i64, Fault> {
-    match value {
-        Value::Int(i) => Ok(*i),
-        Value::Float(_) => num::to_integer(value)
-            .ok_or_else(|| rt.error(span, "number has no integer representation")),
-        other => Err(rt.error(
-            span,
-            format!(
-                "attempt to perform bitwise operation on a {} value",
-                other.type_name()
-            ),
-        )),
+/// The operands of a bitwise operation as integers.
+///
+/// As in Lua, two numbers of which one has no integer value fail with
+/// `number has no integer representation`, and anything else fails as an
+/// operation on the first operand that is not a number.
+fn bit_operands(rt: &Rt, a: &Value, b: &Value, span: u32) -> Result<(i64, i64), Fault> {
+    if is_number(a) && is_number(b) {
+        let no_integer = |hint: &str| {
+            let message = if hint.is_empty() {
+                "number has no integer representation".to_string()
+            } else {
+                format!("number ({hint}) has no integer representation")
+            };
+            rt.error(span, message)
+        };
+        let x = num::to_integer(a).ok_or_else(|| no_integer(rt.hint(span)))?;
+        let y = num::to_integer(b).ok_or_else(|| no_integer(rt.hint2(span)))?;
+        return Ok((x, y));
     }
+    let (value, hint) = culprit(rt, a, b, span, is_number);
+    Err(rt.error(
+        span,
+        format!(
+            "attempt to perform bitwise operation on {}",
+            described(value, hint)
+        ),
+    ))
 }
 
 /// Shifts left for a positive count and right for a negative one, filling
@@ -181,8 +216,7 @@ pub fn shift_left(x: i64, count: i64) -> i64 {
 macro_rules! bitwise {
     ($name:ident, $op:expr) => {
         pub fn $name(rt: &Rt, a: &Value, b: &Value, span: u32) -> VResult {
-            let x = bit_operand(rt, a, span)?;
-            let y = bit_operand(rt, b, span)?;
+            let (x, y) = bit_operands(rt, a, b, span)?;
             Ok(Value::Int($op(x, y)))
         }
     };
@@ -196,7 +230,9 @@ bitwise!(shr, |x: i64, y: i64| shift_left(x, y.wrapping_neg()));
 
 /// Bitwise not.
 pub fn bnot(rt: &Rt, a: &Value, span: u32) -> VResult {
-    Ok(Value::Int(!bit_operand(rt, a, span)?))
+    // One operand, in both places: its description is the span's first.
+    let (x, _) = bit_operands(rt, a, &Value::Int(0), span)?;
+    Ok(Value::Int(!x))
 }
 
 // ----- comparison -------------------------------------------------------
@@ -345,10 +381,10 @@ pub fn string_bytes(value: &Value) -> Option<Vec<u8>> {
 /// `..`.
 pub fn concat(rt: &Rt, a: &Value, b: &Value, span: u32) -> VResult {
     let (Some(mut left), Some(right)) = (string_bytes(a), string_bytes(b)) else {
-        let culprit = if string_bytes(a).is_none() { a } else { b };
+        let (value, hint) = culprit(rt, a, b, span, |v| string_bytes(v).is_some());
         return Err(rt.error(
             span,
-            format!("attempt to concatenate a {} value", culprit.type_name()),
+            format!("attempt to concatenate {}", described(value, hint)),
         ));
     };
     left.extend_from_slice(&right);
@@ -374,7 +410,7 @@ pub fn index(rt: &Rt, object: &Value, key: &Value, span: u32) -> VResult {
     match object {
         Value::Table(t) => Ok(t.borrow().get(key)),
         Value::Str(_) => match key {
-            Value::Str(name) => Ok(crate::stdlib::string_member(name.as_bytes())),
+            Value::Str(name) => Ok(crate::stdlib::string_member(rt, name.as_bytes())),
             _ => Ok(Value::Nil),
         },
         other => Err(rt.error(
@@ -388,7 +424,7 @@ pub fn index(rt: &Rt, object: &Value, key: &Value, span: u32) -> VResult {
 pub fn field(rt: &Rt, object: &Value, name: &'static [u8], span: u32) -> VResult {
     match object {
         Value::Table(t) => Ok(t.borrow().get_str(name)),
-        Value::Str(_) => Ok(crate::stdlib::string_member(name)),
+        Value::Str(_) => Ok(crate::stdlib::string_member(rt, name)),
         other => Err(rt.error(
             span,
             format!("attempt to index {}", describe(rt, other, span)),
@@ -454,10 +490,10 @@ pub fn method(rt: &Rt, object: &Value, name: &'static [u8], args: &[Value], span
                     ),
                 ));
             }
-            rt.call(&callee, &full, span)
+            rt.call(&callee, &full, span | crate::rt::METHOD_CALL)
         }
         Value::Str(_) => match crate::stdlib::string_function(name) {
-            Some(function) => function(rt, &full, span),
+            Some(function) => function(rt, &full, span | crate::rt::METHOD_CALL),
             None => Err(rt.error(
                 span,
                 format!(
@@ -576,6 +612,12 @@ pub fn for_loop(
     let step = num::to_float(step).unwrap_or(0.0);
     if step == 0.0 {
         return Err(rt.error(span, "'for' step is zero"));
+    }
+    // A loop that has no start, no end or no direction does not run. Lua
+    // runs such a loop once, never or without end, depending on which of
+    // the three is NaN and on the other two.
+    if first.is_nan() || limit.is_nan() || step.is_nan() {
+        return Ok(ForLoop::Done);
     }
     Ok(ForLoop::Float {
         next: first,

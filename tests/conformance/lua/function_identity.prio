@@ -1,0 +1,53 @@
+# Conformance: a function is one object
+
+prio: 0.1
+namespace: conformance.lua
+
+> A function is equal to itself wherever it is mentioned, and to nothing
+> else. That makes it usable as a table key.
+## subagent function_identity
+version: 0.1.0
+purpose: Lua-compatible identity of functions
+entry: main
+
+## script main
+```lua
+local function helper()
+end
+
+function main()
+  local same = main
+  print(main == main, same == main, helper == helper, rawequal(main, same))
+  print(print == print, string.rep == string.rep, ("x").rep == string.rep)
+  local anonymous = function() end
+  print(anonymous == anonymous, (function() end) == (function() end))
+  local function make()
+    return function() end
+  end
+  print(make() == make())
+
+  local calls = {}
+  calls[main] = "main"
+  calls[helper] = "helper"
+  calls[print] = "print"
+  calls[string.rep] = "rep"
+  print(calls[main], calls[helper], calls[print], calls[("x").rep], calls[make])
+  local count = 0
+  for _ in pairs(calls) do
+    count = count + 1
+  end
+  print(count)
+end
+```
+
+## record expect
+lua: true
+stdout:
+```text
+true	true	true	true
+true	true	true
+true	false
+false
+main	helper	print	rep	nil
+4
+```

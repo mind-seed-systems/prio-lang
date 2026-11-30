@@ -46,6 +46,9 @@ fn repository_documents() -> Vec<PathBuf> {
     let mut found = Vec::new();
     walk(&root.join("examples"), &mut found);
     walk(&root.join("tests"), &mut found);
+    // The diagnostics cases are documents that are wrong on purpose.
+    let wrong = root.join("tests").join("diagnostics");
+    found.retain(|path| !path.starts_with(&wrong));
     found.sort();
     found
 }

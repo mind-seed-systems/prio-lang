@@ -1,0 +1,33 @@
+# Lines
+
+prio: 0.1
+namespace: diag.lines
+
+## record r
+free prose is not allowed
+  indented: field
+nospace:value
+- an item without a field
+empty:
+key: value
+```text
+a block that follows no field
+```
+
+## script wrong-language
+```python
+print(1)
+```
+
+## script twice
+```lua
+local a = 1
+```
+```lua
+local b = 2
+```
+
+## record last
+text:
+```
+never closed

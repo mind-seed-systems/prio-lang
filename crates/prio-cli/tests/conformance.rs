@@ -134,7 +134,9 @@ fn lua_literal(value: &Json) -> String {
 fn run_case(case: &Case, scratch: &Path, lua: Option<&Path>) -> Result<(), String> {
     let output = common::build_file(&case.path, &scratch.join(&case.name))?;
     let grants: Vec<&str> = case.grants.iter().map(String::as_str).collect();
-    let (report, printed) = common::run_built(&output, case.input.clone(), &grants);
+    let written = scratch.join(format!("{}-written", case.name));
+    let (report, printed) =
+        common::run_built_in(&output, case.input.clone(), &grants, Some(&written));
     match (&report.outcome, case.status.as_str()) {
         (Outcome::Completed { .. }, "completed") => {}
         (Outcome::Failed { message, .. }, "failed") => {
