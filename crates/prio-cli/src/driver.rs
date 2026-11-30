@@ -235,15 +235,23 @@ fn json_of(data: &Data) -> Json {
     serde_json::from_str(&data.to_json()).unwrap_or(Json::Null)
 }
 
-/// What decides whether two builds are the same build.
-fn build_key(source_hash: &str, agent: &Subagent, toolchain: &Toolchain) -> String {
+/// What decides whether two builds are the same build: everything the
+/// artifacts are made from. That includes the source file's name, because
+/// the program reports positions by it and the artifacts are named after it.
+fn build_key(
+    file: &SourceFile,
+    source_hash: &str,
+    agent: &Subagent,
+    toolchain: &Toolchain,
+) -> String {
     let mut identity = String::new();
     for part in [
-        "prio-build-key-v1",
+        "prio-build-key-v2",
         LANGUAGE_VERSION,
         COMPILER_VERSION,
         INTERFACE_VERSION,
         source_hash,
+        &file.name,
         &agent.name,
         RUNTIME_SHA256,
         &toolchain.verbose_version,
@@ -334,7 +342,7 @@ pub fn build_loaded(options: &BuildOptions, loaded: Loaded) -> Result<BuildOutpu
     } = loaded;
     let agent = select(&checked, options.agent.as_deref())?;
     let toolchain = Toolchain::discover().map_err(BuildError::Toolchain)?;
-    let key = build_key(&source_hash, agent, &toolchain);
+    let key = build_key(&file, &source_hash, agent, &toolchain);
 
     let name = artifact_name(&options.source, agent, checked.subagents.len() == 1);
     let out_dir = match &options.out_dir {

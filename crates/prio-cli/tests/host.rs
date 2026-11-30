@@ -533,6 +533,48 @@ fn values_that_cannot_cross_the_boundary_are_errors_in_the_program() {
 // ----- artifacts ----------------------------------------------------------
 
 #[test]
+fn a_document_built_under_another_name_is_built_afresh() {
+    // The file name is an input of the build: the program reports where it
+    // failed by that name, and its artifacts are named after it. A current
+    // build of the same text under another name is not that build.
+    let dir = common::scratch("renamed");
+    let text = common::program("function main()\n  error(\"boom\")\nend");
+    let out = dir.join("out");
+    let options = |name: &str| BuildOptions {
+        source: common::write_document(&dir, name, &text),
+        agent: None,
+        out_dir: Some(out.clone()),
+        force: false,
+    };
+    let first = build(&options("one.prio")).unwrap_or_else(|e| panic!("{}", e.render()));
+    let second = build(&options("two.prio")).unwrap_or_else(|e| panic!("{}", e.render()));
+    assert!(!second.reused);
+    assert_ne!(second.manifest["build_key"], first.manifest["build_key"]);
+    for artifact in [&second.rust, &second.assembly, &second.executable] {
+        assert!(artifact.is_file(), "{} was not written", artifact.display());
+    }
+    let mut host = Host::new(vec![Box::new(Core { fixed_time: None })]);
+    let run_options = RunOptions {
+        isolation: common::isolation(),
+        use_cgroup: false,
+        ..RunOptions::default()
+    };
+    let outcome = host
+        .run(
+            &second.executable,
+            &second.manifest,
+            &run_options,
+            &mut Vec::new(),
+        )
+        .outcome;
+    assert_eq!(failed_message(&outcome), "two.prio:14: boom");
+    // Under the same name again, it is the same build.
+    let again = build(&options("two.prio")).unwrap_or_else(|e| panic!("{}", e.render()));
+    assert!(again.reused);
+    assert_eq!(again.manifest["build_key"], second.manifest["build_key"]);
+}
+
+#[test]
 fn stale_and_tampered_artifacts_are_never_run() {
     let dir = common::scratch("stale");
     let source = common::write_document(
