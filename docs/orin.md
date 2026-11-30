@@ -10,8 +10,8 @@ exists today.
 | --- | --- |
 | Subagent contracts in `.prio` documents | Implemented: declared, checked, discoverable without execution (`prio agents`) |
 | Running a subagent under a host with granted capabilities | Implemented |
-| The adapter contract below | Specified |
-| A `fixture` adapter for tests | Planned with the adapter |
+| The adapter contract below | Specified, and applied by the host around every adapter (`crates/prio-host/src/modules/agent.rs`) |
+| The `disabled` adapter (the default) and a `fixture` adapter for tests | Implemented: `prio run --agents <file>` answers from a fixture; without it nothing is reachable. Tests: `modules::agent::tests`, `crates/prio-cli/tests/subagents.rs` |
 | **Live integration with Orin** | **Not verified. Blocked: no Orin interface was available to integrate with.** |
 
 The last row is the important one. Nothing in this repository has exchanged a
@@ -57,6 +57,21 @@ Adapters:
 
 - `disabled` (the default): both operations fail with `agent.unavailable`.
 - `fixture`: answers from recorded contracts and responses, for tests.
+
+A fixture is a JSON file: `contracts`, each with the fields of a discovered
+contract and, optionally, `schemas` as `prio inspect --json` prints them for
+the callee's document; and `invocations`, each naming a subagent and an
+input and giving one answer: an `output`, an `error` record, or
+`no_response`. An invocation the fixture does not record fails with
+`agent.not_recorded`.
+
+Errors of `agent.*`: `agent.unavailable` (no adapter), `agent.not_found` (the
+adapter knows no such subagent), `schema.mismatch` (the input is not what the
+callee takes; nothing was sent), `agent.bad_output` (the answer is not the
+callee's output), `agent.unknown_outcome` (no answer came back), and the
+callee's own error kinds. In 0.1 an invocation has no idempotency key: one
+whose outcome is unknown is not repeated by the host, and a program must find
+out what happened before it asks again.
 
 An adapter for Orin can be added when there is an interface to adapt to. It
 would have to establish, separately and with evidence: how the peer is
