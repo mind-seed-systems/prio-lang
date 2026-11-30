@@ -1,0 +1,63 @@
+# Conformance: patterns
+
+prio: 0.1
+namespace: conformance.lua
+
+## subagent patterns
+version: 0.1.0
+purpose: Lua-compatible behaviour of patterns
+entry: main
+
+## script main
+```lua
+function main()
+  print(string.find("hello world", "o w"), string.find("hello world", "xyz"), string.find("hello", "l", 4), string.find("hello", "l", 10))
+  print(string.find("a.b", ".", 1, true), string.find("a.b", "%."), string.find("a+b", "+", 1, true), string.find("", ""), string.find("abc", "", 10))
+  print(string.find("hello world", "(o)( )(w)"), string.find("hello", "()ll()"), string.find("abc", "^b"), string.find("abc", "c$"))
+  print(string.match("key = value", "(%w+)%s*=%s*(%w+)"), string.match("2026-11-30", "(%d+)-(%d+)-(%d+)"))
+  print(string.match("hello", "l+"), string.match("hello", "xyz"), string.match("  trim  ", "^%s*(.-)%s*$") .. "|", string.match("abc", "()b()"))
+  print(string.match("[link](target.md)", "%[([^%]]*)%]%(([^%)]*)%)"), string.match("f(a(b)c)d", "%b()"), string.match("THE (quick) fox", "%f[%a]%a+"))
+  print(string.match("hello world", "%w+", 7), string.match("x=1, y=2", "y=(%d)"), string.match("abab", "(ab)%1"), string.match("0x1F", "^0[xX](%x+)$"))
+  print(string.match("a,b,,c", "([^,]*),([^,]*),([^,]*),([^,]*)"))
+  print(string.gsub("hello world", "o", "0"), string.gsub("hello world", "o", "0", 1), string.gsub("abc", "", "-"), string.gsub("abc", "x", "y"))
+  print(string.gsub("hello world", "(%w+) (%w+)", "%2 %1"), string.gsub("abc", "%w", "%0%0"), string.gsub("a b", " ", "%%"), string.gsub("abc", "b", "[%0]"))
+  print(string.gsub("$name is $age", "%$(%w+)", {name = "Ada", age = 36}), string.gsub("a b c", "%w", {a = "1", c = false}))
+  print(string.gsub("abc", "%w", function(c) return c:upper() .. "." end), string.gsub("abc", "%w", function(c) if c == "b" then return nil end return "x" end))
+  print(string.gsub("hello", "", "-"), string.gsub("  x  ", "^%s+", ""), string.gsub("a,b;c", "[,;]", "|"), string.gsub("abc", ".", {a = 1, b = 2.5}))
+  local words = {}
+  for w in string.gmatch("one two  three", "%a+") do words[#words + 1] = w end
+  print(#words, table.concat(words, "|"))
+  local pairs_found = {}
+  for k, v in string.gmatch("a=1, b=2, c=3", "(%w+)=(%w+)") do pairs_found[#pairs_found + 1] = k .. ":" .. v end
+  print(table.concat(pairs_found, " "))
+  local positions = {}
+  for p in string.gmatch("abc", "()") do positions[#positions + 1] = p end
+  print(table.concat(positions, ","))
+  print(string.find("a\nb", "a.b"), string.match("x", "%a-"), string.match("aaa", "a-$"), string.match("  x", "%s*()"), string.rep("ab", 3):find("ba", 1, true))
+  print(string.match("key: value", "^(%w+):%s*(.+)$"), string.match("path/to/file.txt", "([^/]+)%.(%w+)$"), string.match("v1.2.3", "v(%d+)%.(%d+)%.(%d+)"))
+end
+```
+
+## record expect
+lua: true
+stdout:
+```text
+5	nil	4	nil
+2	2	2	1	nil
+5	3	nil	3	3
+key	2026	11	30
+ll	nil	trim|	2	3
+link	(a(b)c)	THE
+world	2	ab	1F
+a	b		c
+hell0 w0rld	hell0 world	-a-b-c-	abc	0
+world hello	aabbcc	a%b	a[b]c	1
+Ada is 36	1 b c	3
+A.B.C.	xbx	3
+-h-e-l-l-o-	x  	a|b|c	12.5c	3
+3	one|two|three
+a:1 b:2 c:3
+1,2,3,4
+1		aaa	3	2	3
+key	file	1	2	3
+```

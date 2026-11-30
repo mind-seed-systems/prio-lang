@@ -1,0 +1,58 @@
+name: CI
+
+# One job with a stable name, `verify`, is the required check. It runs for
+# pull requests and for the merge queue, so that what is merged was tested as
+# the combination that becomes main.
+on:
+  pull_request:
+  merge_group:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  verify:
+    name: verify
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          # The leak check reads history, not only the tip.
+          fetch-depth: 0
+
+      - uses: cachix/install-nix-action@382a9ed9481c7c1f94f68b72ef105b3417c73877 # v32.1.0
+
+      # The sandbox needs unprivileged user namespaces, which this runner
+      # image restricts through AppArmor.
+      - name: Allow unprivileged user namespaces
+        run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+
+      - name: Toolchain
+        run: nix develop --command bash -c 'rustc -V && cargo -V && lua -v && postgres -V && bwrap --version && prlimit -V'
+
+      - name: Format
+        run: nix develop --command cargo fmt --all -- --check
+
+      - name: Lint
+        run: nix develop --command cargo clippy --locked --workspace --all-targets -- -D warnings
+
+      - name: Test
+        env:
+          # A missing reference Lua is a failure here, not a skipped comparison.
+          PRIO_REQUIRE_LUA: "1"
+        run: nix develop --command cargo test --locked --workspace
+
+      - name: Dependency list is current
+        run: nix develop --command cargo xtask licenses --check
+
+      - name: Leak check
+        run: nix develop --command cargo xtask leak-check --all

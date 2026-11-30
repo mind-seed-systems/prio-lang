@@ -1,0 +1,133 @@
+//! Checks that keep the documentation true.
+
+mod common;
+
+use std::collections::BTreeSet;
+use std::path::Path;
+
+fn rust_sources(dir: &Path, out: &mut Vec<std::path::PathBuf>) {
+    for entry in std::fs::read_dir(dir)
+        .unwrap()
+        .filter_map(|entry| entry.ok())
+    {
+        let path = entry.path();
+        if path.is_dir() {
+            rust_sources(&path, out);
+        } else if path.extension().is_some_and(|ext| ext == "rs") {
+            out.push(path);
+        }
+    }
+}
+
+/// Diagnostic codes written as string literals in a text: "P1234".
+fn codes_in(text: &str, quote: char) -> BTreeSet<String> {
+    let mut found = BTreeSet::new();
+    let bytes = text.as_bytes();
+    for at in 0..bytes.len().saturating_sub(6) {
+        if bytes[at] == quote as u8
+            && bytes[at + 1] == b'P'
+            && bytes[at + 2..at + 6].iter().all(u8::is_ascii_digit)
+            && bytes[at + 6] == quote as u8
+        {
+            found.insert(text[at + 1..at + 6].to_string());
+        }
+    }
+    found
+}
+
+#[test]
+fn diagnostics_are_documented() {
+    let root = common::workspace();
+    let mut files = Vec::new();
+    for krate in ["prio-lang", "prio-cli", "prio-host", "prio-rt"] {
+        rust_sources(&root.join("crates").join(krate).join("src"), &mut files);
+    }
+    let mut used = BTreeSet::new();
+    for file in files {
+        used.extend(codes_in(&std::fs::read_to_string(file).unwrap(), '"'));
+    }
+    let page = std::fs::read_to_string(root.join("docs/diagnostics.md")).unwrap();
+    let documented: BTreeSet<String> = page
+        .lines()
+        .filter_map(|line| line.strip_prefix("| P"))
+        .filter_map(|rest| rest.split(' ').next())
+        .filter(|code| code.len() == 4 && code.bytes().all(|b| b.is_ascii_digit()))
+        .map(|code| format!("P{code}"))
+        .collect();
+    let undocumented: Vec<&String> = used.difference(&documented).collect();
+    let stale: Vec<&String> = documented.difference(&used).collect();
+    assert!(
+        undocumented.is_empty(),
+        "codes used in the source but missing from docs/diagnostics.md: {undocumented:?}"
+    );
+    assert!(
+        stale.is_empty(),
+        "codes in docs/diagnostics.md that the source no longer uses: {stale:?}"
+    );
+}
+
+#[test]
+fn the_host_interface_document_lists_every_function() {
+    let root = common::workspace();
+    let page = std::fs::read_to_string(root.join("docs/spec/host-interface.md")).unwrap();
+    let mut missing = Vec::new();
+    for function in prio_rt::api::HOST_FUNCTIONS {
+        let (namespace, name) = function.name.split_once('.').unwrap();
+        // Methods of a handle are documented as `conn:name`.
+        let as_method = prio_rt::api::HANDLE_METHODS
+            .iter()
+            .any(|(_, method, target)| {
+                *target == function.name && page.contains(&format!("conn:{method}("))
+            });
+        let internal = matches!(function.name, "db.begin" | "db.commit" | "db.rollback");
+        if !page.contains(&format!("`{namespace}.{name}")) && !as_method && !internal {
+            missing.push(function.name);
+        }
+    }
+    assert!(
+        missing.is_empty(),
+        "host functions missing from docs/spec/host-interface.md: {missing:?}"
+    );
+}
+
+#[test]
+fn the_script_specification_lists_the_library() {
+    let root = common::workspace();
+    let page = std::fs::read_to_string(root.join("docs/spec/script.md")).unwrap();
+    let mut missing = Vec::new();
+    for builtin in prio_rt::stdlib::BUILTINS {
+        let short = builtin.name.rsplit('.').next().unwrap();
+        if !page.contains(&format!("`{short}`")) {
+            missing.push(builtin.name);
+        }
+    }
+    for (name, _) in prio_rt::stdlib::CONSTANTS {
+        let short = name.rsplit('.').next().unwrap();
+        if !page.contains(&format!("`{short}`")) {
+            missing.push(name);
+        }
+    }
+    assert!(
+        missing.is_empty(),
+        "library members missing from docs/spec/script.md: {missing:?}"
+    );
+}
+
+#[test]
+fn examples_check_and_are_formatted() {
+    let root = common::workspace();
+    let mut count = 0;
+    for entry in std::fs::read_dir(root.join("examples"))
+        .unwrap()
+        .filter_map(|entry| entry.ok())
+    {
+        let path = entry.path();
+        if path.extension().is_some_and(|ext| ext == "prio") {
+            count += 1;
+            if let Err(error) = prio_cli::driver::load(&path) {
+                panic!("{}:\n{}", path.display(), error.render());
+            }
+        }
+    }
+    assert!(count > 0, "no examples found");
+}

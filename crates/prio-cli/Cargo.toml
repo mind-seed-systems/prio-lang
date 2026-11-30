@@ -1,0 +1,30 @@
+[package]
+name = "prio-cli"
+description = "The prio command: check, format, inspect, build and run Prio documents"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "prio"
+path = "src/main.rs"
+
+[lib]
+name = "prio_cli"
+path = "src/lib.rs"
+
+[dependencies]
+prio-rt = { path = "../prio-rt" }
+prio-lang = { path = "../prio-lang" }
+prio-host = { path = "../prio-host" }
+serde_json = { version = "1", features = ["preserve_order"] }
+sha2 = "0.10"
+
+[build-dependencies]
+sha2 = "0.10"
+
+[lints]
+workspace = true

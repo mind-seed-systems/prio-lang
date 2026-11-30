@@ -1,0 +1,62 @@
+{
+  lib,
+  rustPlatform,
+  rustc,
+  cargo,
+  clippy,
+  rustfmt,
+  makeWrapper,
+  runtimeTools,
+  glibc,
+}:
+
+let
+  toolchain = builtins.fromTOML (builtins.readFile ../rust-toolchain.toml);
+  expectedVersion = toolchain.toolchain.channel;
+in
+assert lib.assertMsg (lib.all (tool: tool.version == expectedVersion) [
+  rustc
+  cargo
+  clippy
+  rustfmt
+]) "Rust tools from flake.lock must match rust-toolchain.toml";
+rustPlatform.buildRustPackage {
+  pname = "prio";
+  version = "0.1.0";
+
+  src = lib.fileset.toSource {
+    root = ../.;
+    fileset = lib.fileset.unions [
+      ../Cargo.toml
+      ../Cargo.lock
+      ../rust-toolchain.toml
+      ../crates
+    ];
+  };
+  cargoLock.lockFile = ../Cargo.lock;
+
+  nativeBuildInputs = [ makeWrapper ];
+  cargoBuildFlags = [
+    "--package"
+    "prio-cli"
+  ];
+  # The test suite needs PostgreSQL, a sandbox and the reference Lua. It runs
+  # in the development shell and in CI, not inside this derivation.
+  doCheck = false;
+
+  postInstall = ''
+    wrapProgram $out/bin/prio \
+      --prefix PATH : ${lib.makeBinPath runtimeTools} \
+      --set-default PRIO_STATIC_LIBC ${glibc.static}/lib
+  '';
+
+  meta = {
+    description = "Prio language toolchain";
+    license = with lib.licenses; [
+      mit
+      asl20
+    ];
+    mainProgram = "prio";
+    platforms = lib.platforms.linux;
+  };
+}

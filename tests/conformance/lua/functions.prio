@@ -1,0 +1,102 @@
+# Conformance: functions
+
+prio: 0.1
+namespace: conformance.lua
+
+## subagent functions
+version: 0.1.0
+purpose: Lua-compatible behaviour of functions
+entry: main
+
+## script main
+```lua
+local function multi() return 1, 2, 3 end
+local function none() end
+local function pass(a, b, c) return a, b, c end
+
+local function count(a, b, c)
+  local n = 0
+  if a ~= nil then n = n + 1 end
+  if b ~= nil then n = n + 1 end
+  if c ~= nil then n = n + 1 end
+  return n
+end
+
+function even(n) if n == 0 then return true end return odd(n - 1) end
+function odd(n) if n == 0 then return false end return even(n - 1) end
+
+local function fact(n) if n <= 1 then return 1 end return n * fact(n - 1) end
+
+local Account = {}
+function Account.new(balance) return {balance = balance, deposit = Account.deposit, show = Account.show} end
+function Account:deposit(amount) self.balance = self.balance + amount; return self end
+function Account.show(self) return "balance=" .. self.balance end
+
+function main()
+  local a, b, c, d = multi()
+  print(a, b, c, d)
+  local x, y = multi(), 10
+  print(x, y)
+  local p, q, r = 10, multi()
+  print(p, q, r)
+  print((multi()), multi(), (multi()))
+  print(none(), (none()), type((none())), select("#", none()), select("#", (none())))
+  print(pass(1), pass(1, 2, 3, 4), count(1), count(1, 2, 3, 4), count(nil, 2), count(multi()), count(multi(), 5))
+  print(even(10), odd(7), even(7), fact(10), fact(20), fact(21))
+  local acc = Account.new(100)
+  print(acc:deposit(50):deposit(25):show(), acc.balance, Account.show(acc))
+  local function counter()
+    local n = 0
+    return function() n = n + 1; return n end, function() return n end
+  end
+  local inc, get = counter()
+  inc(); inc()
+  local inc2 = counter()
+  print(inc(), get(), inc2(), get())
+  local fns = {}
+  for i = 1, 3 do fns[i] = function() return i * 10 end end
+  print(fns[1](), fns[2](), fns[3]())
+  local k = 1
+  local captured = function() return k end
+  k = 2
+  print(captured())
+  local function apply(f, v) return f(v) end
+  print(apply(function(v) return v * 2 end, 21), apply(tostring, 1.5), apply(string.upper, "abc"), apply(math.abs, -3))
+  local compose = function(f, g) return function(v) return f(g(v)) end end
+  print(compose(function(v) return v + 1 end, function(v) return v * 2 end)(5))
+  local t = {f = function(v) return v .. "!" end, g = {h = function() return "deep" end}}
+  print(t.f("hi"), t["f"]("yo"), t.g.h(), ("x"):rep(3))
+  local s = 0
+  local function recurse(n) if n > 0 then s = s + n; return recurse(n - 1) end return s end
+  print(recurse(100))
+  a, b = 1, 2
+  a, b = b, a
+  print(a, b)
+  local i, tbl = 1, {}
+  i, tbl[i] = i + 1, 20
+  print(i, tbl[1], tbl[2])
+end
+```
+
+## record expect
+lua: true
+stdout:
+```text
+1	2	3	nil
+1	10
+10	1	2
+1	1	1
+nil	nil	nil	0	1
+1	1	1	3	1	3	2
+true	true	false	3628800	2432902008176640000	-4249290049419214848
+balance=175	175	balance=175
+3	3	1	3
+10	20	30
+2
+42	1.5	ABC	3
+11
+hi!	yo!	deep	xxx
+5050
+2	1
+2	20	nil
+```

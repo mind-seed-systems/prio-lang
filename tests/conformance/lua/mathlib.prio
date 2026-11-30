@@ -1,0 +1,43 @@
+# Conformance: mathlib
+
+prio: 0.1
+namespace: conformance.lua
+
+## subagent mathlib
+version: 0.1.0
+purpose: Lua-compatible behaviour of mathlib
+entry: main
+
+## script main
+```lua
+function main()
+  print(math.floor(3.7), math.floor(-3.7), math.floor(5), math.ceil(3.2), math.ceil(-3.2), math.ceil(5), math.floor(2^70))
+  print(math.type(math.floor(3.7)), math.type(math.floor(2^70)), math.type(math.ceil(1e100)), math.floor(-0.0), math.ceil(-0.5))
+  print(math.abs(-5), math.abs(5.5), math.abs(-0.0), math.abs(math.mininteger), math.max(1, 5, 3), math.min(1, 5, 3), math.max(1.5, 2), math.min(-1, -1.5))
+  print(math.max(1, 1.0), math.max(1.0, 1), math.min(2, 2.0), math.type(math.max(1, 2.5)), math.max(-math.huge, math.huge))
+  print(math.sqrt(16), math.sqrt(2), math.sqrt(-1) ~= math.sqrt(-1), math.fmod(7, 3), math.fmod(-7, 3), math.fmod(7, -3), math.fmod(7.5, 2), math.fmod(-7.5, 2))
+  print(math.tointeger(3.0), math.tointeger(3.5), math.tointeger(5), math.tointeger(2^63), math.tointeger(-2^63), math.tointeger({}))
+  print(math.pi, math.huge, -math.huge, math.maxinteger, math.mininteger, math.maxinteger + 1 == math.mininteger)
+  print(math.exp(0), math.log(1), math.log(8, 2), math.log(100, 10), math.log(27, 3), math.exp(1) == math.exp(1.0))
+  print(math.floor(10 / 3), math.ceil(10 / 3), 10 // 3, math.floor(-10 / 3), -10 // 3, math.floor(0.5 + 2.5))
+  print(pcall(math.fmod, 1, 0), math.fmod(1, 0.0) ~= math.fmod(1, 0.0), math.fmod(math.mininteger, -1), math.fmod(5, math.huge))
+  print(pcall(math.floor, "x") == false, pcall(math.max) == false, pcall(math.abs, nil) == false)
+end
+```
+
+## record expect
+lua: true
+stdout:
+```text
+3	-4	5	4	-3	5	1.1805916207174e+21
+integer	float	float	0	0
+5	5.5	0.0	-9223372036854775808	5	1	2	-1.5
+1	1.0	2	float	inf
+4.0	1.4142135623731	true	1	-1	1	1.5	-1.5
+3	nil	5	nil	-9223372036854775808	nil
+3.1415926535898	inf	-inf	9223372036854775807	-9223372036854775808	true
+1.0	0.0	3.0	2.0	3.0	true
+3	4	3	-4	-4	3
+false	true	0	5.0
+true	true	true
+```

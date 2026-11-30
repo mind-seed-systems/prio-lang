@@ -1,0 +1,7 @@
+[alias]
+xtask = "run --quiet --package xtask --"
+
+[env]
+# Tests compile the guest runtime into target/, so that they neither depend
+# on nor change the user's cache.
+PRIO_CACHE_DIR = { value = "target/prio-test-cache", relative = true }

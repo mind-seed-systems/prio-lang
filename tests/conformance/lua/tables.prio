@@ -1,0 +1,82 @@
+# Conformance: tables
+
+prio: 0.1
+namespace: conformance.lua
+
+## subagent tables
+version: 0.1.0
+purpose: Lua-compatible behaviour of tables
+entry: main
+
+## script main
+```lua
+local function show(t)
+  local parts = {}
+  for i = 1, #t do parts[#parts + 1] = tostring(t[i]) end
+  return "{" .. table.concat(parts, ",") .. "}"
+end
+
+local function three() return 1, 2, 3 end
+
+function main()
+  local t = {10, 20, 30}
+  print(#t, t[1], t[3], t[4], t[0], show(t))
+  local r = {name = "x", ["key with space"] = 1, [1] = "one", [2.0] = "two", nested = {a = {b = "deep"}}}
+  print(r.name, r["key with space"], r[1], r[2], #r, r.nested.a.b, r.missing)
+  print(show({three()}), show({three(), three()}), show({(three())}), show({three(), 4}), #{nil, nil, 3} >= 0)
+  t[#t + 1] = 40
+  t[2] = nil
+  print(t[1], t[2], t[3], t[4])
+  local a = {}
+  a[1.0] = "x"; a[2] = "y"
+  print(a[1], #a, a[2.0], rawlen(a), rawget(a, 1), rawequal(a, a), rawequal(a, {}))
+  local s = {}
+  table.insert(s, "a"); table.insert(s, "c"); table.insert(s, 2, "b"); table.insert(s, 1, "z")
+  print(show(s), table.remove(s), table.remove(s, 1), show(s), table.remove(s, 1), table.remove(s), table.remove(s), #s)
+  local n = {5, 2, 8, 1, 9, 3}
+  table.sort(n); print(show(n))
+  table.sort(n, function(x, y) return x > y end); print(show(n))
+  local w = {"pear", "Apple", "fig", "apple"}
+  table.sort(w); print(show(w))
+  print(table.unpack({1, 2, 3}), table.unpack({1, 2, 3}, 2), table.unpack({1, 2, 3}, 2, 3), table.unpack({}, 1, 2))
+  print(select("#", table.unpack({1, nil, 3}, 1, 3)), select("#"), select(2, "a", "b", "c"), select(-1, "a", "b", "c"))
+  local x, y = {}, {}
+  print(x == y, x == x, x ~= y, type(x), #x)
+  local m = {}
+  m[x] = "table key"; m[true] = "bool key"; m[1.5] = "float key"
+  print(m[x], m[y], m[true], m[false], m[1.5])
+  local total = 0
+  for i, v in ipairs({1, 2, nil, 4}) do total = total + v end
+  print(total)
+  local seq = {}
+  for i = 1, 5 do seq[i] = i * i end
+  local sum = 0
+  for _, v in pairs(seq) do sum = sum + v end
+  print(sum, #seq, seq[#seq])
+  local grid = {{1, 2}, {3, 4}}
+  grid[2][1] = grid[1][2] + grid[2][2]
+  print(grid[2][1], #grid, #grid[1])
+end
+```
+
+## record expect
+lua: true
+stdout:
+```text
+3	10	30	nil	nil	{10,20,30}
+x	1	one	two	2	deep	nil
+{1,2,3}	{1,1,2,3}	{1}	{1,4}	true
+10	nil	30	40
+x	2	y	2	x	true	false
+{z,a,b,c}	c	z	{a,b}	a	b	nil	0
+{1,2,3,5,8,9}
+{9,8,5,3,2,1}
+{Apple,apple,fig,pear}
+1	2	2	nil	nil
+3	0	b	c
+false	true	true	table	0
+table key	nil	bool key	nil	float key
+3
+55	5	25
+6	2	2
+```

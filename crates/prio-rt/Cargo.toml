@@ -1,0 +1,18 @@
+[package]
+name = "prio-rt"
+description = "Prio guest runtime: values, operations, the Lua-based library subset and the host channel"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+# This crate is compiled twice: by Cargo as an ordinary workspace member, and
+# by `prio build`, which hands the same source files straight to rustc and
+# links the result into every compiled Prio program. It therefore depends on
+# the standard library only.
+[dependencies]
+
+[lints]
+workspace = true

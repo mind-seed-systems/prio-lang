@@ -1,0 +1,53 @@
+# Conformance: strings
+
+prio: 0.1
+namespace: conformance.lua
+
+## subagent strings
+version: 0.1.0
+purpose: Lua-compatible behaviour of strings
+entry: main
+
+## script main
+```lua
+function main()
+  local s = "Hello, World"
+  print(#s, s:len(), string.len(s), s:upper(), s:lower(), s:reverse())
+  print(s:sub(1, 5), s:sub(8), s:sub(-5), s:sub(-5, -2), s:sub(0), s:sub(100), s:sub(3, 2), s:sub(-100, 3))
+  print(s:rep(2), s:rep(0), ("ab"):rep(3, "-"), ("x"):rep(-1) == "")
+  print(s:byte(1), s:byte(-1), s:byte(1, 3), s:byte(100), string.char(72, 105), string.char() == "")
+  print("a" .. "b" .. "c", "x" .. 1 .. 2.5, "tab\there", "nl\\n", "q\"uote", 'single\'s', "\65\066\x41\u{48}")
+  print("a\z
+         b", #"\0abc", "\z  x", [[long
+string]], [==[with ]] inside]==])
+  print(tonumber("42"), tonumber("  42  "), tonumber("4.5"), tonumber("0x10"), tonumber("1e2"), tonumber(".5"), tonumber("5."))
+  print(tonumber("abc"), tonumber(""), tonumber("1 2"), tonumber("0x"), tonumber("1e"), tonumber(nil), tonumber(true))
+  print(tonumber("ff", 16), tonumber("zz", 36), tonumber("-101", 2), tonumber("8", 8), tonumber("7", 8), tonumber(" 11 ", 2))
+  print(tonumber(12), tonumber(1.5), tonumber("0x1p4"), tonumber("inf"), tonumber("nan"), tonumber("1e1000"))
+  print("abc" == "abc", "abc" ~= "abd", "a" .. "" == "a", #"" == 0, "10" == 10, ("x"):len())
+  print(("%d items"):format(3), ("abc"):upper():lower(), #("abc" .. "def"))
+  local parts = {}
+  for i = 1, 3 do parts[#parts + 1] = "p" .. i end
+  print(table.concat(parts, ","), table.concat(parts), table.concat(parts, "-", 2), table.concat(parts, "-", 2, 3), table.concat({}, ",") == "")
+end
+```
+
+## record expect
+lua: true
+stdout:
+```text
+12	12	12	HELLO, WORLD	hello, world	dlroW ,olleH
+Hello	World	World	Worl	Hello, World			Hel
+Hello, WorldHello, World		ab-ab-ab	true
+72	100	72	nil	Hi	true
+abc	x12.5	tab	here	nl\n	q"uote	single's	ABAH
+ab	4	x	long
+string	with ]] inside
+42	42	4.5	16	100.0	0.5	5.0
+nil	nil	nil	nil	nil	nil	nil
+255	1295	-5	nil	7	3
+12	1.5	16.0	nil	nil	inf
+true	true	true	true	false	1
+3 items	abc	6
+p1,p2,p3	p1p2p3	p2-p3	p2-p3	true
+```

@@ -1,0 +1,54 @@
+# Conformance: format
+
+prio: 0.1
+namespace: conformance.lua
+
+## subagent format
+version: 0.1.0
+purpose: Lua-compatible behaviour of format
+entry: main
+
+## script main
+```lua
+function main()
+  print(string.format("%d|%5d|%-5d|%05d|%+d|% d|%.3d", 42, 42, 42, 42, 42, 42, 7))
+  print(string.format("%d|%i|%d|%d", -42, 7, 3.0, math.mininteger))
+  print(string.format("%x|%X|%#x|%o|%08x|%x", 255, 255, 255, 8, 48879, -1))
+  print(string.format("%c%c%c|%5c|%-5c|", 72, 105, 33, 65, 66))
+  print(string.format("%s|%10s|%-10s|%.2s|%5.1s|%s|%s|%s", "abc", "abc", "abc", "abc", "abc", 12, 1.5, true))
+  print(string.format("%s %s %s", nil, {} ~= nil, 2^53))
+  print(string.format("%f|%.2f|%10.3f|%-10.1f|%+.1f|%.0f|%5.0f", 3.14159, 3.14159, 3.14159, 3.14159, 3.14159, 2.5, 3.5))
+  print(string.format("%e|%.2e|%E|%.0e", 12345.678, 12345.678, 0.00012, 5))
+  print(string.format("%g|%g|%g|%g|%g|%.3g|%#g|%G", 100000, 1000000, 0.0001, 0.00001, 1e100, 3.14159, 1.5, 1e-10))
+  print(string.format("%5.2f%%|%%|%d%%", 99.5, 50))
+  print(string.format("%q", "line\nbreak \"quoted\" \\ tab\t nul\0end"))
+  print(string.format("%q|%q|%q", 42, math.mininteger, true))
+  print(string.format("%10.4s|%-8d|%08.3f|%+5d|%x", "abcdefgh", 12, -3.14159, 0, 0))
+  print(string.format("%5s|%-5s|%05d|%5d", "toolong", "toolong", 123456, 123456))
+  print(#string.format("%99d", 1), string.format("%.0f|%.0f|%.0f|%.0f", 0.5, 1.5, 2.5, 3.5))
+  print(string.format("%a|%a|%a", 1.0, 0.5, 255.5))
+end
+```
+
+## record expect
+lua: true
+stdout:
+```text
+42|   42|42   |00042|+42| 42|007
+-42|7|3|-9223372036854775808
+ff|FF|0xff|10|0000beef|ffffffffffffffff
+Hi!|    A|B    |
+abc|       abc|abc       |ab|    a|12|1.5|true
+nil true 9.007199254741e+15
+3.141590|3.14|     3.142|3.1       |+3.1|2|    4
+1.234568e+04|1.23e+04|1.200000E-04|5e+00
+100000|1e+06|0.0001|1e-05|1e+100|3.14|1.50000|1E-10
+99.50%|%|50%
+"line\
+break \"quoted\" \\ tab\9 nul\0end"
+42|0x8000000000000000|true
+      abcd|12      |-003.142|   +0|0
+toolong|toolong|123456|123456
+99	0|2|2|4
+0x1p+0|0x1p-1|0x1.ffp+7
+```

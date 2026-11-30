@@ -1,0 +1,48 @@
+# Requirements and evidence
+
+Each requirement of the MVP, its state, and where the evidence is. This table
+is updated by the change that alters the evidence. "Done" means implemented
+**and** checked by something that runs; a requirement without such evidence is
+not done, whatever the code looks like.
+
+States: **done**, **partial** (what is missing is stated), **open**,
+**blocked** (by something outside this repository; the blocker is stated).
+
+Evidence that involves private material — the organisation reconciliation, the
+Desktop installation — is held privately. This table then says what kind of
+evidence exists and that it is not public, and nothing more.
+
+| # | Requirement | State | Evidence |
+| --- | --- | --- | --- |
+| 1 | Public repository, MIT OR Apache-2.0, both licence texts, third-party notices | done | `LICENSE-MIT`, `LICENSE-APACHE`, `NOTICE.md`, `Cargo.toml`, `docs/dependencies.md` (checked in CI) |
+| 2 | Explicit, versioned grammar of the document format | done | [spec/document.md](spec/document.md); `crates/prio-lang/src/doc.rs` tests |
+| 3 | Coherent semantics of the scripting subset, with the reference Lua version and every difference recorded | done | [spec/script.md](spec/script.md); `tests/conformance` |
+| 4 | Data-only documents are processed without compilation or execution | done | `prio check`; `examples/knowledge.prio`; `check::tests::a_data_only_document_needs_no_script` |
+| 5 | Canonical formatting | open | — |
+| 6 | Real `.prio` → Rust generation, retained and inspectable | done | `crates/prio-lang/src/codegen.rs`; every conformance program is generated Rust |
+| 7 | Compilation by the pinned stock rustc, assembly output, native execution | done | `crates/prio-cli/src/driver.rs`; `tests/reproducibility.rs::the_manifest_records_what_the_build_was_made_from` |
+| 8 | No interpreter in the execution path | done | The runtime contains none; `docs/decisions/0001-one-native-pipeline.md` |
+| 9 | Build manifest: source and module hashes, versions, toolchain, lockfile and features, target and flags, interface version | done | `tests/reproducibility.rs` |
+| 10 | Deterministic generation; reproducibility claimed only as verified | done | `tests/reproducibility.rs::generated_rust_is_a_function_of_the_source`; [architecture.md](architecture.md#determinism-and-reproducibility) |
+| 11 | Artifacts correspond to the checked source and runtime interface before execution | done | `tests/host.rs::stale_and_tampered_artifacts_are_never_run` |
+| 12 | Diagnostics mapped to `.prio` positions; rustc diagnostics mapped back and kept raw | done | `tests/host.rs::compiler_findings_are_reported_against_the_prio_source`; `rustc_diag` tests; [diagnostics.md](diagnostics.md) |
+| 13 | Semantic verification independent of the implementation; differential testing against a pinned Lua where equivalence is promised | partial | `tests/conformance/lua` (12 programs, compared with Lua 5.4.7). Missing: the `prio/` group for Prio's own semantics, and the diagnostics cases |
+| 14 | Native-knowledge indexing (records declared in `.prio`) | open | — |
+| 15 | External-source indexing with identity, revision, hash, retrieval time, visibility, extraction status | open | — |
+| 16 | PostgreSQL: named connections, parameterised queries, structured results, transactions, errors | open | Specified in [spec/host-interface.md](spec/host-interface.md#databases) |
+| 17 | PostgreSQL migrations, connection life cycle, timeouts, cancellation | open | — |
+| 18 | Incremental refresh; confirmed deletion; partial scans delete nothing; staleness | open | — |
+| 19 | Host permission boundaries enforced at run time | done | `tests/host.rs::a_capability_must_be_requested_and_granted`; `policy` tests |
+| 20 | Native isolation, resource limits, cancellation — specified and verified | done | `tests/host.rs`: `the_sandbox_confines_a_program_that_tries_to_escape`, `the_memory_limit_stops_a_program_that_hoards`, `the_wall_clock_limit_…`, both cancellation tests |
+| 21 | Subagent contracts: identity, purpose, entry, schemas, dependencies, capabilities, state, lifecycle, errors, cancellation | done | [spec/document.md](spec/document.md#subagent-contracts); `check::tests`; `tests/host.rs::contracts_are_checked_at_the_way_in_and_the_way_out` |
+| 22 | Orin: discovery and invocation through an authoritative interface | **blocked** | No Orin interface was available to integrate with. The adapter contract is in [orin.md](orin.md). Live integration is unverified. |
+| 23 | Reconciliation logic expressed in a compiled Prio program | open | — |
+| 24 | Complete accounting of the accessible organisation scope and of analysis depth | open | — |
+| 25 | Plan/check/apply handling of Issue and pull-request actions, with duplicate prevention and uncertain-outcome handling, tested on fixtures | open | — |
+| 26 | Live actions where findings justify them, with verified readback | open | — |
+| 27 | Public/private publication checks | partial | `cargo xtask leak-check` (reads Git objects; unit-tested; runs in CI). Missing: checks of text destined for other repositories |
+| 28 | Automatic integration in this repository only: merge queue, required checks on `pull_request` and `merge_group`, observed end to end | open | Policy: [development.md](development.md#integration) |
+| 29 | Safe cleanup and synchronisation after a merge | open | — |
+| 30 | Canonical checkout and verified installation on the development machine | partial | The repository is at its canonical location. Installation is not done yet. Details are held privately. |
+| 31 | MVP documentation | partial | This directory. Missing: indexing, the reconciliation workload |
+| 32 | Future-language specification and roadmap | open | — |

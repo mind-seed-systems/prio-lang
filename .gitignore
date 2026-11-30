@@ -1,0 +1,27 @@
+# Build artifacts
+/target/
+/result
+/result-*
+
+# Derived Prio artifacts: generated Rust, assembly, executables, manifests.
+# They are rebuildable from .prio sources and may embed private content.
+prio-out/
+
+# Private material never belongs in this repository. These rules are a
+# backstop, not the mechanism: private programs, reports, knowledge stores and
+# host configuration live outside the checkout (see docs/data-handling.md).
+/private/
+*.private.prio
+*.dump
+*.sql.gz
+host.toml
+.env*
+
+# Local editor, operating-system and temporary files
+.DS_Store
+Thumbs.db
+*.tmp
+*.swp
+.vscode/
+.idea/
+.direnv/

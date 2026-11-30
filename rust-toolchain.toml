@@ -1,0 +1,7 @@
+# The pinned toolchain. It compiles Prio itself and every Prio program:
+# `prio build` refuses a rustc whose version differs from this channel.
+# The flake provides exactly this version; rustup users get it from this file.
+[toolchain]
+channel = "1.95.0"
+profile = "minimal"
+components = ["clippy", "rustfmt"]

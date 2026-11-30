@@ -1,0 +1,40 @@
+# Example knowledge
+
+prio: 0.1
+namespace: example.knowledge
+description: A data-only document. Nothing here is executed.
+
+> A schema says what a record of a kind must hold.
+## schema Decision
+title: string
+status: "proposed" | "accepted" | "superseded"
+decided: timestamp?
+replaces: Decision?
+tags: [string]
+
+## record decision.native-compilation : Decision
+title: Every executable program is compiled to native code through generated Rust
+status: accepted
+decided: 2026-11-30T00:00:00Z
+tags: [compiler, execution]
+
+## record decision.interpreter : Decision
+title: Programs are interpreted
+status: superseded
+tags: [execution]
+
+> References name other records; `prio check` verifies they resolve.
+## record decision.one-pipeline : Decision
+title: There is one execution pipeline and no fallback
+status: accepted
+replaces: @decision.interpreter
+tags: [compiler]
+
+> A record without a schema is free-form.
+## record note.format
+text:
+```text
+A value can span several lines
+when it is written as a fenced block.
+```
+see-also: [@decision.native-compilation, @decision.one-pipeline]

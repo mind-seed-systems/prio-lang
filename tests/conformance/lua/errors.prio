@@ -1,0 +1,115 @@
+# Conformance: errors
+
+prio: 0.1
+namespace: conformance.lua
+
+## subagent errors
+version: 0.1.0
+purpose: Lua-compatible behaviour of errors
+entry: main
+
+## script main
+```lua
+local function strip(message)
+  return (tostring(message):gsub("^[^:]+:%d+: ", ""))
+end
+
+function main()
+  print(pcall(function() return 1, 2 end))
+  print(pcall(function() error({code = 42}) end) == false)
+  local ok, err = pcall(function() error({code = 42}) end)
+  print(ok, type(err), err.code)
+  ok, err = pcall(error, "plain", 0)
+  print(ok, err)
+  ok, err = pcall(error)
+  print(ok, err)
+  ok, err = pcall(function() error("leveled", 0) end)
+  print(ok, err)
+  ok, err = pcall(function() error() end)
+  print(ok, err)
+  ok, err = pcall(function() error(nil) end)
+  print(ok, err)
+  ok, err = pcall(function() error(12) end)
+  print(ok, err, math.type(err))
+  ok, err = pcall(function() local t = nil; return t.x end)
+  print(ok, type(err))
+  ok, err = pcall(function() return 1 + nil end)
+  print(ok, strip(err))
+  ok, err = pcall(function() return {} .. "x" end)
+  print(ok, strip(err))
+  ok, err = pcall(function() return 1 < "x" end)
+  print(ok, strip(err))
+  ok, err = pcall(function() return {} < {} end)
+  print(ok, strip(err))
+  ok, err = pcall(function() return 1 // 0 end)
+  print(ok, strip(err))
+  ok, err = pcall(function() return 1 % 0 end)
+  print(ok, strip(err))
+  ok, err = pcall(function() return #5 end)
+  print(ok, strip(err))
+  ok, err = pcall(function() return 1.5 | 1 end)
+  print(ok, strip(err))
+  ok, err = pcall(function() return 2^63 | 0 end)
+  print(ok, strip(err))
+  ok, err = pcall(function() local t = {} t[nil] = 1 end)
+  print(ok, strip(err))
+  ok, err = pcall(function() local t = {} t[0/0] = 1 end)
+  print(ok, strip(err))
+  ok, err = pcall(function() for i = 1, 10, 0 do end end)
+  print(ok, strip(err))
+  ok, err = pcall(function() for i = "a", 10 do end end)
+  print(ok, strip(err))
+  print(pcall(pcall, error, "inner"))
+  local depth = 0
+  local function nested()
+    depth = depth + 1
+    local inner_ok, inner_err = pcall(function() error("inner", 0) end)
+    error("outer after " .. tostring(inner_err), 0)
+  end
+  print(pcall(nested))
+  print(select("#", pcall(function() end)), pcall(function() return nil end))
+  print(assert(1, "unused"), assert("v"), pcall(assert, false, "assert message"), pcall(assert, nil))
+  print(pcall(assert, false, {1}) == false, select(2, pcall(assert, 1 == 2, 99)))
+  local function thrower() error({kind = "custom", detail = {1, 2}}) end
+  ok, err = pcall(thrower)
+  print(ok, err.kind, #err.detail)
+  ok, err = pcall(function() local ok2, err2 = pcall(thrower); error(err2) end)
+  print(ok, err.kind)
+end
+```
+
+## record expect
+lua: true
+stdout:
+```text
+true	1	2
+true
+false	table	42
+false	plain
+false	nil
+false	leveled
+false	nil
+false	nil
+false	12	integer
+false	string
+false	attempt to perform arithmetic on a nil value
+false	attempt to concatenate a table value
+false	attempt to compare number with string
+false	attempt to compare two table values
+false	attempt to divide by zero
+false	attempt to perform 'n%0'
+false	attempt to get length of a number value
+false	number has no integer representation
+false	number has no integer representation
+false	table index is nil
+false	table index is NaN
+false	'for' step is zero
+false	bad 'for' initial value (number expected, got string)
+true	false	inner
+false	outer after inner
+1	true	nil
+1	v	false	false	assertion failed!
+true	99
+false	custom	2
+false	custom
+```

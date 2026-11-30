@@ -1,0 +1,24 @@
+# Greeting
+
+prio: 0.1
+namespace: example.greeting
+
+## schema Request
+name: string
+times: integer?
+
+## subagent greet
+version: 0.1.0
+purpose: Greet someone a number of times
+entry: main
+input: Request
+
+## script main
+```lua
+function main(input)
+  for i = 1, input.times or 1 do
+    print(string.format("%d: Hello, %s", i, input.name))
+  end
+  return { greeted = input.name }
+end
+```

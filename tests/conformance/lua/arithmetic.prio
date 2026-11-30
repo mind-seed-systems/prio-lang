@@ -1,0 +1,48 @@
+# Conformance: arithmetic
+
+prio: 0.1
+namespace: conformance.lua
+
+## subagent arithmetic
+version: 0.1.0
+purpose: Lua-compatible behaviour of arithmetic
+entry: main
+
+## script main
+```lua
+function main()
+  print(7 + 2, 7 - 2, 7 * 2, 7 / 2, 7 // 2, 7 % 2, 7 ^ 2)
+  print(7.0 + 2, 7 - 2.0, 7 * 2.5, 7.5 // 2, 7.5 % 2, 2 ^ 0.5)
+  print(-7 // 2, 7 // -2, -7 // -2, -7 % 2, 7 % -2, -7 % -2)
+  print(-7.5 // 2, 7.5 // -2, -7.5 % 2, 7.5 % -2, 5.5 % -2, -5.5 % -2)
+  print(1 / 0, -1 / 0, 0 / 0 ~= 0 / 0, 1 // 0.0, -1 // 0.0, 1 % math.huge, -1 % math.huge)
+  print(3 // 1, 3.0 // 1, 3 % 1, 3.5 % 1, 2 ^ 2, 10 // 3 * 3 + 10 % 3)
+  print(math.maxinteger + 1 == math.mininteger, math.mininteger - 1 == math.maxinteger)
+  print(math.maxinteger * 2, math.mininteger // -1, math.mininteger % -1, -math.mininteger)
+  print(1 == 1.0, 1 < 1.5, 2^53 == 2^53 + 1, math.maxinteger + 0.0 == math.maxinteger)
+  print(math.maxinteger < math.maxinteger + 0.0, math.maxinteger + 0.0 == 2^63, 2^63 > math.maxinteger)
+  print(1 < 2, 2 <= 2, 3 > 2, 3 >= 4, 1 ~= 1, "a" < "b", "a" < "B", "abc" < "abd", "" < "a")
+  print(5 // 0.0, -5 // 0.0, 0.0 / 0.0 == 0.0 / 0.0, 3 - -3, - -3, 2 - 3 - 4, 2 ^ 3 ^ 2, -2 ^ 2)
+  local a, b = 10, 3
+  print(a + b * 2 - a / b, (a + b) * (a - b), a // b + a % b)
+end
+```
+
+## record expect
+lua: true
+stdout:
+```text
+9	5	14	3.5	3	1	49.0
+9.0	5.0	17.5	3.0	1.5	1.4142135623731
+-4	-4	3	1	-1	-1
+-4.0	-4.0	0.5	-0.5	-0.5	-1.5
+inf	-inf	true	inf	-inf	1.0	inf
+3	3.0	0	0.5	4.0	10
+true	true
+-2	-9223372036854775808	0	-9223372036854775808
+true	true	true	false
+true	true	true
+true	true	true	false	false	true	false	true	true
+inf	-inf	false	6	3	-5	512.0	-4.0
+12.666666666667	91	4
+```
