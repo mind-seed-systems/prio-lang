@@ -4052,3 +4052,114 @@ fn the_module_serves_every_function_of_its_namespaces() {
     }
     assert!(harness.log.sent().is_empty());
 }
+
+// ----- trees ------------------------------------------------------------------
+
+fn tree_response(truncated: Option<bool>) -> Response {
+    let mut body = json!({
+        "sha": "4f1e0c",
+        "tree": [
+            {"path": "README.md", "mode": "100644", "type": "blob", "sha": "a1", "size": 120},
+            {"path": "docs", "mode": "040000", "type": "tree", "sha": "a2"},
+            {"path": "docs/guide.md", "mode": "100644", "type": "blob", "sha": "a3", "size": 7},
+            {"path": "vendor/lib", "mode": "160000", "type": "commit", "sha": "a4"}
+        ]
+    });
+    if let Some(truncated) = truncated {
+        body["truncated"] = json!(truncated);
+    }
+    Response::json(200, &body)
+}
+
+#[test]
+fn a_tree_lists_every_entry_at_a_reference() {
+    let fixture = Fixture::new().answer(
+        "GET",
+        "/repos/example-org/alpha/git/trees/release%2F1.0?recursive=1",
+        tree_response(Some(false)),
+    );
+    let mut harness = Harness::new(fixture, READ);
+    let tree = harness
+        .call("github.tree", json!([ALPHA, "release/1.0"]))
+        .unwrap_or_else(|e| panic!("{e:?}"));
+    assert_eq!(
+        tree,
+        json!({
+            "sha": "4f1e0c",
+            "ref": "release/1.0",
+            "entries": [
+                {"path": "README.md", "type": "blob", "sha": "a1", "size": 120},
+                {"path": "docs", "type": "tree", "sha": "a2", "size": null},
+                {"path": "docs/guide.md", "type": "blob", "sha": "a3", "size": 7},
+                {"path": "vendor/lib", "type": "commit", "sha": "a4", "size": null}
+            ]
+        })
+    );
+}
+
+#[test]
+fn without_a_reference_a_tree_is_of_the_default_branch() {
+    let fixture = Fixture::new()
+        .get(
+            "/repos/example-org/alpha",
+            json!({"name": "alpha", "full_name": ALPHA, "default_branch": "trunk"}),
+        )
+        .answer(
+            "GET",
+            "/repos/example-org/alpha/git/trees/trunk?recursive=1",
+            tree_response(Some(false)),
+        );
+    let mut harness = Harness::fresh(fixture, READ);
+    let tree = harness
+        .call("github.tree", json!([ALPHA]))
+        .unwrap_or_else(|e| panic!("{e:?}"));
+    assert_eq!(tree["ref"], json!("trunk"));
+    assert_eq!(tree["entries"].as_array().unwrap().len(), 4);
+    // The repository is read once: that read is also the check of its name.
+    assert_eq!(
+        harness.log.sent(),
+        [
+            "GET /repos/example-org/alpha",
+            "GET /repos/example-org/alpha/git/trees/trunk?recursive=1"
+        ]
+    );
+}
+
+#[test]
+fn a_tree_listed_in_part_is_never_taken_for_the_whole() {
+    let path = "/repos/example-org/alpha/git/trees/main?recursive=1";
+    let kind_of = |response: Response| {
+        let mut harness = Harness::new(Fixture::new().answer("GET", path, response), READ);
+        harness
+            .call("github.tree", json!([ALPHA, "main"]))
+            .map_err(|error| error.kind.to_string())
+    };
+    assert_eq!(
+        kind_of(tree_response(Some(true))),
+        Err("github.too_large".to_string())
+    );
+    // An answer that does not say whether it is complete is not trusted.
+    assert_eq!(
+        kind_of(tree_response(None)),
+        Err("github.error".to_string())
+    );
+    assert_eq!(
+        kind_of(refusal(404, "Not Found")),
+        Err("github.not_found".to_string())
+    );
+    // A repository without a commit has an empty tree.
+    assert_eq!(
+        kind_of(refusal(409, "Git Repository is empty.")),
+        Ok(json!({"sha": null, "ref": "main", "entries": []}))
+    );
+}
+
+#[test]
+fn a_tree_needs_the_capability_before_anything_is_sent() {
+    let mut harness = Harness::new(Fixture::new(), &["github.read:example-org/beta"]);
+    let error = harness
+        .call("github.tree", json!([ALPHA, "main"]))
+        .unwrap_err();
+    assert_eq!(error.kind, "capability.denied");
+    assert!(harness.log.sent().is_empty());
+}

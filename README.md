@@ -144,7 +144,8 @@ package. Compiled runtimes are cached in `$XDG_CACHE_HOME/prio` (or
 | Conformance suite, compared with reference Lua 5.4 | Implemented |
 | Canonical formatter (`prio fmt`), `prio inspect`, subagent discovery (`prio agents`) | Implemented |
 | PostgreSQL access, migrations, the index | Planned next |
-| GitHub evidence and reconciliation actions | Planned next |
+| GitHub: reads with complete pagination, writes as external effects through an idempotency ledger (`github.*`, `effects.*`) | Implemented; tested against a scripted transport. The real transport (`gh`) is exercised only through its pure parts |
+| Reconciliation of an owner's repositories | Planned next |
 | Orin integration | Adapter contract only; no live interface exists to integrate with |
 
 [docs/requirements.md](docs/requirements.md) maps every requirement to the

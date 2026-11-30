@@ -952,6 +952,96 @@ impl GitHub {
 
     // ----- files ----------------------------------------------------------
 
+    /// `github.tree(repo [, ref])`: every entry of the repository's tree at a
+    /// reference, its default branch when none is named. A tree GitHub lists
+    /// only in part is an error, never taken for the whole.
+    pub(super) fn tree(&mut self, args: &[Json], context: &Context<'_>) -> Result<Json, HostError> {
+        let function = "github.tree";
+        let repo = repo_arg(args, 0, function)?;
+        context.authority.require("github.read", Some(repo.full))?;
+        let reference = match args.get(1) {
+            None | Some(Json::Null) => None,
+            Some(Json::String(reference))
+                if !reference.is_empty()
+                    && reference.len() <= 255
+                    && !reference.chars().any(char::is_control) =>
+            {
+                Some(reference.clone())
+            }
+            Some(_) => return Err(bad_argument(function, 1, "a branch, a tag or a commit")),
+        };
+        let doing = format!("reading the file tree of {}", repo.full);
+        let reference = match reference {
+            Some(reference) => {
+                self.know(&repo, &doing)?;
+                reference
+            }
+            // The repository is read anyway before anything about it; its
+            // record names the default branch.
+            None => {
+                let raw = self.read_repository(&repo, &doing)?;
+                match raw.get("default_branch").and_then(Json::as_str) {
+                    Some(branch) if !branch.is_empty() => branch.to_string(),
+                    _ => return Err(unexpected(&doing, "it names no default branch")),
+                }
+            }
+        };
+        let request = format!(
+            "{}/git/trees/{}?recursive=1",
+            repo.api(),
+            encode_component(&reference)
+        );
+        if !is_request_path(&request) {
+            return Err(bad_argument(
+                function,
+                1,
+                "a reference short enough to ask for",
+            ));
+        }
+        let response = self.ask("GET", &request, None, &doing)?;
+        match response.status {
+            200 => {}
+            // GitHub's answer for a repository that has no commit yet.
+            409 => return Ok(json!({ "sha": null, "ref": reference, "entries": [] })),
+            404 => {
+                return Err(HostError::new(
+                    "github.not_found",
+                    format!("{doing}: it has no {reference}"),
+                ));
+            }
+            _ => return Err(status_error(&response, &doing)),
+        }
+        let content = document(&response, &doing)?;
+        match content.get("truncated").and_then(Json::as_bool) {
+            Some(false) => {}
+            Some(true) => {
+                return Err(HostError::new(
+                    "github.too_large",
+                    format!("{doing}: GitHub lists only part of a tree this large"),
+                ));
+            }
+            None => return Err(unexpected(&doing, "it does not say whether it is complete")),
+        }
+        let sha = need_text(&content, "sha", &doing)?.to_string();
+        let Some(items) = content.get("tree").and_then(Json::as_array) else {
+            return Err(unexpected(&doing, "it lists no entries"));
+        };
+        let mut entries = Vec::with_capacity(items.len());
+        for item in items {
+            let kind = match item.get("type").and_then(Json::as_str) {
+                Some(kind @ ("blob" | "tree" | "commit")) => kind,
+                _ => return Err(unexpected(&doing, "an entry does not say what it is")),
+            };
+            entries.push(json!({
+                "path": need_text(item, "path", &doing)?,
+                "type": kind,
+                "sha": item.get("sha").and_then(Json::as_str),
+                "size": item.get("size").and_then(Json::as_u64),
+            }));
+        }
+        Ok(json!({ "sha": sha, "ref": reference, "entries": entries }))
+    }
+
     pub(super) fn file(&mut self, args: &[Json], context: &Context<'_>) -> Result<Json, HostError> {
         let function = "github.file";
         let repo = repo_arg(args, 0, function)?;

@@ -7,7 +7,7 @@
 
 /// Version of the host interface. A program records the version it was
 /// checked against, and a host refuses a program built for another version.
-pub const INTERFACE_VERSION: &str = "0.1";
+pub const INTERFACE_VERSION: &str = "0.2";
 
 /// What a host function does to the world outside the program.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -101,6 +101,7 @@ pub const HOST_FUNCTIONS: &[HostFn] = &[
     host("github.milestones", 1, 1, "github.read", Effect::Read),
     host("github.projects", 1, 1, "github.read", Effect::Read),
     host("github.file", 2, 3, "github.read", Effect::Read),
+    host("github.tree", 1, 2, "github.read", Effect::Read),
     // GitHub, write side. Every call carries an idempotency key.
     host(
         "github.issue_create",

@@ -86,6 +86,7 @@ impl Module for GitHub {
             "github.milestones" => self.milestones(args, context),
             "github.projects" => self.projects(args, context),
             "github.file" => self.file(args, context),
+            "github.tree" => self.tree(args, context),
             "github.issue_create"
             | "github.issue_update"
             | "github.issue_comment"

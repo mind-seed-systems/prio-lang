@@ -194,10 +194,11 @@ in the [host interface](spec/host-interface.md#databases), built with the `db`
 module.
 
 ### 4.5 Idempotent external effects
-**Status: accepted.** Specified in the
-[host interface](spec/host-interface.md#github) (the ledger: intended,
-confirmed, failed, unknown; a write whose outcome is unknown is never repeated
-blindly) and built with the `github` module.
+**Status: implemented.** The ledger of the
+[host interface](spec/host-interface.md#github): intended, confirmed, failed,
+unknown; a write whose outcome is unknown is never repeated blindly; records
+are kept per program and read or settled only with the capability for their
+repository.
 
 ### 4.6 Recovery
 **Status: proposed.**
@@ -351,9 +352,9 @@ same `db` namespace, **proposed**.
 **proposed**.
 
 ### 9.3 GitHub
-**Status:** GitHub **accepted**: specified in the
-[host interface](spec/host-interface.md#github) and built with the `github`
-module. Other forges **proposed** behind the same functions.
+**Status:** GitHub **implemented**: the `github` module of the
+[host interface](spec/host-interface.md#github), tested against a scripted
+transport. Other forges **proposed** behind the same functions.
 
 ### 9.4 Network
 **Status: proposed.** `http.get` and `http.post` with a capability naming the

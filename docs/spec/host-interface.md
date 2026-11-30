@@ -1,6 +1,6 @@
 # The host interface
 
-Interface version 0.1, protocol version 1. This document is normative for the
+Interface version 0.2, protocol version 1. This document is normative for the
 boundary between a compiled Prio program and its host. The single definition
 of the function list is `crates/prio-rt/src/api.rs`; this document describes
 it.
@@ -26,7 +26,7 @@ line of JSON. The program speaks first.
 
 | From | Message | Reply |
 | --- | --- | --- |
-| program | `{"op":"hello","protocol":1,"build":KEY,"interface":"0.1"}` | The input, or a refusal |
+| program | `{"op":"hello","protocol":1,"build":KEY,"interface":"0.2"}` | The input, or a refusal |
 | program | `{"op":"call","fn":NAME,"args":[…]}` | A result |
 | program | `{"op":"print","text":TEXT}` | none |
 | program | `{"op":"finish","ok":true,"values":[…]}` | none |
@@ -338,6 +338,7 @@ here and under [the ledger](#the-ledger) fails with `host.unavailable`. See
 | `github.runs(repo [, {branch, limit}])` | Workflow runs, newest first: `[run]`. With `limit`, the newest that many. |
 | `github.projects(owner)` | Projects of the owner: `[project]` |
 | `github.file(repo, path [, ref])` | `{path, text, sha, ref}` or `nil` |
+| `github.tree(repo [, ref])` | `{sha, ref, entries = [{path, type, sha, size}]}`: every entry of the repository's tree at `ref`, the default branch when none is given. `type` is `blob` (a file), `tree` (a directory) or `commit` (a submodule); `size` is a file's. A repository without a commit has `sha = nil` and no entries. A tree GitHub lists only in part fails with `github.too_large`: it is never returned as if it were whole. |
 
 An option record takes the fields shown and no others: a field it does not
 have is `host.bad_argument`.
@@ -459,7 +460,7 @@ The capability for Issues does not write pull requests. GitHub's Issues API
 changes and comments on pull requests as readily as on Issues, so
 `github.issue_update` and `github.issue_comment` first read what the number
 names and fail with `github.not_found` when it is a pull request. Interface
-0.1 has no function that comments on a pull request.
+0.2 has no function that comments on a pull request.
 
 **What a write does**, the same for all five:
 
@@ -626,3 +627,8 @@ The host reaches other subagents through an adapter. The default adapter is
 The interface version changes when a function is added, removed or changes
 meaning. A program records the interface version it was checked against, and
 a host refuses a program built for another version rather than guess.
+
+| Version | Change |
+| --- | --- |
+| 0.1 | The first interface |
+| 0.2 | `github.tree` added |
