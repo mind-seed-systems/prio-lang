@@ -18,7 +18,8 @@ the host does not hand it.
 | `parse.*`, `encode.json`, `hash.sha256`, `prio.*`, `clock.now`, `out.write` | Implemented |
 | `db.*` | Implemented for PostgreSQL. Connections are not encrypted: TLS is not supported in 0.1. |
 | `github.*`, `effects.*` | Implemented, and verified against scripted, synthetic responses only: nothing here has been exercised against GitHub itself. A host provides them only when it is started with them (see [Access](#access)). |
-| `index.*`, `agent.*` | Specified below; not implemented yet. A call fails with `host.unavailable`. |
+| `agent.*` | Implemented with two adapters: `disabled` (the default; every call fails with `agent.unavailable`) and a recorded `fixture` for tests. There is no adapter for a live system: see [Orin integration](../orin.md). |
+| `index.*` | Specified below; not implemented yet. A call fails with `host.unavailable`. |
 
 ## Protocol
 

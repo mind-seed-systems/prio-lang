@@ -147,7 +147,7 @@ package. Compiled runtimes are cached in `$XDG_CACHE_HOME/prio` (or
 | The index | Planned next |
 | GitHub: reads with complete pagination, writes as external effects through an idempotency ledger (`github.*`, `effects.*`) | Implemented; tested against a scripted transport. The real transport (`gh`) is exercised only through its pure parts |
 | Reconciliation of an owner's repositories, written in Prio ([docs/reconciliation.md](docs/reconciliation.md)) | Implemented and tested against a synthetic organisation |
-| Orin integration | Adapter contract only; no live interface exists to integrate with |
+| Orin integration | The adapter contract, with a disabled default and a recorded fixture adapter, tested. No live interface exists to integrate with |
 
 [docs/requirements.md](docs/requirements.md) maps every requirement to the
 evidence for it and is kept current.
