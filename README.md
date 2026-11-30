@@ -129,7 +129,7 @@ has the details and the test commands.
 | Rust compiler findings mapped back to Prio source | Implemented |
 | Host protocol, capability checks, sandbox, limits, cancellation | Implemented |
 | Conformance suite, compared with reference Lua 5.4 | Implemented |
-| Canonical formatter, `inspect`, subagent discovery | Planned next |
+| Canonical formatter (`prio fmt`), `prio inspect`, subagent discovery (`prio agents`) | Implemented |
 | PostgreSQL access, migrations, the index | Planned next |
 | GitHub evidence and reconciliation actions | Planned next |
 | Orin integration | Adapter contract only; no live interface exists to integrate with |

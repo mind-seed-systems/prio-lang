@@ -61,6 +61,9 @@ fn real_main() -> ExitCode {
         }
         "version" | "--version" | "-V" => commands::version(&mut out),
         "check" => commands::check(&paths(&args), &mut out, &mut err),
+        "fmt" => commands::fmt(&args, &mut out, &mut err),
+        "inspect" => commands::inspect(&args, &mut out, &mut err),
+        "agents" => commands::agents(&args, &mut out, &mut err),
         "build" => commands::build(&args, &mut out, &mut err),
         "run" => commands::run(&args, &mut out, &mut err),
         other => {

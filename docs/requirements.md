@@ -17,8 +17,8 @@ evidence exists and that it is not public, and nothing more.
 | 1 | Public repository, MIT OR Apache-2.0, both licence texts, third-party notices | done | `LICENSE-MIT`, `LICENSE-APACHE`, `NOTICE.md`, `Cargo.toml`, `docs/dependencies.md` (checked in CI) |
 | 2 | Explicit, versioned grammar of the document format | done | [spec/document.md](spec/document.md); `crates/prio-lang/src/doc.rs` tests |
 | 3 | Coherent semantics of the scripting subset, with the reference Lua version and every difference recorded | done | [spec/script.md](spec/script.md); `tests/conformance` |
-| 4 | Data-only documents are processed without compilation or execution | done | `prio check`; `examples/knowledge.prio`; `check::tests::a_data_only_document_needs_no_script` |
-| 5 | Canonical formatting | open | — |
+| 4 | Data-only documents are processed without compilation or execution | done | `prio check`, `prio fmt`, `prio inspect`, `prio agents`; `examples/knowledge.prio`; `check::tests::a_data_only_document_needs_no_script`; `tests/commands.rs::agents_discovers_contracts_without_running_anything` |
+| 5 | Canonical formatting | done | `prio fmt`; `fmt::tests`; `tests/commands.rs`: every document in the repository is canonical, formatting is idempotent and keeps what a document declares |
 | 6 | Real `.prio` → Rust generation, retained and inspectable | done | `crates/prio-lang/src/codegen.rs`; every conformance program is generated Rust |
 | 7 | Compilation by the pinned stock rustc, assembly output, native execution | done | `crates/prio-cli/src/driver.rs`; `tests/reproducibility.rs::the_manifest_records_what_the_build_was_made_from` |
 | 8 | No interpreter in the execution path | done | The runtime contains none; `docs/decisions/0001-one-native-pipeline.md` |

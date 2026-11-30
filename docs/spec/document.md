@@ -319,7 +319,9 @@ document form one module, in document order. The language is described in
 - lists and records with `, ` between items;
 - the order of fields and sections, comments, the layout of each value
   (inline, fenced block, bullet list) and the code of scripts are kept as
-  written. Script code is not reformatted.
+  written. Script code is not reformatted;
+- a fence keeps its length, or grows when its content holds a line that
+  would close it.
 
 Formatting is idempotent, and a formatted document reads to the same content
 as the original.

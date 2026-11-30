@@ -357,3 +357,206 @@ pub fn run(args: &[String], out: &mut dyn Write, err: &mut dyn Write) -> Command
     }
     Ok(report.exit_code())
 }
+
+/// `prio fmt`: rewrite documents in canonical form. Nothing is executed.
+pub fn fmt(args: &[String], out: &mut dyn Write, err: &mut dyn Write) -> CommandResult {
+    let options = Options::parse(args, &[], &["check"])?;
+    if options.positional.is_empty() {
+        return Err("'fmt' needs at least one document".to_string());
+    }
+    let check_only = options.flag("check");
+    let mut differs = false;
+    let mut failed = false;
+    for name in &options.positional {
+        let path = Path::new(name);
+        let bytes = std::fs::read(path).map_err(|e| format!("cannot read {name}: {e}"))?;
+        let file_name = path
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_else(|| name.clone());
+        let file = match prio_lang::SourceFile::load(&file_name, &bytes) {
+            Ok(file) => file,
+            Err(error) => {
+                let _ = writeln!(err, "{name}: {error}");
+                failed = true;
+                continue;
+            }
+        };
+        // Formatting needs a document that reads without errors: text that
+        // did not parse has no canonical form, and guessing one could lose it.
+        let (document, diagnostics) = prio_lang::doc::parse_document(&file);
+        if !diagnostics.is_empty() {
+            print_diagnostics(&diagnostics, &file, err);
+            let _ = writeln!(err, "{name}: not formatted");
+            failed = true;
+            continue;
+        }
+        let formatted = prio_lang::fmt::format_document(&file, &document);
+        if formatted.as_bytes() == bytes.as_slice() {
+            continue;
+        }
+        differs = true;
+        if check_only {
+            let _ = writeln!(out, "{name}: not in canonical form");
+        } else {
+            std::fs::write(path, &formatted).map_err(|e| format!("cannot write {name}: {e}"))?;
+            let _ = writeln!(out, "{name}: formatted");
+        }
+    }
+    Ok(if failed || (check_only && differs) {
+        1
+    } else {
+        0
+    })
+}
+
+/// `prio inspect`: show what a document declares. Nothing is executed.
+pub fn inspect(args: &[String], out: &mut dyn Write, err: &mut dyn Write) -> CommandResult {
+    let options = Options::parse(args, &[], &["json"])?;
+    let source = options.one_file("inspect")?;
+    match driver::load(&source) {
+        Ok((file, checked, warnings)) => {
+            print_diagnostics(&warnings, &file, err);
+            let description = prio_lang::inspect::describe(&file, &checked);
+            if options.flag("json") {
+                let _ = out.write_all(description.to_json_pretty().as_bytes());
+            } else {
+                let _ = out.write_all(prio_lang::inspect::render(&description).as_bytes());
+            }
+            Ok(0)
+        }
+        Err(error) => {
+            let _ = write!(err, "{}", error.render());
+            Ok(1)
+        }
+    }
+}
+
+/// Directories that hold derived or foreign files, not documents to list.
+const SKIPPED_DIRECTORIES: [&str; 4] = [".git", "target", "prio-out", "node_modules"];
+
+fn collect_documents(path: &Path, found: &mut Vec<PathBuf>, problems: &mut Vec<String>) {
+    if path.is_dir() {
+        let entries = match std::fs::read_dir(path) {
+            Ok(entries) => entries,
+            Err(e) => {
+                problems.push(format!("{}: cannot be listed: {e}", path.display()));
+                return;
+            }
+        };
+        let mut children: Vec<PathBuf> = entries
+            .filter_map(|entry| entry.ok())
+            .map(|entry| entry.path())
+            .collect();
+        children.sort();
+        for child in children {
+            let name = child
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_default();
+            if child.is_dir() {
+                // Symbolic links to directories are not followed: a listing
+                // must not wander out of the tree it was given.
+                let is_link = std::fs::symlink_metadata(&child)
+                    .map(|m| m.file_type().is_symlink())
+                    .unwrap_or(true);
+                if !is_link && !SKIPPED_DIRECTORIES.contains(&name.as_str()) {
+                    collect_documents(&child, found, problems);
+                }
+            } else if name.ends_with(".prio") {
+                found.push(child);
+            }
+        }
+    } else if path.is_file() {
+        found.push(path.to_path_buf());
+    } else {
+        problems.push(format!("{}: no such file or directory", path.display()));
+    }
+}
+
+/// `prio agents`: the subagent contracts declared in documents. Discovery
+/// reads and checks documents; it executes nothing and grants nothing.
+pub fn agents(args: &[String], out: &mut dyn Write, err: &mut dyn Write) -> CommandResult {
+    let options = Options::parse(args, &[], &["json"])?;
+    if options.positional.is_empty() {
+        return Err("'agents' needs at least one file or directory".to_string());
+    }
+    let mut documents = Vec::new();
+    let mut problems = Vec::new();
+    for name in &options.positional {
+        collect_documents(Path::new(name), &mut documents, &mut problems);
+    }
+    let mut contracts = Vec::new();
+    for path in &documents {
+        match driver::load(path) {
+            Ok((_, checked, _)) => {
+                for agent in &checked.subagents {
+                    let mut contract: Json =
+                        serde_json::from_str(&agent.to_data(&checked.namespace).to_json())
+                            .unwrap_or(Json::Null);
+                    if let Some(object) = contract.as_object_mut() {
+                        object.insert(
+                            "document".to_string(),
+                            Json::String(path.display().to_string()),
+                        );
+                    }
+                    contracts.push(contract);
+                }
+            }
+            // A document that does not check declares nothing usable. It is
+            // reported, never listed with whatever could be salvaged.
+            Err(_) => problems.push(format!(
+                "{}: has errors; run 'prio check' on it",
+                path.display()
+            )),
+        }
+    }
+    if options.flag("json") {
+        let listing =
+            json!({ "subagents": contracts, "documents": documents.len(), "problems": problems });
+        let _ = writeln!(
+            out,
+            "{}",
+            serde_json::to_string_pretty(&listing).unwrap_or_default()
+        );
+    } else {
+        for contract in &contracts {
+            let text = |key: &str| {
+                contract
+                    .get(key)
+                    .and_then(Json::as_str)
+                    .unwrap_or("")
+                    .to_string()
+            };
+            let requests: Vec<&str> = contract
+                .get("capabilities")
+                .and_then(Json::as_array)
+                .map(|list| list.iter().filter_map(Json::as_str).collect())
+                .unwrap_or_default();
+            let _ = writeln!(
+                out,
+                "{}/{} {}\n    {}\n    document: {}\n    requests: {}",
+                text("namespace"),
+                text("name"),
+                text("version"),
+                text("purpose").lines().next().unwrap_or(""),
+                text("document"),
+                if requests.is_empty() {
+                    "nothing".to_string()
+                } else {
+                    requests.join(", ")
+                }
+            );
+        }
+        let _ = writeln!(
+            out,
+            "{} subagents in {} documents",
+            contracts.len(),
+            documents.len()
+        );
+        for problem in &problems {
+            let _ = writeln!(err, "prio: {problem}");
+        }
+    }
+    Ok(if problems.is_empty() { 0 } else { 1 })
+}
