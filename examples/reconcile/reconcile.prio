@@ -1,0 +1,779 @@
+# Reconciliation of an owner's repositories
+
+prio: 0.1
+namespace: example.reconcile
+description: Compares what the repositories of an owner say about themselves with what they are, reports it with evidence, and plans and applies corrections.
+
+> The program reads. Everything it concludes is in its report, with the
+> evidence for it; what it proposes to change is a plan. Nothing is changed
+> unless a run in apply mode names the change by its key.
+## schema Request
+owner: string
+mode: "plan" | "apply"
+repos: [string]?
+approve: [string]?
+no_actions: [string]?
+stale_days: integer?
+max_markdown_files: integer?
+
+## schema Outcome
+owner: string
+mode: string
+repositories: integer
+examined: integer
+findings: integer
+planned: integer
+applied: integer
+report: string
+
+## subagent reconcile
+version: 0.1.0
+purpose: Compare what the repositories of an owner say about themselves with what they are, and correct the record where the evidence justifies it
+entry: main
+input: Request
+output: Outcome
+capabilities:
+- github.read:*
+- github.issues:*
+- clock
+- out.write
+errors: [reconcile.incomplete]
+timeout: 30m
+
+## script helpers
+```lua
+local function sorted_keys(t)
+  local keys = {}
+  for key in pairs(t) do
+    keys[#keys + 1] = key
+  end
+  table.sort(keys, function(a, b) return tostring(a) < tostring(b) end)
+  return keys
+end
+
+local function starts_with(text, prefix)
+  return string.sub(text, 1, #prefix) == prefix
+end
+
+local function ends_with(text, suffix)
+  return suffix == "" or string.sub(text, -#suffix) == suffix
+end
+
+local function count(t)
+  local n = 0
+  for _ in pairs(t) do
+    n = n + 1
+  end
+  return n
+end
+
+-- Days since 1970-01-01 of a civil date (proleptic Gregorian calendar).
+local function days_from_civil(y, m, d)
+  if m <= 2 then
+    y = y - 1
+  end
+  local era = y // 400
+  local yoe = y - era * 400
+  local mp = (m + 9) % 12
+  local doy = (153 * mp + 2) // 5 + d - 1
+  local doe = yoe * 365 + yoe // 4 - yoe // 100 + doy
+  return era * 146097 + doe - 719468
+end
+
+-- The day number of an RFC 3339 timestamp such as 2026-11-30T06:05:37Z, or
+-- nil when the text is not one.
+local function day_of(timestamp)
+  if type(timestamp) ~= "string" then
+    return nil
+  end
+  local y, m, d = string.match(timestamp, "^(%d%d%d%d)%-(%d%d)%-(%d%d)")
+  if not y then
+    return nil
+  end
+  return days_from_civil(tonumber(y), tonumber(m), tonumber(d))
+end
+
+-- A directory and a relative link inside it, resolved to a path from the
+-- root of the repository; nil when the link leaves the repository.
+local function resolve(directory, target)
+  local parts = {}
+  if not starts_with(target, "/") then
+    for part in string.gmatch(directory, "[^/]+") do
+      parts[#parts + 1] = part
+    end
+  end
+  for part in string.gmatch(target, "[^/]+") do
+    if part == ".." then
+      if #parts == 0 then
+        return nil
+      end
+      table.remove(parts)
+    elseif part ~= "." then
+      parts[#parts + 1] = part
+    end
+  end
+  return table.concat(parts, "/")
+end
+
+local function directory_of(path)
+  return string.match(path, "^(.*)/[^/]*$") or ""
+end
+
+-- Whether a link target names something in the repository rather than a
+-- site, an address or a place in the same page.
+local function is_local_link(target)
+  if target == "" or starts_with(target, "#") then
+    return false
+  end
+  if string.match(target, "^[%a][%w+.-]*:") then
+    return false
+  end
+  return not starts_with(target, "//")
+end
+```
+
+## script inventory
+```lua
+-- What one read gave: the value, or why there is none.
+local function read(what, f)
+  local ok, result = pcall(f)
+  if ok then
+    return { ok = true, value = result }
+  end
+  local kind = type(result) == "table" and result.kind or "error"
+  local message = type(result) == "table" and result.message or tostring(result)
+  return { ok = false, kind = kind, message = message, what = what }
+end
+
+local markdown_roots = { "README.md", "AGENTS.md", "CONTRIBUTING.md", "CLAUDE.md", "SECURITY.md" }
+
+-- The Markdown files worth reading for their claims, in a fixed order: the
+-- files at the root that instruct or describe, then the documentation tree.
+local function markdown_files(paths, limit)
+  local chosen, seen = {}, {}
+  for _, name in ipairs(markdown_roots) do
+    if paths[name] == "blob" then
+      chosen[#chosen + 1] = name
+      seen[name] = true
+    end
+  end
+  local docs = {}
+  for path, kind in pairs(paths) do
+    if kind == "blob" and ends_with(path, ".md") and not seen[path]
+      and (starts_with(path, "docs/") or starts_with(path, "doc/") or not string.find(path, "/", 1, true)) then
+      docs[#docs + 1] = path
+    end
+  end
+  table.sort(docs)
+  local skipped = 0
+  for _, path in ipairs(docs) do
+    if #chosen < limit then
+      chosen[#chosen + 1] = path
+    else
+      skipped = skipped + 1
+    end
+  end
+  return chosen, skipped
+end
+
+-- Everything the program learns about one repository, and what it could not
+-- learn. Nothing here judges; the checks do.
+local function examine(owner, record, settings)
+  local full = owner .. "/" .. record.name
+  local seen = {
+    name = record.name,
+    full = full,
+    record = record,
+    reads = {},
+    files = {},
+    markdown = {},
+    skipped_markdown = 0,
+  }
+  local function note(aspect, result)
+    seen.reads[aspect] = result
+    return result
+  end
+
+  local tree = note("tree", read("tree", function()
+    return github.tree(full, record.default_branch)
+  end))
+  if tree.ok then
+    seen.tree_sha = tree.value.sha
+    for _, entry in ipairs(tree.value.entries) do
+      seen.files[entry.path] = entry.type
+    end
+  end
+  note("issues", read("issues", function() return github.issues(full, { state = "all" }) end))
+  note("pulls", read("pulls", function() return github.pulls(full, { state = "all" }) end))
+  note("branches", read("branches", function() return github.branches(full) end))
+  note("runs", read("runs", function()
+    return github.runs(full, { branch = record.default_branch, limit = 20 })
+  end))
+  note("releases", read("releases", function() return github.releases(full) end))
+  note("milestones", read("milestones", function() return github.milestones(full) end))
+
+  if tree.ok then
+    local chosen, skipped = markdown_files(seen.files, settings.max_markdown_files)
+    seen.skipped_markdown = skipped
+    for _, path in ipairs(chosen) do
+      local file = read(path, function()
+        return github.file(full, path, seen.tree_sha)
+      end)
+      if file.ok and file.value then
+        seen.markdown[#seen.markdown + 1] = {
+          path = path,
+          text = file.value.text,
+          sha = file.value.sha,
+          outline = parse.markdown(file.value.text),
+        }
+      else
+        seen.reads["file " .. path] = file
+      end
+    end
+  end
+  return seen
+end
+```
+
+## script checks
+```lua
+local function blob_url(seen, path, line)
+  local url = "https://github.com/" .. seen.full .. "/blob/" .. tostring(seen.tree_sha) .. "/" .. path
+  if line then
+    url = url .. "#L" .. line
+  end
+  return url
+end
+
+-- A finding: what was found, how it is known, and the evidence.
+local function finding(seen, class, state, summary, evidence, subject)
+  return {
+    repo = seen.full,
+    class = class,
+    state = state,
+    summary = summary,
+    evidence = evidence,
+    subject = subject or summary,
+  }
+end
+
+local function list_of(seen, aspect)
+  local result = seen.reads[aspect]
+  if result and result.ok then
+    return result.value
+  end
+  return nil
+end
+
+-- Links between the repository's documents that lead to nothing in the
+-- tree.
+local function broken_links(seen, out)
+  for _, document in ipairs(seen.markdown) do
+    local directory = directory_of(document.path)
+    for _, link in ipairs(document.outline.links) do
+      local target = string.gsub(link.target, "#.*$", "")
+      target = string.gsub(target, "%?.*$", "")
+      if is_local_link(target) then
+        local path = resolve(directory, target)
+        if path and path ~= "" and seen.files[path] == nil then
+          out[#out + 1] = finding(seen, "docs.broken-link", "observed",
+            document.path .. " links to " .. target .. ", which the tree at "
+              .. string.sub(tostring(seen.tree_sha), 1, 12) .. " does not have",
+            { blob_url(seen, document.path, link.line) },
+            document.path .. " -> " .. target)
+        end
+      end
+    end
+  end
+end
+
+-- Code without any automated verification, and verification that fails on
+-- the default branch.
+local function verification(seen, out)
+  local has_code = seen.files["Cargo.toml"] or seen.files["flake.nix"]
+    or seen.files["package.json"] or seen.files["pyproject.toml"] or seen.files["go.mod"]
+  local workflows = 0
+  for path, kind in pairs(seen.files) do
+    if kind == "blob" and starts_with(path, ".github/workflows/")
+      and (ends_with(path, ".yml") or ends_with(path, ".yaml")) then
+      workflows = workflows + 1
+    end
+  end
+  if has_code and workflows == 0 and seen.reads.tree.ok then
+    out[#out + 1] = finding(seen, "verification.none", "observed",
+      "the repository has a build manifest and no workflow under .github/workflows",
+      { "https://github.com/" .. seen.full .. "/tree/" .. tostring(seen.tree_sha) },
+      "no workflows")
+  end
+  local runs = list_of(seen, "runs")
+  if runs then
+    local latest = nil
+    for _, run in ipairs(runs) do
+      if run.status == "completed" and (latest == nil or run.created_at > latest.created_at) then
+        latest = run
+      end
+    end
+    if latest and latest.conclusion ~= "success" and latest.conclusion ~= "skipped"
+      and latest.conclusion ~= "neutral" then
+      out[#out + 1] = finding(seen, "verification.failing", "observed",
+        "the latest completed run on " .. seen.record.default_branch .. " (" .. tostring(latest.name)
+          .. ") ended " .. tostring(latest.conclusion),
+        { latest.url }, "latest run " .. tostring(latest.name))
+    end
+  end
+end
+
+-- Issue numbers a pull request says it closes, by GitHub's keywords.
+local function closes(text)
+  local numbers = {}
+  local lower = string.lower(text or "")
+  for _, word in ipairs({ "close", "closes", "closed", "fix", "fixes", "fixed", "resolve", "resolves", "resolved" }) do
+    for number in string.gmatch(lower, "%f[%a]" .. word .. "%s+#(%d+)") do
+      numbers[tonumber(number)] = true
+    end
+  end
+  return numbers
+end
+
+-- Work records that disagree with each other, or with time.
+local function work(seen, out, settings)
+  local today = settings.today
+  local pulls = list_of(seen, "pulls")
+  local issues = list_of(seen, "issues")
+  local branches = list_of(seen, "branches")
+  local branch_tips = {}
+  if branches then
+    for _, branch in ipairs(branches) do
+      branch_tips[branch.name] = branch.sha
+    end
+  end
+  local open_issues = {}
+  if issues then
+    for _, issue in ipairs(issues) do
+      if issue.state == "open" then
+        open_issues[issue.number] = issue
+      end
+    end
+  end
+  if pulls then
+    for _, pull in ipairs(pulls) do
+      if pull.state == "open" then
+        local age = today and day_of(pull.updated_at) and today - day_of(pull.updated_at)
+        if age and age > settings.stale_days then
+          out[#out + 1] = finding(seen, "work.stale-pull", "observed",
+            "pull request #" .. pull.number .. " has been open without change for " .. age .. " days",
+            { pull.url }, "pull #" .. pull.number)
+        end
+        if branches and pull.head and pull.head.repo == seen.full and branch_tips[pull.head.ref] == nil then
+          out[#out + 1] = finding(seen, "work.orphan-pull", "observed",
+            "pull request #" .. pull.number .. " is open, and its branch " .. tostring(pull.head.ref) .. " is gone",
+            { pull.url }, "pull #" .. pull.number)
+        end
+      elseif pull.merged then
+        if pull.base and pull.base.ref == seen.record.default_branch then
+          for number in pairs(closes((pull.title or "") .. "\n" .. (pull.body or ""))) do
+            local issue = open_issues[number]
+            if issue then
+              out[#out + 1] = finding(seen, "work.unclosed-issue", "inferred",
+                "issue #" .. number .. " is open, and merged pull request #" .. pull.number
+                  .. " says it closes it",
+                { issue.url, pull.url }, "issue #" .. number)
+            end
+          end
+        end
+        local tip = pull.head and branch_tips[pull.head.ref]
+        if tip and pull.head.sha == tip and pull.head.ref ~= seen.record.default_branch then
+          out[#out + 1] = finding(seen, "hygiene.merged-branch", "observed",
+            "branch " .. pull.head.ref .. " is still at the head merged by pull request #" .. pull.number,
+            { pull.url }, "branch " .. pull.head.ref)
+        end
+      end
+    end
+  end
+  local milestones = list_of(seen, "milestones")
+  if milestones and today then
+    for _, milestone in ipairs(milestones) do
+      local due = day_of(milestone.due_on)
+      if milestone.state == "open" and due and due < today and (milestone.open_issues or 0) > 0 then
+        out[#out + 1] = finding(seen, "plan.overdue-milestone", "observed",
+          "milestone " .. tostring(milestone.title) .. " was due " .. string.sub(milestone.due_on, 1, 10)
+            .. " and has " .. milestone.open_issues .. " open issues",
+          { "https://github.com/" .. seen.full .. "/milestone/" .. milestone.number },
+          "milestone " .. tostring(milestone.number))
+      end
+    end
+  end
+end
+
+-- Documents that name repositories of the owner that do not exist.
+local function references(seen, out, known, owner)
+  local pattern = string.gsub(owner, "%p", "%%%0") .. "/([%w%._%-]+)"
+  for _, document in ipairs(seen.markdown) do
+    local reported = {}
+    local line_number = 0
+    for line in string.gmatch(document.text .. "\n", "([^\n]*)\n") do
+      line_number = line_number + 1
+      for name in string.gmatch(line, pattern) do
+        name = string.gsub(name, "%.git$", "")
+        name = string.gsub(name, "[%.]+$", "")
+        if name ~= "" and known[name] == nil and not reported[name] then
+          reported[name] = true
+          out[#out + 1] = finding(seen, "reference.unknown-repository", "observed",
+            document.path .. " names " .. owner .. "/" .. name .. ", which is not among the owner's repositories",
+            { blob_url(seen, document.path, line_number) }, document.path .. " -> " .. name)
+        end
+      end
+    end
+  end
+end
+
+function check_repository(seen, settings, known, owner)
+  local out = {}
+  if seen.reads.tree.ok then
+    broken_links(seen, out)
+    references(seen, out, known, owner)
+  end
+  verification(seen, out)
+  work(seen, out, settings)
+  return out
+end
+```
+
+## script report
+```lua
+local aspects = { "tree", "issues", "pulls", "branches", "runs", "releases", "milestones" }
+
+local function cell(result)
+  if result == nil then
+    return "not read"
+  end
+  if result.ok then
+    if type(result.value) == "table" and result.value.entries then
+      return #result.value.entries .. " entries"
+    end
+    if type(result.value) == "table" then
+      return tostring(#result.value)
+    end
+    return "read"
+  end
+  return "failed: " .. tostring(result.kind)
+end
+
+local function escape(text)
+  return (string.gsub(tostring(text), "|", "\\|"))
+end
+
+function render(owner, stamp, repositories, examined, findings, plan, applied)
+  local lines = {}
+  local function add(text)
+    lines[#lines + 1] = text
+  end
+  add("# Reconciliation of " .. owner)
+  add("")
+  add("Made " .. stamp .. ". Everything below was read in this run; a finding states how it is known (observed, inferred) and links its evidence.")
+  add("")
+  add("## Coverage")
+  add("")
+  add("| Repository | Visibility | State | " .. table.concat(aspects, " | ") .. " | Markdown read |")
+  local separator = "| --- | --- | --- |"
+  for _ = 1, #aspects + 1 do
+    separator = separator .. " --- |"
+  end
+  add(separator)
+  for _, record in ipairs(repositories) do
+    local seen = examined[record.name]
+    local state = record.archived and "archived" or (record.fork and "fork" or "active")
+    local row = "| " .. escape(record.name) .. " | " .. tostring(record.visibility) .. " | " .. state .. " |"
+    for _, aspect in ipairs(aspects) do
+      row = row .. " " .. (seen and cell(seen.reads[aspect]) or "not examined") .. " |"
+    end
+    if seen then
+      local read_count = #seen.markdown
+      row = row .. " " .. read_count .. (seen.skipped_markdown > 0 and (" (" .. seen.skipped_markdown .. " more not read)") or "") .. " |"
+    else
+      row = row .. " — |"
+    end
+    add(row)
+  end
+  add("")
+  add("Archived repositories are listed and not examined. Depth: file tree, the Markdown files at the root and under docs/, work records (issues, pull requests, branches, runs, releases, milestones). Source code is not analysed beyond the names of build manifests and workflows.")
+  add("")
+  add("## Findings")
+  add("")
+  if #findings == 0 then
+    add("None.")
+  end
+  local current = nil
+  for _, item in ipairs(findings) do
+    if item.repo ~= current then
+      current = item.repo
+      add("")
+      add("### " .. current)
+      add("")
+    end
+    add("- **" .. item.class .. "** (" .. item.state .. "): " .. item.summary)
+    for _, link in ipairs(item.evidence) do
+      add("  - " .. tostring(link))
+    end
+  end
+  add("")
+  add("## Plan")
+  add("")
+  if #plan == 0 then
+    add("No change is proposed.")
+  end
+  for _, action in ipairs(plan) do
+    add("- `" .. action.key .. "`: " .. action.description)
+  end
+  if #applied > 0 then
+    add("")
+    add("## Applied")
+    add("")
+    for _, result in ipairs(applied) do
+      add("- `" .. result.key .. "`: " .. result.outcome .. (result.url and (" — " .. result.url) or ""))
+    end
+  end
+  add("")
+  return table.concat(lines, "\n")
+end
+```
+
+## script actions
+```lua
+-- Findings that are worth an Issue in their repository: each says something
+-- about the repository that its own records should carry.
+local actionable = {
+  ["docs.broken-link"] = true,
+  ["reference.unknown-repository"] = true,
+  ["verification.failing"] = true,
+  ["verification.none"] = true,
+  ["work.orphan-pull"] = true,
+  ["work.unclosed-issue"] = true,
+  ["plan.overdue-milestone"] = true,
+}
+
+local marker_prefix = "<!-- prio-reconcile:v1 "
+
+local function marker(repo)
+  return marker_prefix .. repo .. " -->"
+end
+
+local section_start = "<!-- prio-reconcile:begin -->"
+local section_end = "<!-- prio-reconcile:end -->"
+
+local function section(items, withheld)
+  local lines = { section_start, "" }
+  for _, item in ipairs(items) do
+    lines[#lines + 1] = "- [ ] **" .. item.class .. "** (" .. item.state .. "): " .. item.summary
+    for _, link in ipairs(item.evidence) do
+      lines[#lines + 1] = "  - " .. tostring(link)
+    end
+  end
+  if withheld > 0 then
+    lines[#lines + 1] = ""
+    lines[#lines + 1] = withheld .. " further findings concern other repositories and are not repeated here."
+  end
+  lines[#lines + 1] = ""
+  lines[#lines + 1] = section_end
+  return table.concat(lines, "\n")
+end
+
+-- The body of a new Issue, or the body of an existing one with its managed
+-- section replaced and everything else kept.
+local function body_with(existing, repo, managed)
+  if existing then
+    local before, after = string.match(existing, "^(.-)" .. string.gsub(section_start, "%p", "%%%0") .. ".-"
+      .. string.gsub(section_end, "%p", "%%%0") .. "(.*)$")
+    if before then
+      return before .. managed .. after
+    end
+    return existing .. "\n\n" .. managed
+  end
+  return "This Issue lists what an automated reconciliation found in this repository: places where its documents, its records and its state disagree. Each item links its evidence. The list between the markers is kept current by the reconciliation; the rest of this Issue is not changed by it.\n\n"
+    .. marker(repo) .. "\n\n" .. managed .. "\n"
+end
+
+function plan_actions(owner, findings, visibility, excluded)
+  local by_repo = {}
+  for _, item in ipairs(findings) do
+    if actionable[item.class] then
+      local list = by_repo[item.repo] or {}
+      by_repo[item.repo] = list
+      list[#list + 1] = item
+    end
+  end
+  local plan = {}
+  for _, repo in ipairs(sorted_keys(by_repo)) do
+    local name = string.sub(repo, #owner + 2)
+    if not excluded[name] then
+      local items, withheld = {}, 0
+      for _, item in ipairs(by_repo[repo]) do
+        -- A public repository's Issue never names what is private.
+        if visibility[name] == "public" and item.class == "reference.unknown-repository" then
+          withheld = withheld + 1
+        else
+          items[#items + 1] = item
+        end
+      end
+      if #items > 0 then
+        local managed = section(items, withheld)
+        plan[#plan + 1] = {
+          key = "reconcile/" .. repo .. "/" .. string.sub(hash.sha256(managed), 1, 16),
+          repo = repo,
+          managed = managed,
+          count = #items,
+          description = "keep the reconciliation Issue of " .. repo .. " listing " .. #items .. " findings",
+        }
+      end
+    end
+  end
+  return plan
+end
+
+-- The open Issue that carries the marker of a repository, if there is one.
+local function managed_issue(repo)
+  local issues = github.issues(repo, { state = "open" })
+  local found = nil
+  for _, issue in ipairs(issues) do
+    if issue.body and string.find(issue.body, marker(repo), 1, true) then
+      if found == nil or issue.number < found.number then
+        found = issue
+      end
+    end
+  end
+  return found
+end
+
+-- Applies one planned action: refreshes what is there, does nothing when it
+-- already says what it should, updates the managed section when it says
+-- something else, creates the Issue when there is none, and reads back.
+function apply_action(action)
+  local existing = managed_issue(action.repo)
+  if existing then
+    local full = github.issue(action.repo, existing.number)
+    local body = body_with(full.body, action.repo, action.managed)
+    if body == full.body then
+      return { key = action.key, outcome = "already correct", url = full.url }
+    end
+    -- A key names one write. An update writes a body, so the body is in its
+    -- key: the same update again is replayed, another one is a new write.
+    local result = github.issue_update(action.repo, existing.number, {
+      key = action.key .. "/update/" .. string.sub(hash.sha256(body), 1, 16),
+      body = body,
+      expect_updated_at = full.updated_at,
+    })
+    local back = github.issue(action.repo, existing.number)
+    local verified = back.body and string.find(back.body, action.managed, 1, true) ~= nil
+    return {
+      key = action.key,
+      outcome = verified and (result.replayed and "updated before; verified" or "updated; verified") or "updated; NOT verified",
+      url = back.url,
+    }
+  end
+  local create_key = action.key .. "/create"
+  local recorded = effects.get(create_key)
+  if recorded and recorded.state == "unknown" then
+    return { key = action.key, outcome = "outcome of an earlier attempt unknown, and no Issue found; settle it before trying again" }
+  end
+  local title = "Reconciliation: " .. action.count .. " findings"
+  local result = github.issue_create(action.repo, {
+    key = create_key,
+    title = title,
+    body = body_with(nil, action.repo, action.managed),
+    labels = {},
+  })
+  local back = github.issue(action.repo, result.number)
+  local verified = back.body and string.find(back.body, marker(action.repo), 1, true) ~= nil
+  return {
+    key = action.key,
+    outcome = verified and (result.replayed and "created before; verified" or "created; verified") or "created; NOT verified",
+    url = back.url,
+  }
+end
+```
+
+## script main
+```lua
+function main(input)
+  local owner = input.owner
+  local now = clock.now()
+  local settings = {
+    stale_days = input.stale_days or 30,
+    max_markdown_files = input.max_markdown_files or 60,
+    today = day_of(now.iso),
+  }
+  local only = nil
+  if input.repos then
+    only = {}
+    for _, name in ipairs(input.repos) do
+      only[name] = true
+    end
+  end
+  local excluded = {}
+  for _, name in ipairs(input.no_actions or {}) do
+    excluded[name] = true
+  end
+
+  -- Every repository visible to the host, by complete pagination; a listing
+  -- that cannot be completed ends the run instead of being taken for whole.
+  local repositories = github.repos(owner)
+  table.sort(repositories, function(a, b) return a.name < b.name end)
+  local known, visibility = {}, {}
+  for _, record in ipairs(repositories) do
+    known[record.name] = record
+    visibility[record.name] = record.visibility
+  end
+
+  local examined, findings = {}, {}
+  local examined_count = 0
+  for _, record in ipairs(repositories) do
+    if not record.archived and (only == nil or only[record.name]) then
+      local seen = examine(owner, record, settings)
+      examined[record.name] = seen
+      examined_count = examined_count + 1
+      for _, item in ipairs(check_repository(seen, settings, known, owner)) do
+        findings[#findings + 1] = item
+      end
+    end
+  end
+
+  local plan = plan_actions(owner, findings, visibility, excluded)
+  local applied = {}
+  if input.mode == "apply" then
+    local approved = {}
+    for _, key in ipairs(input.approve or {}) do
+      approved[key] = true
+    end
+    for _, action in ipairs(plan) do
+      if approved[action.key] then
+        local ok, result = pcall(apply_action, action)
+        if ok then
+          applied[#applied + 1] = result
+        else
+          local kind = type(result) == "table" and result.kind or "error"
+          local message = type(result) == "table" and result.message or tostring(result)
+          applied[#applied + 1] = { key = action.key, outcome = "failed: " .. kind .. ": " .. message }
+        end
+      end
+    end
+  end
+
+  local text = render(owner, now.iso, repositories, examined, findings, plan, applied)
+  local written = out.write("reconciliation.md", text)
+  local plan_lines = {}
+  for _, action in ipairs(plan) do
+    plan_lines[#plan_lines + 1] = action.key
+  end
+  out.write("plan.txt", table.concat(plan_lines, "\n") .. "\n")
+  return {
+    owner = owner,
+    mode = input.mode,
+    repositories = #repositories,
+    examined = examined_count,
+    findings = #findings,
+    planned = #plan,
+    applied = #applied,
+    report = written.name,
+  }
+end
+```
