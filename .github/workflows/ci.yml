@@ -59,3 +59,8 @@ jobs:
 
       - name: Leak check
         run: nix develop --command cargo xtask leak-check --all
+
+      # The package is what an installation is made from; nothing else
+      # builds it, so a change that breaks it would go unnoticed.
+      - name: Package builds
+        run: nix build --no-link --print-build-logs .#prio

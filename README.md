@@ -119,6 +119,19 @@ Without Nix you need rustc 1.95.0 (see `rust-toolchain.toml`), a C linker with
 a static C library, `bubblewrap` and `prlimit`. [docs/development.md](docs/development.md)
 has the details and the test commands.
 
+## Installing
+
+```console
+$ nix profile install github:mind-seed-systems/prio-lang
+$ prio version
+```
+
+installs `prio` together with what it needs at run time on its own search
+path: the pinned rustc, a C compiler and a static C library, bubblewrap,
+`prlimit` and PostgreSQL. From a checkout, `nix build .#prio` builds the same
+package. Compiled runtimes are cached in `$XDG_CACHE_HOME/prio` (or
+`~/.cache/prio`); `PRIO_CACHE_DIR` names another directory.
+
 ## What is implemented
 
 | Area | State in this revision |
