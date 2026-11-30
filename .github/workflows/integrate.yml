@@ -26,7 +26,12 @@ on:
       - converted_to_draft
       - edited
 
+# Disabling auto-merge needs `pull-requests: write`. Taking a pull request
+# out of the merge queue is refused with that alone ("Resource not
+# accessible by integration", observed on this repository) and needs
+# `contents: write`, as merging does. The job uses it for nothing else.
 permissions:
+  contents: write
   pull-requests: write
 
 # One run at a time for a pull request, in the order of its events.
