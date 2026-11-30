@@ -27,7 +27,9 @@ pub struct Runtime {
     pub assembly: PathBuf,
 }
 
-fn cache_root() -> PathBuf {
+/// The cache directory: `$PRIO_CACHE_DIR`, `$XDG_CACHE_HOME/prio`, or
+/// `$HOME/.cache/prio`.
+pub fn cache_root() -> PathBuf {
     if let Some(dir) = std::env::var_os("PRIO_CACHE_DIR") {
         return PathBuf::from(dir);
     }

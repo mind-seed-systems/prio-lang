@@ -10,8 +10,11 @@
 //! manifest and the files are compared with what a fresh build would use.
 
 use std::fs;
+use std::io::Write;
+use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use prio_lang::check::{Checked, Subagent, check};
 use prio_lang::codegen::{BuildInfo, MapEntry, MapKind, generate};
@@ -29,6 +32,23 @@ use crate::toolchain::{
 
 /// Version of the manifest layout.
 pub const MANIFEST_VERSION: i64 = 1;
+
+/// The files of a build besides the Rust, the assembly and the executable,
+/// which are named after the program.
+const MANIFEST_FILE: &str = "manifest.json";
+const MAP_FILE: &str = "sourcemap.json";
+const DIAGNOSTICS_FILE: &str = "rustc-diagnostics.jsonl";
+
+/// A document as it was read and checked, once: whatever is done with it
+/// afterwards is done with exactly these bytes.
+pub struct Loaded {
+    pub file: SourceFile,
+    pub checked: Checked,
+    pub warnings: Vec<Diagnostic>,
+    pub bytes: Vec<u8>,
+    /// The SHA-256 of `bytes`.
+    pub sha256: String,
+}
 
 pub struct BuildOptions {
     pub source: PathBuf,
@@ -53,6 +73,8 @@ pub struct BuildOutput {
     /// The existing artifacts were current and were kept.
     pub reused: bool,
     pub file: SourceFile,
+    /// The SHA-256 of the document's bytes, as they were read for this build.
+    pub source_sha256: String,
 }
 
 #[derive(Debug)]
@@ -112,13 +134,35 @@ impl BuildError {
 
 /// Reads and checks a document.
 pub fn load(source: &Path) -> Result<(SourceFile, Checked, Vec<Diagnostic>), BuildError> {
+    let loaded = read(source)?;
+    Ok((loaded.file, loaded.checked, loaded.warnings))
+}
+
+/// Reads a document once and checks it.
+pub fn read(source: &Path) -> Result<Loaded, BuildError> {
     let bytes = fs::read(source)
         .map_err(|e| BuildError::Io(format!("cannot read {}: {e}", source.display())))?;
+    let (file, checked, warnings) = check_bytes(source, &bytes)?;
+    let sha256 = sha256_hex(&bytes);
+    Ok(Loaded {
+        file,
+        checked,
+        warnings,
+        bytes,
+        sha256,
+    })
+}
+
+/// Checks the bytes of a document read from `source`.
+fn check_bytes(
+    source: &Path,
+    bytes: &[u8],
+) -> Result<(SourceFile, Checked, Vec<Diagnostic>), BuildError> {
     let name = source
         .file_name()
         .map(|name| name.to_string_lossy().into_owned())
         .unwrap_or_else(|| "document.prio".to_string());
-    let file = SourceFile::load(&name, &bytes)
+    let file = SourceFile::load(&name, bytes)
         .map_err(|e| BuildError::Io(format!("{}: {e}", source.display())))?;
     let (checked, diagnostics) = check(&file);
     match checked {
@@ -130,7 +174,11 @@ pub fn load(source: &Path) -> Result<(SourceFile, Checked, Vec<Diagnostic>), Bui
     }
 }
 
-fn select<'c>(checked: &'c Checked, requested: Option<&str>) -> Result<&'c Subagent, BuildError> {
+/// The subagent a build is of: the one named, or the only one.
+pub fn select<'c>(
+    checked: &'c Checked,
+    requested: Option<&str>,
+) -> Result<&'c Subagent, BuildError> {
     match requested {
         Some(name) => checked.subagent(name).ok_or_else(|| {
             let available: Vec<&str> = checked.subagents.iter().map(|a| a.name.as_str()).collect();
@@ -256,30 +304,48 @@ fn map_json(map: &[MapEntry], file: &SourceFile) -> Json {
     )
 }
 
+/// Where the artifacts of a subagent go when no directory is given:
+/// `prio-out/<name>` beside the document.
+pub fn out_dir_for(source: &Path, checked: &Checked, agent: &Subagent) -> PathBuf {
+    let name = artifact_name(source, agent, checked.subagents.len() == 1);
+    source
+        .parent()
+        .unwrap_or_else(|| Path::new("."))
+        .join("prio-out")
+        .join(name)
+}
+
 /// Builds a subagent of a document.
 pub fn build(options: &BuildOptions) -> Result<BuildOutput, BuildError> {
-    let (file, checked, mut warnings) = load(&options.source)?;
+    build_loaded(options, read(&options.source)?)
+}
+
+/// Builds a subagent of a document that [`read`] read from
+/// `options.source`. The bytes that were read are the ones compiled, and the
+/// hash in the manifest is theirs, which is what a grant pinned to that hash
+/// relies on.
+pub fn build_loaded(options: &BuildOptions, loaded: Loaded) -> Result<BuildOutput, BuildError> {
+    let Loaded {
+        file,
+        checked,
+        mut warnings,
+        bytes: source_bytes,
+        sha256: source_hash,
+    } = loaded;
     let agent = select(&checked, options.agent.as_deref())?;
     let toolchain = Toolchain::discover().map_err(BuildError::Toolchain)?;
-    let source_bytes = fs::read(&options.source).map_err(|e| BuildError::Io(e.to_string()))?;
-    let source_hash = sha256_hex(&source_bytes);
     let key = build_key(&source_hash, agent, &toolchain);
 
     let name = artifact_name(&options.source, agent, checked.subagents.len() == 1);
     let out_dir = match &options.out_dir {
         Some(dir) => dir.clone(),
-        None => options
-            .source
-            .parent()
-            .unwrap_or_else(|| Path::new("."))
-            .join("prio-out")
-            .join(&name),
+        None => out_dir_for(&options.source, &checked, agent),
     };
     let rust_file = format!("{name}.rs");
     let assembly_file = format!("{name}.s");
-    let diagnostics_file = "rustc-diagnostics.jsonl";
-    let map_file = "sourcemap.json";
-    let manifest_path = out_dir.join("manifest.json");
+    let diagnostics_file = DIAGNOSTICS_FILE;
+    let map_file = MAP_FILE;
+    let manifest_path = out_dir.join(MANIFEST_FILE);
     let executable = out_dir.join(&name);
 
     if !options.force
@@ -305,6 +371,7 @@ pub fn build(options: &BuildOptions) -> Result<BuildOutput, BuildError> {
             reused: true,
             out_dir,
             file,
+            source_sha256: source_hash,
         });
     }
 
@@ -467,5 +534,110 @@ pub fn build(options: &BuildOptions) -> Result<BuildOutput, BuildError> {
         reused: false,
         out_dir,
         file,
+        source_sha256: source_hash,
     })
+}
+
+/// Distinguishes the private directories of one process.
+static PRIVATE: AtomicU64 = AtomicU64::new(0);
+
+/// A directory for one build that is run from where it was made, which no
+/// other user can change: `runs/<unique>` under the cache directory, open to
+/// its owner only. It is removed when dropped.
+pub struct PrivateDir {
+    path: PathBuf,
+}
+
+impl PrivateDir {
+    pub fn create() -> Result<PrivateDir, String> {
+        let runs = runtime::cache_root().join("runs");
+        fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(&runs)
+            .map_err(|e| format!("cannot create {}: {e}", runs.display()))?;
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default();
+        let path = runs.join(format!(
+            "{}-{}{:09}-{}",
+            std::process::id(),
+            stamp.as_secs(),
+            stamp.subsec_nanos(),
+            PRIVATE.fetch_add(1, Ordering::SeqCst)
+        ));
+        // Not created recursively: a directory of this name that is there
+        // already is not this one.
+        fs::DirBuilder::new()
+            .mode(0o700)
+            .create(&path)
+            .map_err(|e| format!("cannot create {}: {e}", path.display()))?;
+        let private = PrivateDir { path };
+        // Whoever may write to the directory around it could put another
+        // directory in its place.
+        let around = fs::symlink_metadata(&runs)
+            .map_err(|e| format!("cannot inspect {}: {e}", runs.display()))?;
+        let own = fs::symlink_metadata(&private.path)
+            .map_err(|e| format!("cannot inspect {}: {e}", private.path.display()))?;
+        if !around.is_dir() || around.uid() != own.uid() || around.mode() & 0o022 != 0 {
+            return Err(format!(
+                "{} must be a directory that only its owner can change, and it is not",
+                runs.display()
+            ));
+        }
+        Ok(private)
+    }
+
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+}
+
+impl Drop for PrivateDir {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.path);
+    }
+}
+
+/// Copies the artifacts of a build into a directory where they can be looked
+/// at. A file in the way is replaced, never written through: a link there is
+/// removed, not followed.
+pub fn publish(output: &BuildOutput, to: &Path) -> Result<(), String> {
+    fs::create_dir_all(to).map_err(|e| format!("cannot create {}: {e}", to.display()))?;
+    let is_link = fs::symlink_metadata(to)
+        .map(|metadata| metadata.file_type().is_symlink())
+        .unwrap_or(true);
+    if is_link {
+        return Err(format!("{} is a link", to.display()));
+    }
+    for file in [
+        output.rust.clone(),
+        output.assembly.clone(),
+        output.executable.clone(),
+        output.manifest_path.clone(),
+        output.out_dir.join(MAP_FILE),
+        output.out_dir.join(DIAGNOSTICS_FILE),
+    ] {
+        let Some(name) = file.file_name() else {
+            continue;
+        };
+        let target = to.join(name);
+        let bytes = fs::read(&file).map_err(|e| format!("cannot read {}: {e}", file.display()))?;
+        let mode = fs::metadata(&file)
+            .map(|metadata| metadata.permissions().mode() & 0o777)
+            .unwrap_or(0o644);
+        match fs::remove_file(&target) {
+            Ok(()) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(format!("cannot replace {}: {e}", target.display())),
+        }
+        fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(mode)
+            .open(&target)
+            .and_then(|mut copy| copy.write_all(&bytes))
+            .map_err(|e| format!("cannot write {}: {e}", target.display()))?;
+    }
+    Ok(())
 }

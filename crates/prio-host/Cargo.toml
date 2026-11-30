@@ -11,9 +11,11 @@ publish.workspace = true
 [dependencies]
 prio-rt = { path = "../prio-rt" }
 prio-lang = { path = "../prio-lang" }
-serde_json = { version = "1", features = ["preserve_order"] }
+# `float_roundtrip`: a float a program sends is read as exactly that float.
+# Without it the parser may be off by one unit in the last place.
+serde_json = { version = "1", features = ["preserve_order", "float_roundtrip"] }
 sha2 = "0.10"
-# The `structured` extractor and `parse.toml`.
+# The `structured` extractor, `parse.toml` and the host configuration file.
 toml = { version = "1", default-features = false, features = ["std", "parse", "preserve_order"] }
 # The `structured` extractor and `parse.yaml`: the event parser, so that the
 # host decides what a document may expand to.
@@ -27,6 +29,14 @@ proc-macro2 = { version = "1", default-features = false, features = ["span-locat
 # standard library has no way to say. The effect ledger: files opened
 # without following a link, and the user the host runs as (`process`).
 rustix = { version = "1", default-features = false, features = ["std", "fs", "process"] }
+# The `db` namespace: a synchronous PostgreSQL client, with the conversions it
+# offers for JSON, timestamps and UUIDs.
+postgres = { version = "0.19", features = ["with-serde_json-1", "with-time-0_3", "with-uuid-1"] }
+# The buffer type of `postgres::types::ToSql`.
+bytes = "1"
+# Calendar arithmetic for timestamps and dates.
+time = { version = "0.3", default-features = false }
+uuid = "1"
 
 [lints]
 workspace = true

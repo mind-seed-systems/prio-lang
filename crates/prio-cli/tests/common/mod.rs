@@ -87,6 +87,33 @@ pub fn run_built_with(
     (report, String::from_utf8_lossy(&printed).into_owned())
 }
 
+/// Runs a built program with the core host modules and the ones given, after
+/// `adjust` has had its say about the run.
+pub fn run_built_with(
+    output: &BuildOutput,
+    input: Json,
+    granted: &[&str],
+    modules: Vec<Box<dyn Module>>,
+    adjust: impl FnOnce(&mut RunOptions),
+) -> (Report, String) {
+    let mut all: Vec<Box<dyn Module>> = vec![Box::new(Core {
+        fixed_time: Some(1_796_004_245),
+    })];
+    all.extend(modules);
+    let mut host = Host::new(all);
+    let mut options = RunOptions {
+        isolation: isolation(),
+        input,
+        granted: Capabilities::parse(granted),
+        use_cgroup: false,
+        ..RunOptions::default()
+    };
+    adjust(&mut options);
+    let mut printed = Vec::new();
+    let report = host.run(&output.executable, &output.manifest, &options, &mut printed);
+    (report, String::from_utf8_lossy(&printed).into_owned())
+}
+
 /// Writes a document into a scratch directory and returns its path.
 pub fn write_document(dir: &Path, name: &str, text: &str) -> PathBuf {
     let path = dir.join(name);

@@ -113,9 +113,14 @@ flags. The key is written into the manifest and compiled into the program.
   and a program whose compiled-in key is not the manifest's.
 
 So an artifact that runs corresponds to the checked source and to the runtime
-and interface it was checked against. Capabilities are **not** part of any of
-this: they are evaluated when the run starts, from the grants given to that
-run, whatever happened at build time.
+and interface it was checked against, as far as its output directory can be
+trusted: the key and the hashes are no secrets, and whoever can write to the
+directory can put a build there that agrees with them. A program that a
+standing grant of the [host configuration](host-configuration.md) reaches is
+therefore never reused: `prio run` builds it afresh in a private directory
+and runs it from there. Capabilities are **not** part of any of this: they
+are evaluated when the run starts, from the grants given to that run,
+whatever happened at build time.
 
 ## Determinism and reproducibility
 

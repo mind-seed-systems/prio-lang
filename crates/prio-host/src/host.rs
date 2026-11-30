@@ -354,12 +354,18 @@ impl Host {
         let finished = Arc::new(AtomicBool::new(false));
         let timed_out = Arc::new(AtomicBool::new(false));
         let killed_for_cancel = Arc::new(AtomicBool::new(false));
+        // Set when the run is to stop, because it was cancelled or because its
+        // time is up. A module in the middle of a call for the program sees
+        // it and gives the call up: without that, a call that takes long
+        // would keep the host waiting after the program is gone.
+        let stopping = Arc::new(AtomicBool::new(false));
         let watchdog = {
-            let (child, finished, timed_out, killed_for_cancel) = (
+            let (child, finished, timed_out, killed_for_cancel, stopping) = (
                 child.clone(),
                 finished.clone(),
                 timed_out.clone(),
                 killed_for_cancel.clone(),
+                stopping.clone(),
             );
             let cancel = options.cancel.clone();
             let deadline = started + Duration::from_secs(limits.wall_seconds);
@@ -373,6 +379,7 @@ impl Host {
                         break;
                     }
                     if cancel.load(Ordering::SeqCst) {
+                        stopping.store(true, Ordering::SeqCst);
                         let since = *cancelled_at.get_or_insert(now);
                         if now.duration_since(since) >= grace {
                             killed_for_cancel.store(true, Ordering::SeqCst);
@@ -386,6 +393,9 @@ impl Host {
                 {
                     let _ = child.kill();
                 }
+                // The program is over. What a module still does for it is
+                // given up.
+                stopping.store(true, Ordering::SeqCst);
             })
         };
 
@@ -482,15 +492,32 @@ impl Host {
                             run_id: &run_id,
                             out_dir: options.out_dir.as_ref(),
                             open_transactions: &mut open_transactions,
-                            cancel: &options.cancel,
+                            cancel: &stopping,
                         };
-                        reply = Some(match self.dispatch(&function, args, &mut context) {
+                        let result = self.dispatch(&function, args, &mut context);
+                        // A run whose time ran out during the call is over: the
+                        // program is being killed and is not answered any more.
+                        if timed_out.load(Ordering::SeqCst)
+                            || killed_for_cancel.load(Ordering::SeqCst)
+                        {
+                            break;
+                        }
+                        reply = Some(match result {
                             Ok(values) => json!({ "ok": true, "values": values }),
                             Err(error) => {
                                 if error.kind == "capability.denied" {
                                     calls.1 += 1;
                                 }
-                                json!({ "ok": false, "error": error.to_json() })
+                                // A call that the cancellation of the run
+                                // interrupted is answered like one that was
+                                // never started: the program unwinds.
+                                let interrupted = error.kind == "cancelled"
+                                    && options.cancel.load(Ordering::SeqCst);
+                                let mut reply = json!({ "ok": false, "error": error.to_json() });
+                                if interrupted {
+                                    reply["cancelled"] = Json::Bool(true);
+                                }
+                                reply
                             }
                         });
                     }

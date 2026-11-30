@@ -43,6 +43,7 @@ rewrites its file.
 | --- | --- |
 | `PRIO_REQUIRE_LUA=1` | The conformance suite fails if the reference Lua is missing, instead of skipping the comparison. CI sets it. |
 | `PRIO_TEST_ISOLATION=none` | Tests run programs without a sandbox. For environments that cannot provide one; an explicit choice, never a fallback. Sandbox tests then report themselves as not run. |
+| `PRIO_TEST_POSTGRES=none` | The database tests are left out, and each says `NOT RUN`. Without it they need `initdb`, `postgres` and `psql` on the search path and fail when one is missing. For environments without PostgreSQL; an explicit choice, never a fallback. |
 | `PRIO_CACHE_DIR` | Where the compiled runtime is cached. `.cargo/config.toml` points it at `target/` for everything Cargo runs. |
 | `PRIO_UCD_DIR` | The Unicode Character Database that `cargo xtask unicode` reads. The development shell sets it. |
 
@@ -54,6 +55,7 @@ What the suites are:
 | Conformance | `tests/conformance`, run by `crates/prio-cli/tests/conformance.rs` | Programs through the whole pipeline. `lua/`: output equals the stated expectation **and** what reference Lua prints. `prio/`: Prio's own semantics. |
 | Diagnostics | `tests/diagnostics`, run by `crates/prio-cli/tests/diagnostics.rs` | Documents that are wrong in known ways, and exactly which codes they are reported with, where. Every documented code has a case. |
 | Host | `crates/prio-cli/tests/host.rs`, `crates/prio-host` | Isolation, limits, cancellation, capability denial, stale and tampered artifacts |
+| Databases | `crates/prio-host/tests/db.rs`, `crates/prio-cli/tests/db.rs` | The `db` namespace against a real PostgreSQL server. The tests start a throwaway server themselves: its data is under `target/`, it listens on a Unix socket only, and it stops with the test process |
 
 Adding a test: a conformance program is a `.prio` file with a record named
 `expect` (see the header of `conformance.rs`). For `lua/`, write the expected
