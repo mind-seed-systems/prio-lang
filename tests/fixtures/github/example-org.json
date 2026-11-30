@@ -1,0 +1,136 @@
+[
+  {
+    "note": "Synthetic. The repository example-org/alpha, which a run reads first to make sure that the name is the repository's own.",
+    "method": "GET",
+    "path": "/repos/example-org/alpha",
+    "status": 200,
+    "body": {
+      "id": 1001,
+      "name": "alpha",
+      "full_name": "example-org/alpha",
+      "owner": {"login": "example-org", "id": 77, "type": "Organization"},
+      "private": false,
+      "visibility": "public",
+      "fork": false,
+      "archived": false,
+      "default_branch": "main",
+      "description": "A synthetic repository",
+      "pushed_at": "2026-10-20T08:00:00Z",
+      "updated_at": "2026-10-20T09:00:00Z",
+      "open_issues_count": 2,
+      "has_issues": true,
+      "license": {"key": "mit", "name": "MIT License", "spdx_id": "MIT"},
+      "url": "https://api.github.com/repos/example-org/alpha",
+      "html_url": "https://github.com/example-org/alpha"
+    }
+  },
+  {
+    "note": "The Issues of example-org/alpha, first page of two; number 2 is a pull request, as the Issues API lists them. The Link header is written the way GitHub writes it.",
+    "method": "GET",
+    "path": "/repos/example-org/alpha/issues?state=all&sort=created&direction=asc&per_page=100",
+    "status": 200,
+    "headers": {
+      "link": "<https://api.github.com/repositories/1001/issues?state=all&sort=created&direction=asc&per_page=100&page=2>; rel=\"next\", <https://api.github.com/repositories/1001/issues?state=all&sort=created&direction=asc&per_page=100&page=2>; rel=\"last\""
+    },
+    "body": [
+      {
+        "id": 9001,
+        "number": 1,
+        "title": "Describe the build",
+        "state": "closed",
+        "state_reason": "completed",
+        "labels": [{"id": 1, "name": "documentation"}],
+        "user": {"login": "example-author", "id": 42},
+        "comments": 1,
+        "created_at": "2026-10-01T09:00:00Z",
+        "updated_at": "2026-10-03T12:00:00Z",
+        "closed_at": "2026-10-03T12:00:00Z",
+        "body": "How is alpha built?",
+        "html_url": "https://github.com/example-org/alpha/issues/1"
+      },
+      {
+        "id": 9002,
+        "number": 2,
+        "title": "Add the build notes",
+        "state": "closed",
+        "state_reason": null,
+        "labels": [],
+        "user": {"login": "example-author", "id": 42},
+        "comments": 0,
+        "created_at": "2026-10-02T09:00:00Z",
+        "updated_at": "2026-10-03T12:00:00Z",
+        "closed_at": "2026-10-03T12:00:00Z",
+        "body": "Closes #1.",
+        "html_url": "https://github.com/example-org/alpha/pull/2",
+        "pull_request": {
+          "url": "https://api.github.com/repos/example-org/alpha/pulls/2",
+          "html_url": "https://github.com/example-org/alpha/pull/2",
+          "merged_at": "2026-10-03T12:00:00Z"
+        }
+      },
+      {
+        "id": 9003,
+        "number": 3,
+        "title": "Tests fail on a clean checkout",
+        "state": "open",
+        "state_reason": null,
+        "labels": [{"id": 2, "name": "bug"}],
+        "user": {"login": "example-reviewer", "id": 43},
+        "comments": 2,
+        "created_at": "2026-10-10T09:00:00Z",
+        "updated_at": "2026-10-11T08:30:00Z",
+        "closed_at": null,
+        "body": "A fresh clone does not pass its tests.",
+        "html_url": "https://github.com/example-org/alpha/issues/3"
+      }
+    ]
+  },
+  {
+    "note": "The second and last page.",
+    "method": "GET",
+    "path": "/repos/example-org/alpha/issues?state=all&sort=created&direction=asc&per_page=100&page=2",
+    "status": 200,
+    "headers": {
+      "link": "<https://api.github.com/repositories/1001/issues?state=all&sort=created&direction=asc&per_page=100&page=1>; rel=\"prev\", <https://api.github.com/repositories/1001/issues?state=all&sort=created&direction=asc&per_page=100&page=1>; rel=\"first\""
+    },
+    "body": [
+      {
+        "id": 9004,
+        "number": 4,
+        "title": "Name the supported platforms",
+        "state": "open",
+        "state_reason": null,
+        "labels": [{"id": 1, "name": "documentation"}],
+        "user": {"login": "example-author", "id": 42},
+        "comments": 0,
+        "created_at": "2026-10-20T09:00:00Z",
+        "updated_at": "2026-10-20T09:00:00Z",
+        "closed_at": null,
+        "body": null,
+        "html_url": "https://github.com/example-org/alpha/issues/4"
+      }
+    ]
+  },
+  {
+    "note": "Creating an Issue in example-org/alpha: it becomes number 5. Scripted once: a second request for it has no answer.",
+    "method": "POST",
+    "path": "/repos/example-org/alpha/issues",
+    "status": 201,
+    "body": {
+      "id": 9005,
+      "number": 5,
+      "title": "Write down the release steps",
+      "state": "open",
+      "state_reason": null,
+      "labels": [{"id": 1, "name": "documentation"}],
+      "user": {"login": "example-host", "id": 44},
+      "comments": 0,
+      "created_at": "2026-11-30T02:04:05Z",
+      "updated_at": "2026-11-30T02:04:05Z",
+      "closed_at": null,
+      "body": "The release steps are not written down anywhere.",
+      "url": "https://api.github.com/repos/example-org/alpha/issues/5",
+      "html_url": "https://github.com/example-org/alpha/issues/5"
+    }
+  }
+]

@@ -3,6 +3,7 @@
 #![allow(dead_code)]
 
 use prio_cli::driver::{BuildOptions, BuildOutput, build};
+use prio_host::modules::Module;
 use prio_host::modules::core::Core;
 use prio_host::{Capabilities, Host, Isolation, Report, RunOptions};
 use serde_json::Value as Json;
@@ -57,9 +58,22 @@ pub fn run_built_in(
     granted: &[&str],
     out_dir: Option<&Path>,
 ) -> (Report, String) {
-    let mut host = Host::new(vec![Box::new(Core {
+    run_built_with(output, input, granted, out_dir, Vec::new())
+}
+
+/// [`run_built_in`], with further host modules besides the core ones.
+pub fn run_built_with(
+    output: &BuildOutput,
+    input: Json,
+    granted: &[&str],
+    out_dir: Option<&Path>,
+    further: Vec<Box<dyn Module>>,
+) -> (Report, String) {
+    let mut modules: Vec<Box<dyn Module>> = vec![Box::new(Core {
         fixed_time: Some(1_796_004_245),
-    })]);
+    })];
+    modules.extend(further);
+    let mut host = Host::new(modules);
     let options = RunOptions {
         isolation: isolation(),
         input,

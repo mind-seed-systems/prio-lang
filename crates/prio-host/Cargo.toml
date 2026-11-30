@@ -24,8 +24,9 @@ saphyr-parser = "0.4"
 proc-macro2 = { version = "1", default-features = false, features = ["span-locations"] }
 # The walk of a directory: every file and directory is opened relative to
 # the directory that holds it and never through a symbolic link, which the
-# standard library has no way to say.
-rustix = { version = "1", default-features = false, features = ["std", "fs"] }
+# standard library has no way to say. The effect ledger: files opened
+# without following a link, and the user the host runs as (`process`).
+rustix = { version = "1", default-features = false, features = ["std", "fs", "process"] }
 
 [lints]
 workspace = true
