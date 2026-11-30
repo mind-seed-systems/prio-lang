@@ -1,7 +1,13 @@
-# Build artifacts
+# Build artifacts. Compiler output belongs in target/; these catch it when a
+# compiler is run somewhere else in the tree.
 /target/
 /result
 /result-*
+*.o
+*.a
+*.so
+*.rlib
+*.rmeta
 
 # Derived Prio artifacts: generated Rust, assembly, executables, manifests.
 # They are rebuildable from .prio sources and may embed private content.
