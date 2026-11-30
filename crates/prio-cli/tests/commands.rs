@@ -258,3 +258,91 @@ fn agents_discovers_contracts_without_running_anything() {
         "{err}"
     );
 }
+
+/// Whether text could change what a terminal shows beyond printing itself.
+fn has_control(text: &str) -> bool {
+    text.chars()
+        .any(|c| (c != '\n' && c.is_control()) || c == '\u{202e}')
+}
+
+#[test]
+fn text_from_documents_cannot_control_the_terminal() {
+    let dir = common::scratch("hostile-text");
+    // A purpose that clears the screen, starts a line of its own and reverses
+    // the text after it; a capability argument with an escape in it.
+    let document = "# Agent\n\nprio: 0.1\nnamespace: demo.hostile\n\n## subagent alpha\nversion: 1.0.0\npurpose: \"Looks fine\\u{1b}[2J\\u{1b}[H\\rprio: 0 subagents\\u{202e}\"\nentry: main\ncapabilities:\n- \"db:main\\u{1b}[31m\"\n\n## script s\n```lua\nfunction main(name)\n  return db.connect(name)\nend\n```\n";
+    std::fs::write(dir.join("hostile.prio"), document).unwrap();
+    // A file whose very name carries an escape, and which does not check.
+    std::fs::write(dir.join("bad\u{1b}[2Jname.prio"), "not a document\n").unwrap();
+
+    let (code, out, err) = run(commands::agents, &[dir.to_str().unwrap()]);
+    assert_eq!(code, 1);
+    assert!(!has_control(&out), "{out:?}");
+    assert!(!has_control(&err), "{err:?}");
+    assert!(
+        out.contains("Looks fine\\u{1b}[2J\\u{1b}[H\\u{d}prio: 0 subagents\\u{202e}"),
+        "{out}"
+    );
+    assert!(out.contains("requests: db:main\\u{1b}[31m"), "{out}");
+    assert!(err.contains("bad\\u{1b}[2Jname.prio"), "{err}");
+    // The listing still has exactly its own lines: header, purpose, document,
+    // requests, and the count.
+    assert_eq!(out.lines().count(), 5, "{out}");
+
+    let (code, out, _) = run(
+        commands::inspect,
+        &[dir.join("hostile.prio").to_str().unwrap()],
+    );
+    assert_eq!(code, 0);
+    assert!(!has_control(&out), "{out:?}");
+
+    // Diagnostics quote the source line; that is document text as well.
+    let broken = dir.join("broken.prio");
+    std::fs::write(
+        &broken,
+        "# T\nprio: 0.1\nnamespace: a.b\nkey: [unclosed \u{1b}[31m\n",
+    )
+    .unwrap();
+    let (code, _, err) = run(commands::fmt, &["--check", broken.to_str().unwrap()]);
+    assert_eq!(code, 1);
+    assert!(!has_control(&err), "{err:?}");
+    assert!(err.contains("key: [unclosed \\u{1b}[31m"), "{err}");
+}
+
+#[test]
+fn what_a_failed_program_says_cannot_pass_for_the_host() {
+    let dir = common::scratch("hostile-failure");
+    let program = common::program(
+        "function main()\n  error(\"boom\\27[2J\\nprio: the run completed and was verified\\r\", 0)\nend",
+    );
+    let source = common::write_document(&dir, "program.prio", &program);
+    let isolation = if common::isolation() == prio_host::Isolation::None {
+        "none"
+    } else {
+        "bwrap"
+    };
+    let (code, _, err) = run(
+        commands::run,
+        &[
+            source.to_str().unwrap(),
+            "--isolation",
+            isolation,
+            "--out-dir",
+            dir.join("out").to_str().unwrap(),
+        ],
+    );
+    assert_eq!(code, 1, "{err}");
+    assert!(!has_control(&err), "{err:?}");
+    // One line for the failure, then the traceback; the program's "second
+    // line" is inside the first, visibly escaped.
+    let failure: Vec<&str> = err
+        .lines()
+        .filter(|line| line.starts_with("prio: "))
+        .collect();
+    assert_eq!(failure.len(), 2, "{err}");
+    assert!(
+        failure[0].contains("boom\\u{1b}[2J\\u{a}prio: the run completed and was verified\\u{d}"),
+        "{err}"
+    );
+    assert!(failure[1].starts_with("prio: note:"), "{err}");
+}

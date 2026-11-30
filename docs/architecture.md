@@ -179,6 +179,35 @@ promises Lua's behaviour, against the reference Lua interpreter.
 The reference interpreter is a test oracle. It is an external program the
 test suite starts; no part of `prio` contains or calls an interpreter.
 
+## Text shown to people
+
+Diagnostics quote the source; `prio inspect` and `prio agents` show what
+documents say; `prio run` reports what a failed program raised. All of that
+is text someone else wrote. Before it is printed, every character that is
+not shown as itself is replaced by a visible `\u{..}` escape, and a value is
+shown on one line. A document cannot clear the screen, recolour the output,
+add a line that reads as the tool's own, reverse the reading order, or carry
+text that a program or a model reads and a person does not see.
+
+Which characters are shown as themselves is not a list kept in the code. It
+follows from two properties of the Unicode Character Database: a character is
+shown when its General_Category is a letter, a mark, a number, punctuation, a
+symbol or a space separator, and it is not a Default_Ignorable_Code_Point.
+Controls, format characters (every bidirectional control among them),
+private-use and unassigned code points, line and paragraph separators,
+variation selectors, tag characters and the other characters that are
+invisible by default are escaped. The rule is an allow-list: a code point
+the database does not describe is escaped too. `cargo xtask unicode` derives
+the table in `crates/prio-lang/src/unicode_tables.rs` from the database the
+development shell pins, and CI fails when the two differ.
+
+This is exact rather than pretty: a joiner inside an emoji sequence or
+between letters of a script that needs one is shown as an escape as well.
+
+The exception is deliberate: what a program prints with `print` is its
+output and is passed through unchanged. JSON output (`--json`, the run
+report) is escaped by being JSON.
+
 ## The host
 
 See [spec/host-interface.md](spec/host-interface.md) for the protocol, the

@@ -56,6 +56,12 @@ tests pass.
 7. **Derived artifacts are derived.** Generated Rust, assembly, executables
    and indexes are rebuilt from `.prio` sources and stored records; they are
    never edited and never the authority.
+8. **Text from outside is data wherever it goes.** What a document, a file
+   name or a running program says is never code and never terminal control:
+   it reaches generated Rust as an escaped literal, and it reaches a person
+   through `prio_lang::diag::printable`, which writes every character that
+   is not shown as itself as a visible escape. A program's own output
+   (`print`) is the one thing passed through as it is.
 
 ## Verification
 

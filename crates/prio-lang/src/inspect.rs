@@ -2,6 +2,7 @@
 
 use crate::check::Checked;
 use crate::data::Data;
+use crate::diag::printable;
 use crate::doc::{LANGUAGE_VERSION, SectionKind};
 use crate::hir::{ROOT, VarKind};
 use crate::source::SourceFile;
@@ -93,12 +94,31 @@ fn list(data: Option<&Data>) -> &[Data] {
     }
 }
 
-fn text<'a>(data: &'a Data, key: &str) -> &'a str {
-    data.get(key).and_then(Data::as_str).unwrap_or("")
+/// A string field, safe to show: what a document says is data, and reaches
+/// the reader with every control character made visible.
+fn text(data: &Data, key: &str) -> String {
+    printable(data.get(key).and_then(Data::as_str).unwrap_or(""))
+}
+
+/// The first line of a string field, safe to show.
+fn first_line(data: &Data, key: &str) -> String {
+    let raw = data.get(key).and_then(Data::as_str).unwrap_or("");
+    printable(raw.lines().next().unwrap_or(""))
+}
+
+fn optional(data: &Data, key: &str) -> String {
+    match data.get(key).and_then(Data::as_str) {
+        Some(value) => printable(value),
+        None => "none".to_string(),
+    }
 }
 
 fn joined(data: Option<&Data>) -> String {
-    let items: Vec<&str> = list(data).iter().filter_map(Data::as_str).collect();
+    let items: Vec<String> = list(data)
+        .iter()
+        .filter_map(Data::as_str)
+        .map(printable)
+        .collect();
     if items.is_empty() {
         "none".to_string()
     } else {
@@ -124,7 +144,7 @@ pub fn render(description: &Data) -> String {
             _ => 0,
         };
         let schema = match record.get("schema") {
-            Some(Data::Str(schema)) => format!(" : {schema}"),
+            Some(Data::Str(schema)) => format!(" : {}", printable(schema)),
             _ => String::new(),
         };
         out.push_str(&format!(
@@ -137,19 +157,23 @@ pub fn render(description: &Data) -> String {
     if let Some(Data::Record(schemas)) = description.get("schemas") {
         out.push_str(&format!("\nschemas ({})\n", schemas.len()));
         for (name, fields) in schemas {
-            let names: Vec<&str> = match fields {
-                Data::Record(fields) => fields.iter().map(|(field, _)| field.as_str()).collect(),
+            let names: Vec<String> = match fields {
+                Data::Record(fields) => fields.iter().map(|(field, _)| printable(field)).collect(),
                 _ => Vec::new(),
             };
-            out.push_str(&format!("  {}  {{{}}}\n", name, names.join(", ")));
+            out.push_str(&format!(
+                "  {}  {{{}}}\n",
+                printable(name),
+                names.join(", ")
+            ));
         }
     }
     let indexes = list(description.get("indexes"));
     out.push_str(&format!("\nindex declarations ({})\n", indexes.len()));
     for index in indexes {
-        let target = match text(index, "source") {
+        let target = match text(index, "source").as_str() {
             "github" => format!("{} [{}]", text(index, "owner"), joined(index.get("repos"))),
-            _ => text(index, "root").to_string(),
+            _ => text(index, "root"),
         };
         out.push_str(&format!(
             "  {}  {} {}  extract: {}  visibility: {}\n",
@@ -168,10 +192,10 @@ pub fn render(description: &Data) -> String {
             text(agent, "namespace"),
             text(agent, "name"),
             text(agent, "version"),
-            text(agent, "purpose").lines().next().unwrap_or(""),
+            first_line(agent, "purpose"),
             text(agent, "entry"),
-            agent.get("input").and_then(Data::as_str).unwrap_or("none"),
-            agent.get("output").and_then(Data::as_str).unwrap_or("none"),
+            optional(agent, "input"),
+            optional(agent, "output"),
             joined(agent.get("capabilities")),
             text(agent, "lifecycle"),
             text(agent, "cancellation"),
@@ -206,7 +230,9 @@ pub fn render(description: &Data) -> String {
             joined(scripts.get("host_functions"))
         ));
     }
-    out
+    // Every value above went through `printable`. This pass is the backstop
+    // for one that did not: nothing but line breaks leaves here unescaped.
+    crate::diag::printable_lines(&out)
 }
 
 #[cfg(test)]
@@ -259,5 +285,62 @@ mod tests {
             current = current.get(key).unwrap();
         }
         current.as_str().unwrap().to_string()
+    }
+}
+
+#[cfg(test)]
+mod display_tests {
+    use super::*;
+    use crate::check::check;
+
+    /// The same data with every string made hostile: a terminal escape, a
+    /// line break followed by text that would read as a line of its own, a
+    /// carriage return, a bidirectional override, an invisible tag character
+    /// and a variation selector.
+    fn poison(data: &Data, keys_too: bool) -> Data {
+        let bad = |text: &str| format!("{text}\u{1b}[2J\nINJECTED LINE\r\u{202e}\u{e0041}\u{fe0f}");
+        match data {
+            Data::Str(text) => Data::Str(bad(text)),
+            Data::List(items) => {
+                Data::List(items.iter().map(|item| poison(item, keys_too)).collect())
+            }
+            Data::Record(fields) => Data::Record(
+                fields
+                    .iter()
+                    .map(|(key, value)| {
+                        let key_out = if keys_too { bad(key) } else { key.clone() };
+                        // Schema names and field names are keys of records.
+                        (key_out, poison(value, keys_too || key == "schemas"))
+                    })
+                    .collect(),
+            ),
+            other => other.clone(),
+        }
+    }
+
+    #[test]
+    fn hostile_text_cannot_add_lines_or_control_the_terminal() {
+        let text = "# Example\nprio: 0.1\nnamespace: example.inspect\n## schema Note\ntext: string\n## record n.one : Note\ntext: hello\n## index docs\nsource: fs\nroot: ./docs\n## index org\nsource: github\nowner: example-org\nrepos: [alpha]\n## subagent worker\nversion: 1.2.3\npurpose: Works\nentry: main\ninput: Note\noutput: Note\ncapabilities: [clock]\nerrors: [some.kind]\n## script s\n```lua\nfunction main(note)\n  clock.now()\n  return note\nend\n```\n";
+        let file = SourceFile::new("example.prio", text.to_string());
+        let (checked, diagnostics) = check(&file);
+        let checked = checked.unwrap_or_else(|| panic!("{diagnostics:?}"));
+        let description = describe(&file, &checked);
+        let benign = render(&description);
+        let hostile = render(&poison(&description, false));
+        assert!(
+            hostile.chars().all(|c| c == '\n' || !c.is_control()),
+            "{hostile:?}"
+        );
+        // Nor a character that reorders text, or one that is invisible.
+        for hidden in ['\u{202e}', '\u{e0041}', '\u{fe0f}'] {
+            assert!(!hostile.contains(hidden), "{hostile:?}");
+        }
+        // No value added a line, and no line begins with injected text.
+        assert_eq!(hostile.lines().count(), benign.lines().count(), "{hostile}");
+        assert!(
+            !hostile.lines().any(|line| line.starts_with("INJECTED")),
+            "{hostile}"
+        );
+        assert!(hostile.contains("\\u{1b}[2J"), "{hostile}");
     }
 }
