@@ -202,3 +202,36 @@ fn links_between_documents_resolve() {
     assert!(checked > 30, "only {checked} links were found");
     assert!(broken.is_empty(), "\n{}", broken.join("\n"));
 }
+
+/// The extensions of what compilers and linkers produce.
+const BUILD_OUTPUT: &[&str] = &[".o", ".a", ".so", ".rlib", ".rmeta", ".dylib", ".exe"];
+
+/// Nothing a compiler produced is tracked: such files are derived, can
+/// embed the paths of the machine that made them, and are never the
+/// authority (AGENTS.md, invariant 7). Ignore rules keep them out; this
+/// catches what an ignore rule did not.
+#[test]
+fn no_build_output_is_tracked() {
+    let root = common::workspace();
+    let listed = std::process::Command::new("git")
+        .args(["-C", root.to_str().unwrap(), "ls-files", "-z"])
+        .output()
+        .expect("git is needed to list the tracked files");
+    assert!(
+        listed.status.success(),
+        "git ls-files failed: {}",
+        String::from_utf8_lossy(&listed.stderr)
+    );
+    let mut found = Vec::new();
+    for path in listed.stdout.split(|b| *b == 0).filter(|p| !p.is_empty()) {
+        let path = String::from_utf8_lossy(path).into_owned();
+        let named = BUILD_OUTPUT.iter().any(|ext| path.ends_with(ext));
+        // An executable or object file of any name, by its first bytes.
+        let content = std::fs::read(root.join(&path)).unwrap_or_default();
+        let object = content.starts_with(b"\x7fELF") || content.starts_with(b"!<arch>\n");
+        if named || object {
+            found.push(path);
+        }
+    }
+    assert!(found.is_empty(), "tracked build output: {found:?}");
+}
