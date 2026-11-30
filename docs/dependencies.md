@@ -85,6 +85,8 @@ on the Rust standard library only.
 | `serde_spanned` | 1.1.3 | MIT OR Apache-2.0 |
 | `sha2` | 0.10.9 | MIT OR Apache-2.0 |
 | `sha2` | 0.11.2 | MIT OR Apache-2.0 |
+| `signal-hook` | 0.4.6 | MIT OR Apache-2.0 |
+| `signal-hook-registry` | 1.4.8 | MIT OR Apache-2.0 |
 | `siphasher` | 1.0.4 | MIT OR Apache-2.0 |
 | `slab` | 0.4.12 | MIT |
 | `smallvec` | 1.16.6 | MIT OR Apache-2.0 |

@@ -383,6 +383,30 @@ fn a_cancelled_program_that_never_calls_the_host_is_killed_after_the_grace_perio
 }
 
 #[test]
+fn a_contract_that_asks_for_immediate_cancellation_is_not_given_a_grace_period() {
+    // `cancellation: immediate`: the program is killed when the run is
+    // cancelled, whatever grace period the host would give another.
+    let document = with_capabilities(
+        "cancellation: immediate\n",
+        "function main()\n  while true do end\nend",
+    );
+    let cancel = Arc::new(AtomicBool::new(false));
+    let trigger = cancel.clone();
+    let canceller = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(200));
+        trigger.store(true, Ordering::SeqCst);
+    });
+    let run = run_code("cancel-immediate", &document, Json::Null, &[], |options| {
+        options.cancel = cancel;
+        options.cancel_grace = Duration::from_secs(60);
+    });
+    canceller.join().unwrap();
+    assert_eq!(run.outcome, Outcome::Cancelled);
+    // With the grace period it would have taken a minute.
+    assert!(run.elapsed < Duration::from_secs(20), "{:?}", run.elapsed);
+}
+
+#[test]
 fn contracts_are_checked_at_the_way_in_and_the_way_out() {
     let document = "# Test\n\nprio: 0.1\nnamespace: test.host\n\n## schema Request\ncount: integer\nlabel: string?\n\n## schema Reply\ntotal: integer\n\n## subagent test\nversion: 0.1.0\npurpose: Contract checks\nentry: main\ninput: Request\noutput: Reply\nerrors: [test.expected]\n\n## script main\n```lua\nfunction main(input)\n  if input.label == \"bad-output\" then return {total = \"many\"} end\n  if input.label == \"declared\" then error({kind = \"test.expected\", message = \"as declared\"}) end\n  if input.label == \"undeclared\" then error({kind = \"test.surprise\", message = \"not declared\"}) end\n  if input.label == \"fault\" then return input.count + nil end\n  return {total = input.count * 2}\nend\n```\n";
     let good = run_code("contract-good", document, json!({"count": 21}), &[], |_| {});
