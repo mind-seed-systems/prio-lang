@@ -1,6 +1,7 @@
 //! Host modules: the implementations of the host interface.
 
 pub mod core;
+pub mod github;
 
 use std::path::PathBuf;
 use std::sync::Arc;

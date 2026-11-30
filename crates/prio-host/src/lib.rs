@@ -6,6 +6,7 @@
 //! performs the ones it allows. Credentials and connection settings live
 //! here and never reach the program.
 
+pub mod effects;
 pub mod error;
 pub mod host;
 pub mod index;
@@ -14,6 +15,7 @@ pub mod policy;
 pub mod sandbox;
 pub mod schema;
 
+pub use effects::{EffectRecord, EffectState, FileLedger, Ledger, MemoryLedger};
 pub use error::HostError;
 pub use host::{Host, Outcome, Report, RunOptions};
 pub use policy::{Authority, Capabilities};

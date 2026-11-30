@@ -22,6 +22,7 @@ relationships and conclusions that come from private sources.
 | Generated Rust, assembly, executables, manifests and compiler output of private programs | Beside those programs (`prio-out/`), never here |
 | Exports and excerpts of private repositories | The index database |
 | The index, its dumps, action and effect records | The host's PostgreSQL database |
+| The effect ledger of `prio run --ledger`, which names repositories and addresses | A file with the host's other private data, for example under `$XDG_DATA_HOME/prio/` |
 | Connection settings, grants, credentials | The host configuration, outside any repository |
 | Reports and evidence of a reconciliation run | The run's output directory |
 | Names of private repositories, machines, people; local paths | Nowhere in this repository, its Issues or pull requests |

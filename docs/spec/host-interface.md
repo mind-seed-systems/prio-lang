@@ -16,7 +16,8 @@ the host does not hand it.
 | --- | --- |
 | Protocol, value encoding, capabilities, isolation, limits, cancellation | Implemented |
 | `parse.*`, `encode.json`, `hash.sha256`, `prio.*`, `clock.now`, `out.write` | Implemented |
-| `db.*`, `index.*`, `github.*`, `effects.*`, `agent.*` | Specified below; not implemented yet. A call fails with `host.unavailable`. |
+| `github.*`, `effects.*` | Implemented, and verified against scripted, synthetic responses only: nothing here has been exercised against GitHub itself. A host provides them only when it is started with them (see [Access](#access)). |
+| `db.*`, `index.*`, `agent.*` | Specified below; not implemented yet. A call fails with `host.unavailable`. |
 
 ## Protocol
 
@@ -312,64 +313,296 @@ with SQL. [Indexing](../indexing.md) describes what it stores.
 
 ### GitHub
 
-Reads need `github.read:<owner>/<repo>`; listing an owner's repositories needs
-`github.read:<owner>/*`. A repository is named `owner/name`.
+Reads need `github.read:<owner>/<repo>`; a listing by owner (`github.repos`,
+`github.projects`) needs `github.read:<owner>/*`. A repository is named
+`owner/name`: the owner of at most 39 letters, digits, `-` and `_`, not
+beginning with `-`; the name of at most 100 of these and `.`, neither `.` nor
+`..`, and not ending in `.git`. Anything else is `host.bad_argument`. The
+capability is checked before anything is sent.
+
+A host has no GitHub unless it is started with it: by default every function
+here and under [the ledger](#the-ledger) fails with `host.unavailable`. See
+[Access](#access).
 
 | Function | Result |
 | --- | --- |
-| `github.repos(owner)` | Every repository of the owner visible to the host, through complete pagination |
-| `github.repo(repo)` | One repository |
-| `github.issues(repo [, {state = "open"\|"closed"\|"all"}])` | Issues, without pull requests |
-| `github.issue(repo, number)` | One Issue, with its comments |
-| `github.pulls(repo [, {state = …}])`, `github.pull(repo, number)` | Pull requests |
-| `github.branches(repo)`, `github.releases(repo)`, `github.milestones(repo)` | — |
-| `github.runs(repo [, {branch, limit}])` | Workflow runs |
-| `github.projects(owner)` | Projects of the owner |
+| `github.repos(owner)` | Every repository of the owner that the host may see: `[repository]` |
+| `github.repo(repo)` | One `repository` |
+| `github.issues(repo [, {state = "open"\|"closed"\|"all"}])` | `[issue]`, without pull requests, in order of creation. `state` is `open` unless given. |
+| `github.issue(repo, number)` | One `issue`, with `comment_list` |
+| `github.pulls(repo [, {state = …}])` | `[pull]`, in order of creation |
+| `github.pull(repo, number)` | One `pull` |
+| `github.branches(repo)` | `[branch]` |
+| `github.releases(repo)` | `[release]` |
+| `github.milestones(repo)` | `[milestone]`, of every state |
+| `github.runs(repo [, {branch, limit}])` | Workflow runs, newest first: `[run]`. With `limit`, the newest that many. |
+| `github.projects(owner)` | Projects of the owner: `[project]` |
 | `github.file(repo, path [, ref])` | `{path, text, sha, ref}` or `nil` |
 
-A listing that the transport could not complete fails; it never returns a
-partial list as if it were whole. Error kinds: `github.not_found`,
-`github.forbidden`, `github.rate_limited` (retryable), `github.unavailable`
-(retryable), `github.conflict`.
+An option record takes the fields shown and no others: a field it does not
+have is `host.bad_argument`.
+
+**Records.** A result is a compact record with fixed fields, not the object
+GitHub sends. A field GitHub leaves empty is absent.
+
+| Record | Fields |
+| --- | --- |
+| `repository` | `name`, `full_name`, `visibility`, `archived`, `fork`, `default_branch`, `description`, `pushed_at`, `updated_at`, `open_issues_count`, `has_issues`, `license` (its SPDX identifier) |
+| `issue` | `number`, `title`, `state`, `state_reason`, `labels` (names), `user` (login), `created_at`, `updated_at`, `closed_at`, `body`, `comments` (how many), `url`. From `github.issue` also `comment_list`: `[{id, user, created_at, updated_at, body}]` |
+| `pull` | `number`, `title`, `state`, `draft`, `merged`, `merged_at`, `merge_commit_sha`, `head`: `{ref, sha, repo}`, `base`: `{ref, sha}`, `labels`, `user`, `created_at`, `updated_at`, `closed_at`, `body`, `url` |
+| `branch` | `name`, `sha`, `protected` |
+| `run` | `id`, `name`, `event`, `status`, `conclusion`, `head_branch`, `head_sha`, `created_at`, `updated_at`, `url` |
+| `release` | `tag`, `name`, `draft`, `prerelease`, `published_at` |
+| `milestone` | `number`, `title`, `state`, `open_issues`, `closed_issues`, `due_on` |
+| `project` | `number`, `title`, `closed`, `public`, `items` (how many) |
+
+`url` is the address of the page people read. `open_issues_count` is GitHub's
+count, which includes open pull requests. `merge_commit_sha` is what GitHub
+reports: before a merge, a commit it made to try the merge. `head.repo` is the
+full name of the repository the branch is in.
+
+**Renamed and moved.** A capability is for a name. GitHub answers a request
+for a repository that was renamed or transferred with the repository at its
+new place, and a request for an Issue that was moved to another repository
+with the Issue there; the transport follows such a redirect and does not say
+so. The host does not follow. Before the first request of a run that concerns
+a repository, it reads the repository and compares the name in the answer,
+and it compares the address that an Issue or a pull request read by its
+number gives for itself. An answer about another repository fails with
+`github.moved`, which does not say where the thing went. This holds for
+writes as well: see [Writes](#writes).
+
+**Listings** are read to the last page or they fail. The host asks for a
+hundred items a page and follows GitHub's link to the next page until there is
+none. If any page cannot be read, the call fails and returns nothing of what
+did arrive. An item that two pages hold is returned once. A listing that leads
+back to a page already read, or has not ended after 1000 pages, fails. Of
+GitHub's link only the query is followed: the path of every page is the one
+the host built from the arguments it checked.
+
+A listing is not a snapshot. Pages are read one after the other, and GitHub
+counts them from the start of the listing each time. Something that joins the
+listing while it is read can appear on two pages, and is returned once.
+Something that leaves it — an Issue that is closed while the open Issues are
+listed, a branch that is deleted — moves what follows it, and an item at the
+edge of a page can then be missed without any sign. Issues and pull requests
+are listed in order of creation, so with `state = "all"` nothing leaves the
+listing short of being deleted or moved.
+
+- `github.issue` treats pull requests as `github.issues` does: a number that
+  names a pull request fails with `github.not_found` (`pull_request = true`).
+- `github.repos` first reads the account, which has to be the one asked for
+  and to say whether it is an organisation or a user. For an organisation the
+  result is what GitHub lists for it to the host. For a user account it is
+  that account's public repositories together with its private ones among the
+  repositories the host's own account has access to.
+- `github.runs` fails with `github.incomplete` when the listing ends with
+  fewer runs than were asked for and fewer than GitHub counts. GitHub's
+  documentation gives a thousand results as the most a filtered listing
+  returns; ask for no more than that with `limit`.
+- `github.projects` reads Projects through the GraphQL API.
+
+**Files.** `github.file` returns a file as text. `path` is relative to the
+root of the repository; `ref` is a branch, a tag or a commit, and in the
+result the one asked for or, when none was, the branch GitHub read. The result
+is `nil` when GitHub answers 404 for the file: the repository is there, so the
+file is not, or the reference is not one GitHub knows. A directory, a
+submodule and a symbolic link that GitHub does not answer with the file it
+leads to fail with `github.not_a_file` (`type` says which), content that is
+not UTF-8 with `github.not_text`, and a file larger than GitHub sends as
+content (about 1 MB) with `github.too_large` (`size`).
+
+**Errors.**
+
+| Kind | When | Further fields |
+| --- | --- | --- |
+| `github.not_found` | Status 404; a pull request where an Issue is meant | `status` |
+| `github.moved` | The answer is about another repository | — |
+| `github.forbidden` | Status 401 or 403 | `status` |
+| `github.rate_limited` (retryable) | Status 429; a 403 that carries `retry-after` or `x-ratelimit-remaining: 0`, or that says it is a rate limit | `status`; `retry_after_seconds` and `rate_limit_reset` (Unix time) when GitHub gives them |
+| `github.unavailable` (retryable) | A status from 500 to 599; no answer to a request that only reads; a write that was not sent | `status` when there was one |
+| `github.error` | Any other status; an answer the host does not understand | `status`; `errors`, GitHub's own list, with a 400, 409, 410 or 422 that has one |
+| `github.incomplete` | GitHub lists fewer workflow runs than were asked for and than it counts | `total`, `listed` |
+| `github.conflict` | `expect_updated_at` does not hold | `expected`, `actual` |
+| `github.not_a_file`, `github.not_text`, `github.too_large` | See Files | `type`, `size` |
+
+A message quotes what GitHub said only with the statuses 400, 404, 409, 410
+and 422, where it is about the request. What GitHub says with any other
+status, and with an error of the GraphQL API, can be about who asks: the
+account, its address, what its token may do. That is the host's business, and
+a program may write what it is told somewhere public. It goes to the host's
+standard error instead, as does what the transport prints about a failure of
+its own.
+
+A cancelled run ends at the program's next host call. A listing that is being
+read when the cancellation arrives is read to its end first.
+
+#### Writes
 
 Writes are **external effects**. They need `github.issues:<repo>` or
 `github.pulls:<repo>`, are refused inside a database transaction, and each
-carries `key`, an idempotency key the program chooses.
+carries `key`, an idempotency key the program chooses: a string that is not
+blank, of at most 200 characters.
 
 | Function | Effect |
 | --- | --- |
-| `github.issue_create(repo, {key, title, body, labels})` | Creates an Issue |
-| `github.issue_update(repo, number, {key, title, body, state, expect_updated_at})` | Changes an Issue |
-| `github.issue_comment(repo, number, {key, body})` | Adds a comment |
-| `github.pull_create(repo, {key, head, base, title, body, draft})` | Opens a pull request for an existing branch |
-| `github.pull_update(repo, number, {key, title, body, expect_updated_at})` | Changes a pull request |
+| `github.issue_create(repo, {key, title, body, labels})` | Creates an Issue. `title` is required. |
+| `github.issue_update(repo, number, {key, title, body, state, expect_updated_at})` | Changes an Issue: `title`, `body`, `state` (`open` or `closed`), at least one of them |
+| `github.issue_comment(repo, number, {key, body})` | Adds a comment to an Issue. `body` is required. |
+| `github.pull_create(repo, {key, head, base, title, body, draft})` | Opens a pull request for an existing branch. `head`, `base` and `title` are required. |
+| `github.pull_update(repo, number, {key, title, body, expect_updated_at})` | Changes a pull request: `title`, `body`, at least one of them |
 
-Each returns `{key, number, url, updated_at, replayed}`.
+Each returns `{key, number, url, updated_at, replayed}`. For a comment,
+`number` is the Issue's and `url` the comment's.
 
-**The ledger.** Before sending a write, the host records it under its key.
-Afterwards the record is `confirmed` (with the result), `failed` (the service
-answered that it did not happen) or `unknown` (no answer, or an answer that
-does not settle it).
+The capability for Issues does not write pull requests. GitHub's Issues API
+changes and comments on pull requests as readily as on Issues, so
+`github.issue_update` and `github.issue_comment` first read what the number
+names and fail with `github.not_found` when it is a pull request. Interface
+0.1 has no function that comments on a pull request.
 
-- A write whose key is `confirmed` is not sent again; the recorded result
-  comes back with `replayed = true`.
-- A write whose key is `unknown` is refused with `effect.unknown_outcome`. The
-  program must look at the remote state and then settle the key with
-  `effects.settle`. A write that may have succeeded is never repeated blindly.
-- A key used again with different content fails with `effect.key_reused`.
-- The host limits the writes of a run per repository
-  (`effect.budget_exceeded`).
+**What a write does**, the same for all five:
+
+1. It checks the arguments and the capability.
+2. It looks the key up among the program's keys in
+   [the ledger](#the-ledger). A key stands for one write: the function, the
+   target (`owner/name`, or `owner/name#number`) and the content that is
+   sent. Labels count as a set. `expect_updated_at` is a condition, not
+   content.
+
+   | The ledger holds | The call |
+   | --- | --- |
+   | nothing under the key | goes on |
+   | the same write, `confirmed` | returns the recorded result with `replayed = true`; nothing is sent |
+   | the same write, `failed` | goes on, as a further attempt |
+   | the same write, `unknown` or `intended` | fails with `effect.unknown_outcome`; nothing is sent |
+   | another write | fails with `effect.key_reused`; nothing is sent |
+
+3. It checks the budget: a run sends at most five writes to one repository
+   (`effect.budget_exceeded`). A replay sends nothing and does not count. A
+   write that was sent counts whatever became of it; one that was not sent
+   does not.
+4. It reads from GitHub what must hold: that the name still means the
+   repository (once in a run, see *Renamed and moved*); for the two Issue
+   functions that take a number, that the number names an Issue of that
+   repository; with `expect_updated_at`, that the object's `updated_at` is
+   exactly that text (`github.conflict`). If this fails, nothing is recorded
+   and nothing is written.
+5. It records the write as `intended`, durably. If the ledger cannot be
+   written, nothing is sent.
+6. It sends the request, once.
+7. It records what became of it:
+
+   | GitHub's answer | Recorded as | The call |
+   | --- | --- | --- |
+   | A status from 200 to 299, with an answer that names what was made or changed, in the repository the write was for | `confirmed`, with `{key, number, url, updated_at}` | returns that, with `replayed = false` |
+   | 400, 401, 403, 404, 409, 410, 422 or 429 | `failed` | fails with the error of that status |
+   | None, because nothing was sent | `failed` | fails with `github.unavailable` |
+   | None although the request may have been sent; any other status; a success whose answer cannot be read, or is about something else | `unknown` | fails with `effect.unknown_outcome` |
+
+   A status alone does not confirm a write. A write that GitHub redirects
+   reaches the place it is sent on to as a mere reading, and what comes back
+   then is a success that changed nothing.
+8. If the outcome cannot be recorded for certain, the call fails with the
+   ledger's error, which carries `outcome` and, when there is one, `result`.
+   The record is then still `intended`, which reads as unknown, unless the
+   ledger wrote the outcome and failed only in making it last. Either way the
+   request is not sent again by this call, and a write that may have happened
+   is not sent again by a later one.
+
+A write whose outcome is not known is never repeated blindly: the program
+reads what is there and then settles the key.
 
 `expect_updated_at` makes an update conditional: the host reads the object
-first and, if it has changed since that time, fails with `github.conflict`
-without writing. GitHub offers no atomic compare-and-set for these objects, so
-a change in the instant between the read and the write is still possible; the
-check narrows the window, it does not close it.
+first and, if its `updated_at` is not the expected one, fails with
+`github.conflict` (`expected`, `actual`) without writing. GitHub offers no
+atomic compare-and-set for these objects, so a change in the instant between
+the read and the write is still possible; the check narrows the window, it
+does not close it. The same holds for a repository that is renamed between the
+host's look at it and the write.
+
+#### The ledger
 
 | Function | Result |
 | --- | --- |
-| `effects.get(key)` | `{key, kind, target, state, result, attempts}` or `nil` |
-| `effects.settle(key, {state = "confirmed"\|"failed", result = …})` | Records what a readback established |
+| `effects.get(key)` | `{key, kind, target, state, result, attempts, detail}` or `nil` |
+| `effects.settle(key, {state = "confirmed"\|"failed", result = …})` | Records what a readback established; returns the record |
+
+`state` is `intended`, `confirmed`, `failed` or `unknown`. `kind` is the
+function that made the record and `target` what it applies to; `attempts`
+counts how often the write was tried, and `detail` says why the record is in
+its state where that needs saying.
+
+**Keys are a program's own.** The ledger keeps each record under the program
+that made it, named by the namespace and the subagent of its manifest
+(`<namespace>/<subagent>`; the version is not part of it). A program reads,
+replays and settles its own keys only, and the same key used by another
+program is another write. A program whose namespace or subagent is renamed
+starts with no keys: what it wrote under its old name is not replayed, and is
+sent again.
+
+`effects.get` shows a record only to a run that holds a capability for the
+record's repository: `github.read:<repo>`, or the capability of the record's
+write. To any other run it answers `nil`, as for a key the ledger does not
+hold. `effects.settle` needs the capability of the record's write
+(`github.issues:<repo>` or `github.pulls:<repo>`), because settling decides
+whether the write is sent again; without it the call fails with
+`capability.denied`. Which capability that is depends on the record, so the
+table of host functions lists none for either function and the check of a
+document cannot see it: a contract requests it all the same, and P3013 may
+call it unneeded in a program that does nothing but settle.
+
+`effects.settle` applies to a record that is `unknown` or `intended`. Any
+other record fails with `effect.not_unsettled`, and a key the ledger does not
+hold for the program with `effect.not_found`. Settling as `confirmed` needs
+`result`, a record with `number` and `url`, and `updated_at` if it is known;
+for a write on a numbered object the number is that object's. The write is a
+replay from then on. Settling as `failed` takes no `result` and lets the
+write be sent again.
+
+Error kinds: `effect.unknown_outcome` and `effect.key_reused` (both with
+`key`, `kind`, `target`, `state`), `effect.budget_exceeded` (`repository`,
+`limit`), `effect.not_unsettled`, `effect.not_found`,
+`effect.ledger_unavailable` (the ledger cannot be read, written or locked, or
+the run's manifest does not name its program) and `effect.ledger_corrupt` (it
+cannot be read as a ledger).
+
+#### Access
+
+`prio run` gives a program no GitHub unless it is told to:
+
+| Option | Meaning |
+| --- | --- |
+| `--github off` | The default. Every `github.*` and `effects.*` function fails with `host.unavailable`, whatever was granted. |
+| `--github gh` | The host reaches GitHub by running the GitHub command-line program, `gh api`. `gh` holds the credential: the host never reads or handles a token, and none reaches the program. |
+| `--ledger <path>` | The file that is the ledger. Required with `--github gh`, and refused without it. |
+
+The ledger is one JSON document, in a directory that exists. Every change
+writes the whole ledger to a file beside it, synchronises that file, renames
+it into place and synchronises the directory, so a crash leaves the old ledger
+or the new one. A file that cannot be read as a ledger is an error, never an
+empty ledger. A ledger is locked while a run uses it, through a file beside it
+named after it with `.lock` at the end, and a second run with the same ledger
+is refused: two hosts writing one file would lose each other's records. A
+ledger is one file under one name, so a symbolic link is refused. It names
+repositories and addresses, and is kept with the host's private data, outside
+any checkout (see [data handling](../data-handling.md)).
+
+When `gh` fails, what that says about a request is decided conservatively. A
+program that could not be started sent nothing. A program that printed an HTTP
+response delivered an answer, also when it reports failure, as it does for
+every status that is not a success; the answer is that of the last request it
+made, which after a redirect is not the one it was given. Anything else means,
+for a request that only reads, that nothing was changed, and for a write that
+its outcome is unknown.
+
+This revision is verified against scripted, synthetic responses only: the
+functions, the pagination and the ledger are tested with a transport that
+answers from a script and reaches nothing. Nothing here has been exercised
+against GitHub itself, and `gh` was never run. In particular, how the host
+reads what `gh` prints, and what it takes `gh` to do with a redirect, is
+tested on text written by hand and on a stand-in program, in the form
+`gh api --include` is understood to print, not on the output of a real run.
 
 ### Other subagents
 

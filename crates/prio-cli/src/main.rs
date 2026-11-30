@@ -34,6 +34,8 @@ Options of run:
   --timeout <seconds>        Wall-clock limit
   --out <dir>                Directory for documents the program writes
   --report <path>            Write the run report as JSON
+  --github <gh|off>          How the run reaches GitHub (default: off, it does not)
+  --ledger <path>            The effect ledger; required with --github gh
 
   version                    Print version information
   help                       Print this text
