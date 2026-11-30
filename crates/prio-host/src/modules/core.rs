@@ -9,6 +9,7 @@ use sha2::{Digest, Sha256};
 
 use super::{Context, Module};
 use crate::error::{HostError, arg_record, arg_str, bad_argument};
+use crate::index::structured;
 use crate::schema::Schemas;
 
 pub struct Core {
@@ -188,6 +189,18 @@ impl Module for Core {
                 serde_json::from_str::<Json>(text)
                     .map(|value| vec![value])
                     .map_err(|e| HostError::new("parse.error", format!("not valid JSON: {e}")))
+            }
+            "parse.yaml" => {
+                let text = arg_str(args, 0, function)?;
+                structured::parse_yaml(text)
+                    .map(|value| vec![value])
+                    .map_err(|e| HostError::new("parse.error", format!("not valid YAML: {e}")))
+            }
+            "parse.toml" => {
+                let text = arg_str(args, 0, function)?;
+                structured::parse_toml(text)
+                    .map(|value| vec![value])
+                    .map_err(|e| HostError::new("parse.error", format!("not valid TOML: {e}")))
             }
             "parse.markdown" => Ok(vec![markdown_outline(arg_str(args, 0, function)?)]),
             "encode.json" => {

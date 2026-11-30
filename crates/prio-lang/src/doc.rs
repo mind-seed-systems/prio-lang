@@ -378,11 +378,18 @@ fn classify(text: &str) -> Result<ValueKind, String> {
 
 // ----- inline values ----------------------------------------------------
 
+/// How deeply lists and inline records may nest. Everything that reads a
+/// value afterwards follows its nesting, so the bound is set where values
+/// are made.
+pub const MAX_VALUE_DEPTH: usize = 64;
+
 struct Inline<'a> {
     text: &'a str,
     pos: usize,
     /// Offset of `text` in the file.
     base: usize,
+    /// How many lists and records the position is inside of.
+    depth: usize,
 }
 
 type Parsed<T> = Result<T, Diagnostic>;
@@ -410,14 +417,30 @@ impl Inline<'_> {
         }
     }
 
+    /// Reads a list or a record, which is one level deeper than where it is
+    /// written.
+    fn nested(&mut self, read: fn(&mut Self) -> Parsed<Value>) -> Parsed<Value> {
+        if self.depth >= MAX_VALUE_DEPTH {
+            return Err(self.error(
+                "P0109",
+                self.pos,
+                format!("lists and records nest at most {MAX_VALUE_DEPTH} deep"),
+            ));
+        }
+        self.depth += 1;
+        let value = read(self);
+        self.depth -= 1;
+        value
+    }
+
     /// A value that is an element of a list or a record.
     fn item(&mut self) -> Parsed<Value> {
         self.skip_ws();
         let start = self.pos;
         match self.peek() {
             Some('"') => self.quoted(),
-            Some('[') => self.list(),
-            Some('{') => self.record(),
+            Some('[') => self.nested(Self::list),
+            Some('{') => self.nested(Self::record),
             Some('@') => self.reference(),
             _ => {
                 while let Some(c) = self.peek() {
@@ -620,6 +643,7 @@ fn parse_inline(text: &str, base: usize) -> Parsed<Value> {
         text: trimmed,
         pos: 0,
         base,
+        depth: 0,
     };
     let structured = matches!(inline.peek(), Some('"' | '[' | '{' | '@'));
     if !structured {
@@ -1303,6 +1327,31 @@ mod tests {
             ValueKind::Type(parse_type("[string]?").unwrap())
         );
         assert!(schema.field("*").is_some());
+    }
+
+    #[test]
+    fn values_nest_to_a_stated_depth() {
+        let nest = |depth: usize| format!("# T\nk: {}x{}\n", "[".repeat(depth), "]".repeat(depth));
+        assert!(codes(&nest(MAX_VALUE_DEPTH)).is_empty());
+        assert_eq!(codes(&nest(MAX_VALUE_DEPTH + 1)), ["P0109"]);
+        // Records count like lists, and so does a mixture.
+        let records = format!("# T\nk: {}1{}\n", "{a: ".repeat(65), "}".repeat(65));
+        assert_eq!(codes(&records), ["P0109"]);
+        let mixed = format!("# T\nk: {}1{}\n", "[{a: ".repeat(33), "}]".repeat(33));
+        assert_eq!(codes(&mixed), ["P0109"]);
+        // Far beyond the limit a value is refused where it crosses it. This
+        // test runs on an ordinary stack: nothing follows the nesting down.
+        assert_eq!(
+            codes(&format!("# T\nk: {}\n", "[".repeat(1_000_000))),
+            ["P0109"]
+        );
+        assert_eq!(
+            codes(&format!("# T\nk: {}\n", "{a: ".repeat(1_000_000))),
+            ["P0109"]
+        );
+        // Siblings do not add up: the depth is that of the nest.
+        let wide = format!("# T\nk: [{}]\n", "[x], ".repeat(1000) + "[x]");
+        assert!(codes(&wide).is_empty());
     }
 
     #[test]

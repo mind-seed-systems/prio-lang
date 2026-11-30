@@ -15,8 +15,8 @@ the host does not hand it.
 | Part | State |
 | --- | --- |
 | Protocol, value encoding, capabilities, isolation, limits, cancellation | Implemented |
-| `parse.json`, `parse.markdown`, `encode.json`, `hash.sha256`, `prio.*`, `clock.now`, `out.write` | Implemented |
-| `db.*`, `index.*`, `github.*`, `effects.*`, `parse.yaml`, `parse.toml`, `agent.*` | Specified below; not implemented yet. A call fails with `host.unavailable`. |
+| `parse.*`, `encode.json`, `hash.sha256`, `prio.*`, `clock.now`, `out.write` | Implemented |
+| `db.*`, `index.*`, `github.*`, `effects.*`, `agent.*` | Specified below; not implemented yet. A call fails with `host.unavailable`. |
 
 ## Protocol
 
@@ -66,6 +66,8 @@ it (bounded) and shows it when a program ends without reporting an outcome.
   program; the call is not made.
 - `null` is `nil`: a record field that is `null` is absent, and a list
   position that is `null` is a hole.
+- A function returns as many values as the host sends. A result that is
+  `nil` is a value: `select("#", parse.json("null"))` is 1.
 
 ## Capabilities
 
@@ -161,10 +163,40 @@ No capability. These read nothing but their arguments.
 | Function | Result |
 | --- | --- |
 | `parse.json(text)` | The value. Fails with `parse.error`. |
-| `parse.yaml(text)`, `parse.toml(text)` | The value. |
+| `parse.yaml(text)`, `parse.toml(text)` | The value, read as described under [structured text](#structured-text). Fails with `parse.error`. |
 | `parse.markdown(text)` | `{headings = [{level, text, line, anchor}], links = [{text, target, line, image}]}`. Fenced code is skipped. |
 | `encode.json(value [, {pretty = true}])` | JSON text |
 | `hash.sha256(text)` | Lowercase hexadecimal digest |
+
+#### Structured text
+
+YAML and TOML become the values JSON would give. Where a lenient reading
+would change what a text says, the text is refused with `parse.error`
+instead.
+
+**YAML** is read by the core schema of YAML 1.2:
+
+- A text holds one document. An empty text, or one of comments only, is
+  `nil`. A second document in the same text is an error.
+- An unquoted scalar is `null` (`null`, `~`, or nothing), a boolean (`true`,
+  `false`), an integer (decimal, `0x…`, `0o…`), a float, or else a string.
+  `yes`, `no`, `on` and `off` are strings. A quoted or block scalar is a
+  string. `.inf` and `.nan` have no value here and are errors.
+- A key is the text that was written: `on:` is the key `"on"`, `1:` is the
+  key `"1"`. A key that is a list or a mapping is an error, and so is a key
+  written twice in one mapping. Keys keep their order. `<<` is an ordinary
+  key: there are no merge keys.
+- An alias repeats the value its anchor names. A text may describe at most
+  1 000 000 values, counting what aliases repeat, nested at most 128 deep,
+  and aliases may add at most 16 MiB of text to it.
+- Of tags, the ones of the core schema are accepted (`!!str` makes a string
+  of any scalar). Any other tag is an error: a tag names an application
+  type, and Prio constructs none.
+
+**TOML** tables are records and arrays are lists. An integer is an integer
+(64-bit; beyond that is an error), a float a float (`inf` and `nan` are
+errors). A date or a time is a string, in the form it was written. Keys keep
+their order.
 
 ### The program's own declarations
 

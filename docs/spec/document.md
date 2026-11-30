@@ -123,6 +123,11 @@ of those characters, with `>`, `#`, a backtick or `- `; quote it instead.
 Inside a list or an inline record, a bare string ends at `,`, `]` or `}` and
 may not contain `[`, `{` or `:`.
 
+Lists and inline records nest at most 64 deep. A document is read, checked
+and formatted by following its values, and a value nests as deeply as its
+author chose; the limit is far above what data needs and makes the cost of
+reading a document a matter of its size.
+
 ### Block values
 
 A field whose line ends at the colon takes its value from the lines below it.
@@ -189,7 +194,7 @@ detail: string?
 ```
 
 Each field gives a type. `*` gives the type of fields the schema does not
-name; without it, such fields are not allowed.
+name; without it, such fields are not allowed. A type nests at most 64 deep.
 
 ```text
 type    := postfix ("|" postfix)*

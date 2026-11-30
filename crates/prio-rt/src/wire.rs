@@ -148,19 +148,38 @@ fn encode_table(table: &Table, out: &mut String, depth: usize) -> Result<(), Str
 /// Parses one JSON value. Trailing whitespace is allowed, anything else is an
 /// error.
 pub fn decode(bytes: &[u8]) -> Result<Value, String> {
-    let mut parser = Parser { bytes, pos: 0 };
+    decode_message(bytes).map(|(value, _)| value)
+}
+
+/// Parses a message of the host protocol: a JSON object. Also returns how
+/// many elements its `values` array has, when it has one.
+///
+/// A table cannot say that: a list that ends in `null` is the same table as
+/// the list without it. For the values a host function returns, the count
+/// matters, because returning `nil` and returning nothing are different.
+pub fn decode_message(bytes: &[u8]) -> Result<(Value, Option<usize>), String> {
+    let mut parser = Parser {
+        bytes,
+        pos: 0,
+        last_array: 0,
+        values: None,
+    };
     parser.skip_ws();
     let value = parser.value(0)?;
     parser.skip_ws();
     if parser.pos != bytes.len() {
         return Err(format!("unexpected data at byte {}", parser.pos));
     }
-    Ok(value)
+    Ok((value, parser.values))
 }
 
 struct Parser<'a> {
     bytes: &'a [u8],
     pos: usize,
+    /// How many elements the array that was read last has.
+    last_array: usize,
+    /// How many elements the `values` array of the outermost object has.
+    values: Option<usize>,
 }
 
 impl Parser<'_> {
@@ -331,6 +350,7 @@ impl Parser<'_> {
         self.skip_ws();
         if self.peek() == Some(b']') {
             self.pos += 1;
+            self.last_array = 0;
             return Ok(Value::table(table));
         }
         loop {
@@ -348,6 +368,7 @@ impl Parser<'_> {
                 _ => return self.fail("expected ',' or ']'"),
             }
         }
+        self.last_array = index as usize;
         Ok(Value::table(table))
     }
 
@@ -372,7 +393,11 @@ impl Parser<'_> {
             }
             self.pos += 1;
             self.skip_ws();
+            let is_array = self.peek() == Some(b'[');
             let item = self.value(depth + 1)?;
+            if depth == 0 && is_array && key == b"values" {
+                self.values = Some(self.last_array);
+            }
             if key == b"$prio" {
                 match &item {
                     Value::Str(s) if s.as_bytes() == b"handle" => tagged_handle = true,
@@ -533,5 +558,28 @@ mod tests {
         ] {
             assert!(decode(json.as_bytes()).is_err(), "{json}");
         }
+    }
+}
+
+#[cfg(test)]
+mod message_tests {
+    use super::*;
+
+    #[test]
+    fn a_message_says_how_many_values_it_carries() {
+        let count = |json: &str| decode_message(json.as_bytes()).unwrap().1;
+        assert_eq!(count(r#"{"ok":true,"values":[]}"#), Some(0));
+        assert_eq!(count(r#"{"ok":true,"values":[null]}"#), Some(1));
+        assert_eq!(count(r#"{"ok":true,"values":[1,null,null]}"#), Some(3));
+        // Arrays inside the values do not change the count of the values.
+        assert_eq!(
+            count(r#"{"ok":true,"values":[[1,2,3],{"values":[1,2]},[]]}"#),
+            Some(3)
+        );
+        assert_eq!(count(r#"{"values":[[1,2,3,4]],"ok":true}"#), Some(1));
+        // Only the `values` of the message itself count.
+        assert_eq!(count(r#"{"ok":false,"error":{"values":[1,2]}}"#), None);
+        assert_eq!(count(r#"{"ok":true,"values":"not a list"}"#), None);
+        assert_eq!(count("[1,2]"), None);
     }
 }
