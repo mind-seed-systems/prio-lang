@@ -577,16 +577,22 @@ cannot be read as a ledger).
 | `--github gh` | The host reaches GitHub by running the GitHub command-line program, `gh api`. `gh` holds the credential: the host never reads or handles a token, and none reaches the program. |
 | `--ledger <path>` | The file that is the ledger. Required with `--github gh`, and refused without it. |
 
-The ledger is one JSON document, in a directory that exists. Every change
-writes the whole ledger to a file beside it, synchronises that file, renames
-it into place and synchronises the directory, so a crash leaves the old ledger
-or the new one. A file that cannot be read as a ledger is an error, never an
-empty ledger. A ledger is locked while a run uses it, through a file beside it
-named after it with `.lock` at the end, and a second run with the same ledger
-is refused: two hosts writing one file would lose each other's records. A
-ledger is one file under one name, so a symbolic link is refused. It names
-repositories and addresses, and is kept with the host's private data, outside
-any checkout (see [data handling](../data-handling.md)).
+The ledger is one JSON document, in a directory that exists, that belongs to
+the user the host runs as and in which nobody else may write. Any other
+directory is refused: whoever may write in it could put a file of their own in
+the ledger's place. Every change writes the whole ledger to a new file beside
+it, under a name of its own (`<ledger>.<process>-<count>.tmp`), synchronises
+that file, renames it into place and synchronises the directory, so a crash
+leaves the old ledger or the new one; such a file that a crash left behind is
+removed when the ledger is next opened. A file that cannot be read as a
+ledger is an error, never an empty ledger. A ledger is locked while a run
+uses it, through a file beside it named after it with `.lock` at the end, and
+a second run with the same ledger is refused: two hosts writing one file
+would lose each other's records. No file of a ledger is opened through a
+symbolic link: a link in place of the ledger or of its lock is refused, and a
+temporary file is always made new. The ledger names repositories and
+addresses, and is kept with the host's private data, outside any checkout
+(see [data handling](../data-handling.md)).
 
 When `gh` fails, what that says about a request is decided conservatively. A
 program that could not be started sent nothing. A program that printed an HTTP

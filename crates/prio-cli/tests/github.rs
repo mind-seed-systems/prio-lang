@@ -82,6 +82,14 @@ fn recorded(ledger: &std::path::Path) -> (Box<dyn Module>, FixtureLog) {
     )
 }
 
+/// A directory that can hold a ledger: one that exists, is the user's own
+/// and in which nobody else may write, whatever the umask is.
+fn ledger_directory(dir: &std::path::Path) {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::create_dir(dir).unwrap();
+    std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+}
+
 fn completed(report: &Report) -> Json {
     match &report.outcome {
         Outcome::Completed { values } => values[0].clone(),
@@ -94,8 +102,8 @@ fn a_program_reads_issues_and_opens_one_exactly_once() {
     let dir = common::scratch("github-triage");
     let source = common::write_document(&dir, "triage.prio", TRIAGE);
     let output = common::build_file(&source, &dir.join("out")).unwrap_or_else(|e| panic!("{e}"));
-    // A ledger lives in a directory that is already there.
-    std::fs::create_dir(dir.join("ledger")).unwrap();
+    // A ledger lives in a directory that is already there, and private.
+    ledger_directory(&dir.join("ledger"));
     let ledger = dir.join("ledger").join("effects.json");
     let input = json!({"key": "release-steps"});
 
@@ -255,7 +263,7 @@ fn another_program_has_keys_of_its_own() {
         &dir.join("elsewhere"),
     )
     .unwrap_or_else(|e| panic!("{e}"));
-    std::fs::create_dir(dir.join("ledger")).unwrap();
+    ledger_directory(&dir.join("ledger"));
     let ledger = dir.join("ledger").join("effects.json");
     let input = json!({"key": "release-steps"});
     let (module, _) = recorded(&ledger);
