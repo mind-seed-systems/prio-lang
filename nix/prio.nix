@@ -31,6 +31,9 @@ rustPlatform.buildRustPackage {
       ../Cargo.lock
       ../rust-toolchain.toml
       ../crates
+      # A member of the workspace: Cargo reads its manifest even when only
+      # prio-cli is built.
+      ../xtask
     ];
   };
   cargoLock.lockFile = ../Cargo.lock;
