@@ -1,0 +1,455 @@
+# The language to come
+
+Version 0.1 is the first working revision of Prio. This document says what
+Prio is meant to become beyond it: for each capability, what it is for, how it
+is meant to behave, what it depends on, how it will be accepted, and its
+status.
+
+This is a statement of intent. What Prio does is specified in [spec/](spec/)
+and tested; nothing described here does anything unless its status says it is
+implemented, and then the specification, not this page, says exactly what.
+
+## Statuses
+
+| Status | Meaning |
+| --- | --- |
+| **implemented** | In this revision: specified in [spec/](spec/) or the documents it links, and tested |
+| **accepted** | Decided and to be built; not built yet |
+| **proposed** | A design put forward here and not decided |
+| **experimental** | Built behind an explicit opt-in, to learn from; may be withdrawn |
+| **unresolved** | A question that has to be answered before the capability can be designed |
+
+A capability moves from proposed to accepted by a decision recorded in
+[decisions/](decisions/), and to implemented by the change that builds it,
+which also updates [requirements.md](requirements.md) and this page.
+
+## What does not change
+
+Every capability below keeps the invariants of the repository
+([AGENTS.md](../AGENTS.md)): one pipeline and no interpreter; nothing executes
+while a document is read; a program has no ambient authority; a contract
+requests and the host grants; generated code is a pure function of the
+checked program; the specification defines the semantics; derived artifacts
+are derived; text from outside is data wherever it goes.
+
+The design stance stays: *Lua for humans, Rust for AIs, assembly for
+machines* — a small syntax to write in, an explicit form a real compiler
+checks, and native code that can be looked at. It is a stance, not a claim
+about any other language.
+
+Prio stays local-first. No capability may make parsing, checking, compiling
+or running depend on a hosted service. Where a capability uses a remote
+service or a model, it does so through a host function that the host may
+refuse, and the result is marked as what it is.
+
+## 1. Lua compatibility
+
+### 1.1 The 0.1 subset
+**Status: implemented.** A strict subset of Lua 5.4, compiled; every
+difference from Lua written down and tested ([spec/script.md](spec/script.md),
+`tests/conformance`).
+
+### 1.2 Variadic functions
+**Status: proposed.**
+- *Purpose:* helpers that forward arguments, and library functions written in
+  Prio.
+- *Behaviour:* `...` in parameter lists and expressions, `select('#', ...)`,
+  `table.pack` with its `n` field, exactly as in Lua 5.4.
+- *Depends on:* nothing new; the code generator already carries multiple
+  values.
+- *Accepted when:* differential programs against the reference interpreter
+  cover varargs in calls, returns, table constructors and `select`.
+
+### 1.3 The `utf8` library
+**Status: proposed.**
+- *Purpose:* text handling that respects characters; strings stay byte
+  strings.
+- *Behaviour:* Lua 5.4's `utf8` library, unchanged.
+- *Accepted when:* differential programs pass, including invalid sequences.
+
+### 1.4 Metatables
+**Status: unresolved.**
+- *Question:* metatables make the meaning of `t.x`, `a + b` and `#t` depend on
+  data at run time. That defeats the static checks that make scripts safe to
+  accept from others, and the deterministic semantics Prio defines. Which of
+  their uses (records with behaviour, operator overloading, read-only
+  tables) are worth a narrower, static form?
+
+### 1.5 `goto`, `<close>` and coroutines
+**Status:** `goto` **proposed to stay out**; `<close>` **proposed** as a scoped
+release of host handles; coroutines **unresolved** (see 5.3).
+
+### 1.6 Following Lua
+**Status: proposed.** The reference is pinned (5.4.7). A move to a later Lua is
+a change of the language version, made with the conformance suite run
+against both.
+
+## 2. Types and contracts
+
+### 2.1 Schemas at boundaries
+**Status: implemented.** Schemas type records, the input and output of a
+subagent, and values checked with `prio.check`
+([spec/document.md](spec/document.md#schemas)).
+
+### 2.2 Inferred types inside scripts
+**Status: proposed.**
+- *Purpose:* report at compile time what is now found at run time (calling a
+  number, indexing a boolean, arithmetic on a string), and let the code
+  generator use unboxed integers and floats where a type is certain.
+- *Behaviour:* local inference, no annotations. A program is rejected only
+  when an operation is certain to fail; everything else compiles as now.
+- *Depends on:* the checked representation (`hir`), which already resolves
+  every name.
+- *Accepted when:* no program accepted by 0.1 is rejected unless it is
+  certain to fail, and the conformance suite gives identical output with and
+  without specialisation.
+
+### 2.3 Annotations in scripts
+**Status: unresolved.** Every script Prio accepts is valid Lua. An annotation
+syntax would have to live in comments, or the promise would end. Is the
+promise worth more than the syntax?
+
+### 2.4 Typed records in scripts
+**Status: proposed.** A value checked against a schema (`prio.check`) is
+known to have its fields; field access on it can be checked at compile time,
+and a misspelt field becomes a diagnostic.
+
+### 2.5 Parameterised schemas
+**Status: proposed.**
+- *Purpose:* `Page<T>`, `Result<T>` and other shapes that recur.
+- *Behaviour:* parameters on schemas only; scripts stay without generics.
+- *Accepted when:* the document grammar, the formatter and `prio.check` handle
+  them, with diagnostics for arity and unknown parameters.
+
+### 2.6 Collections
+**Status:** lists and records **implemented**; sets **proposed** as a schema
+type (`set<string>`) and a library over tables with deterministic order;
+immutable values **unresolved**.
+
+### 2.7 Exact numbers and time
+**Status: proposed.** A `decimal` library computing exactly on the decimal
+strings the host already exchanges for `numeric` columns, and a `time`
+library for RFC 3339 timestamps and durations. Neither reads a clock: the
+time is an input (`clock.now`).
+
+### 2.8 Memory
+**Status:** reference counting, with cycles freed at the end of a run,
+**implemented** and documented ([spec/script.md](spec/script.md#memory)).
+Collecting cycles during a run is **unresolved**: no workload has needed it.
+
+## 3. Modules, packages and versions
+
+### 3.1 Imports between documents
+**Status: accepted.** The document format reserves this; 0.1 has no import
+mechanism and a program is one document.
+- *Purpose:* shared schemas, shared functions, libraries written in Prio.
+- *Behaviour (proposed):* an `## import name` section naming a namespace, a
+  path and a version, pinned by hash in a lockfile. Imported scripts expose
+  what they export; nothing is fetched while a document is read or built:
+  resolution reads only what the lockfile names, already on disk.
+- *Depends on:* module-level linking in the code generator; 3.2.
+- *Accepted when:* two documents compile into one executable whose build
+  manifest records the hash of each, and a changed import without a changed
+  lockfile is an error.
+
+### 3.2 Packages
+**Status: proposed.** A directory of documents with a manifest and a lockfile;
+`prio build` on a package; no registry in the first form (paths and Git
+revisions).
+
+### 3.3 Language versions
+**Status:** the version header **implemented**: a toolchain reads exactly the
+versions it lists. `prio fmt --upgrade`, rewriting a document to the next
+version where the change is mechanical, **proposed**.
+
+### 3.4 Versions of subagents
+**Status: proposed.** Comparing two versions of a contract and reporting
+breaking changes of input and output schemas, so that a version number can be
+checked against what changed.
+
+### 3.5 The host interface version
+**Status: implemented.** Recorded in every build and checked before a run.
+
+## 4. Errors, state, transactions, recovery and replay
+
+### 4.1 Errors as values
+**Status: implemented.** Failed host calls raise records with `kind`,
+`message` and `retryable`; `pcall` catches them; cancellation is not an error.
+
+### 4.2 Declared error kinds
+**Status:** the `errors` field of a contract and the host's note on an
+undeclared kind **implemented**; checking at compile time where a kind is
+raised literally **proposed**.
+
+### 4.3 Durable state
+**Status: accepted.** Contracts declare `lifecycle: resumable` and the
+capabilities that hold `state`; the declaration is checked. A host-provided
+store, keyed by the subagent's identity and readable by the next run, is not
+built yet.
+
+### 4.4 Transactions and external effects
+**Status:** a host refusing external effects while a database transaction is
+open **implemented**; database transactions themselves **accepted**: specified
+in the [host interface](spec/host-interface.md#databases), built with the `db`
+module.
+
+### 4.5 Idempotent external effects
+**Status: accepted.** Specified in the
+[host interface](spec/host-interface.md#github) (the ledger: intended,
+confirmed, failed, unknown; a write whose outcome is unknown is never repeated
+blindly) and built with the `github` module.
+
+### 4.6 Recovery
+**Status: proposed.**
+- *Purpose:* a run that stopped half-way is finished, not redone.
+- *Behaviour:* a run records its plan (the effects it intends, under their
+  keys) before acting. A later run with the same plan skips what is
+  confirmed, reads back what is unknown, and continues.
+- *Depends on:* 4.5, and on programs that derive keys from their inputs.
+- *Accepted when:* a reconciliation run killed at every step in turn, then
+  run again, makes each intended change exactly once.
+
+### 4.7 Replay
+**Status: proposed.**
+- *Purpose:* debugging and audit: run the same executable again against what
+  the host answered last time.
+- *Behaviour:* the host records each request and reply of a run; `prio replay`
+  feeds the recorded replies to the same executable and fails at the first
+  request that differs.
+- *Accepted when:* every conformance program replays to identical output and
+  identical requests.
+
+## 5. Concurrency, events, scheduling and distribution
+
+### 5.1 One run, one thread
+**Status: implemented.** A program runs on one thread and calls the host one
+call at a time. Its behaviour depends only on its input and the host's
+replies.
+
+### 5.2 Concurrent reads
+**Status: proposed.** A batch call (`host.all{…}`) in which the host performs
+independent reads concurrently and returns the results in order. The program
+stays sequential; only the host waits in parallel.
+
+### 5.3 Coroutines
+**Status: unresolved.** Lua's coroutines in compiled code need either stackful
+coroutines in the runtime or a transformation of the program. Is there a
+workload that needs them, rather than 5.2 or 5.4?
+
+### 5.4 Events and triggers
+**Status: proposed.** A contract declares what starts it (`on: schedule`,
+`on: index change`, `on: work item`). A host-side dispatcher outside the
+program starts runs; the program remains a function from its input to its
+output.
+
+### 5.5 Scheduling
+**Status: proposed.** The dispatcher of 5.4 on a schedule, with the limits of
+each contract, and a record of every run it starts.
+
+### 5.6 Distribution
+**Status: unresolved.** Running subagents on other machines depends on Orin
+(8.3) and on how capabilities are granted across machines.
+
+## 6. Knowledge
+
+### 6.1 Records with identities and references
+**Status: implemented.** `namespace/kind/name` identities, references between
+records, schemas, and checks ([spec/document.md](spec/document.md#records)).
+
+### 6.2 Kinds of information
+**Status: accepted.** The index keeps text, structure, observations,
+declarations and inferences apart ([indexing.md](indexing.md)).
+
+### 6.3 Relationships
+**Status: proposed.** Typed relationships between records as a schema type,
+with an inverse name, stored as edges in the index and traversed by queries.
+
+### 6.4 Time and evidence
+**Status: proposed.** Every observation carries its retrieval time already;
+records gain an optional validity period, and queries can ask "as of" a time.
+A conclusion keeps the observations it rests on, so that it can be reported
+as stale when they change.
+
+### 6.5 Full-text retrieval
+**Status: accepted.** `index.search` is specified; it is built on PostgreSQL
+full-text search with the index store.
+
+### 6.6 Semantic retrieval
+**Status: proposed, as experimental when built.** Similarity search over
+embeddings, through a host function and a local model, never required, and
+always marked as inferred rather than found.
+
+## 7. Extraction and code analysis
+
+### 7.1 The 0.1 extractors
+**Status: implemented.** `text`, `markdown`, `structured`, `rust` and `prio`,
+each bounded in time and memory by the size of its input
+([indexing.md](indexing.md#extractors)).
+
+### 7.2 More languages
+**Status: proposed.** Token-level scanners like the `rust` extractor for
+TypeScript, Python, Nix, shell and Lua: the items a file declares, with their
+lines, without executing or fully parsing anything.
+
+### 7.3 Cross-references
+**Status: proposed.** Links between documents and from documents to code
+symbols, resolved in the index and reported when they lead nowhere.
+
+### 7.4 Deeper code analysis
+**Status: proposed.** Types and call graphs from established local tools the
+host runs in a sandbox (language servers, compilers), recorded as structure
+with the tool's name and version.
+
+### 7.5 Binary documents
+**Status: unresolved.** PDF and office formats need converters, which are
+large and have a history of vulnerabilities. They would run sandboxed in the
+host. Is the value worth the surface?
+
+## 8. Subagents and Orin
+
+### 8.1 Contracts
+**Status: implemented.** Identity, version, purpose, entry, schemas,
+dependencies, capabilities, state, lifecycle, errors, cancellation and limits
+([spec/document.md](spec/document.md#subagent-contracts)).
+
+### 8.2 Discovery
+**Status: implemented** locally: `prio agents` reads contracts without
+running anything, and `agent.discover` goes through an adapter
+([orin.md](orin.md)).
+
+### 8.3 Live integration with Orin
+**Status: accepted; blocked.** Discovery and invocation through Orin's own
+interface. There was no Orin interface to integrate with; the adapter
+contract and its fixtures exist, and a mock is not evidence that the
+integration works.
+
+### 8.4 Communication between subagents
+**Status: accepted.** `agent.invoke` with the callee's contract as the message
+schema, through the adapter of 8.3.
+
+### 8.5 Delegation
+**Status: proposed.** A subagent hands another a subset of its own grants,
+never more, and the host records the chain. Delegation of what one does not
+hold is refused at the host.
+
+### 8.6 Memory
+**Status: proposed.** A subagent's memory as records in a namespace it owns in
+the index, written with a capability of its own, read by its later runs and,
+when granted, by others.
+
+## 9. Connectors
+
+### 9.1 Databases
+**Status:** PostgreSQL **accepted**: specified in the
+[host interface](spec/host-interface.md#databases) and built with the `db`
+module. An embedded SQLite store for single-user installations, behind the
+same `db` namespace, **proposed**.
+
+### 9.2 Files
+**Status:** reading through index declarations and writing through `out.write`
+**implemented**; direct reads within a granted directory (`fs.read`)
+**proposed**.
+
+### 9.3 GitHub
+**Status:** GitHub **accepted**: specified in the
+[host interface](spec/host-interface.md#github) and built with the `github`
+module. Other forges **proposed** behind the same functions.
+
+### 9.4 Network
+**Status: proposed.** `http.get` and `http.post` with a capability naming the
+host (`net:<host>`), through the host, which applies its own allow-list.
+Never raw sockets.
+
+### 9.5 Tools
+**Status: proposed.** `tool.run` with a capability naming the tool, arguments
+as a list and no shell, run by the host in a sandbox with its own limits.
+
+### 9.6 Models
+**Status: proposed.** `model.complete` and `model.embed` through a provider the
+host configures, local by default, with a capability naming the model, and
+the output marked as generated.
+
+## 10. Native code, targets and verification
+
+### 10.1 Linux executables
+**Status: implemented** for x86-64: static, position-independent executables
+with their assembly and manifest. Other architectures: **proposed** (the
+package builds for aarch64; programs are not verified there).
+
+### 10.2 Cross-compilation
+**Status: proposed.** Building for another target than the host's, with the
+target in the build manifest.
+
+### 10.3 A dedicated operating-system target
+**Status: proposed.** An operating-system image in which subagents are the
+units that run, with their contracts as the units' declarations and the
+host's limits as the system's. Depends on the platform the image belongs to.
+
+### 10.4 Optimisation
+**Status: proposed.** Unboxed numbers and direct calls where 2.2 proves types,
+measured against the conformance suite for identical behaviour.
+
+### 10.5 Debugging
+**Status:** source maps from generated Rust to `.prio` lines **implemented**;
+`prio debug` with debug information mapped to `.prio` lines **proposed**.
+
+### 10.6 Reproducible builds
+**Status:** generated Rust as a pure function of its inputs **implemented** and
+tested; bit-for-bit identical executables **unresolved**: not claimed until a
+test verifies it across machines.
+
+### 10.7 Verifying the translation
+**Status: proposed.** Generated Lua programs, run under the reference
+interpreter and through the pipeline, compared at scale; and a system-call
+filter for the sandbox, which 0.1 does not have.
+
+## 11. Library, tools, editors and distribution
+
+### 11.1 The standard library
+**Status:** the 0.1 library **implemented**; additions proposed in 1.3, 2.7
+and 6.6.
+
+### 11.2 The command line
+**Status:** `check`, `fmt`, `inspect`, `agents`, `build` and `run`
+**implemented**; `index`, `test`, `replay` and `new` **proposed**.
+
+### 11.3 Interactive use
+**Status: unresolved.** A read–eval–print loop implies an interpreter, which
+invariant 1 rules out. A loop that compiles each input is possible and slow;
+`prio watch`, which rebuilds and reruns on change, is **proposed** instead.
+
+### 11.4 Editors
+**Status: proposed.** A language server on the checker and the formatter:
+diagnostics, formatting, outline and inspection, without running anything.
+
+### 11.5 Distribution
+**Status:** a Nix package of the toolchain **implemented**; release archives
+with the pinned compiler, and signed releases, **proposed**.
+
+## Order of work
+
+| Revision | Content |
+| --- | --- |
+| 0.1 | The first working language: everything marked implemented above |
+| 0.2 | The data layer finished and used: the index store and scans, recovery (4.6), events (5.4), more extractors (7.2), `prio index` and `prio test` |
+| 0.3 | Imports and packages (3.1, 3.2), varargs and `utf8` (1.2, 1.3), exact numbers and time (2.7), inferred types (2.2), the language server (11.4), replay (4.7) |
+| 1.0 | A stable document format and host interface with a compatibility promise; Orin integration (8.3, 8.4) when there is an interface to integrate with |
+
+The order is a proposal. It changes with what the workloads need, and each
+step is accepted the same way: specified, tested, and recorded.
+
+## Open questions
+
+The capabilities marked unresolved, gathered:
+
+1. Which uses of metatables deserve a static form (1.4)?
+2. Is the promise that every script is valid Lua worth more than annotation
+   syntax (2.3)?
+3. Should values be immutable by default anywhere (2.6)?
+4. Does any workload need cycle collection during a run (2.8)?
+5. Coroutines, or batch calls and events instead (5.3)?
+6. How are capabilities granted across machines (5.6)?
+7. Is the value of binary documents worth the converters' surface (7.5)?
+8. Can executables be made bit-for-bit reproducible across machines, and how
+   would that be verified (10.6)?
+9. Is an interactive loop that compiles every input worth having (11.3)?
