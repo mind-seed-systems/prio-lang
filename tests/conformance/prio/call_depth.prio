@@ -1,0 +1,65 @@
+# Conformance: how deep calls can nest
+
+prio: 0.1
+namespace: conformance.prio
+
+> Calls nest at most 10 000 deep, and reaching the limit is an ordinary
+> error. A call in a `return` statement counts like any other: Prio has no
+> tail calls.
+## subagent call_depth
+version: 0.1.0
+purpose: The call depth limit
+entry: main
+
+## script main
+```lua
+local deepest = 0
+
+local function down(n)
+  deepest = n
+  down(n + 1)
+end
+
+local function tail(n)
+  deepest = n
+  return tail(n + 1)
+end
+
+local function reach(n)
+  if n > 1 then
+    return reach(n - 1)
+  end
+  return "the bottom"
+end
+
+function main()
+  -- main is the first call, so 9 999 more fit.
+  print(pcall(down, 1))
+  print(deepest)
+  -- The error is an ordinary one: the program goes on, and the depth it
+  -- used is free again.
+  deepest = 0
+  print((pcall(down, 1)), deepest)
+  -- A call in a return statement nests like any other.
+  deepest = 0
+  print((pcall(tail, 1)), deepest)
+  -- The limit is exact.
+  print(pcall(reach, 9999))
+  print((pcall(reach, 10000)))
+  -- A function the library calls is one call deeper than the caller, however
+  -- many library functions are in between.
+  print(pcall(pcall, pcall, reach, 9999))
+end
+```
+
+## record expect
+stdout:
+```text
+false	call_depth.prio:20: stack overflow
+9999
+false	9999
+false	9999
+true	the bottom
+false
+true	true	true	the bottom
+```

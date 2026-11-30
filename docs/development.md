@@ -52,7 +52,7 @@ What the suites are:
 | --- | --- | --- |
 | Unit tests | each crate | The parts: tables, number formatting, the pattern matcher, the document parser, the checker, capability decisions |
 | Conformance | `tests/conformance`, run by `crates/prio-cli/tests/conformance.rs` | Programs through the whole pipeline. `lua/`: output equals the stated expectation **and** what reference Lua prints. `prio/`: Prio's own semantics. |
-| Diagnostics | `tests/diagnostics` (planned) | Documents that must be rejected, and with which codes |
+| Diagnostics | `tests/diagnostics`, run by `crates/prio-cli/tests/diagnostics.rs` | Documents that are wrong in known ways, and exactly which codes they are reported with, where. Every documented code has a case. |
 | Host | `crates/prio-cli/tests/host.rs`, `crates/prio-host` | Isolation, limits, cancellation, capability denial, stale and tampered artifacts |
 
 Adding a test: a conformance program is a `.prio` file with a record named
@@ -60,7 +60,15 @@ Adding a test: a conformance program is a `.prio` file with a record named
 output from the specification and let the reference interpreter confirm it;
 if they disagree, one of the three — expectation, implementation, or the
 claim that Prio matches Lua here — is wrong, and the answer is never to
-delete the comparison.
+delete the comparison. For `prio/`, the expected output comes from
+[spec/script.md](spec/script.md) alone. Every row of its tables of
+differences from Lua is tested: by a program there when a running program
+can show it, by a diagnostics case when it is a rejection.
+
+A diagnostics case is a document that is wrong on purpose and a file beside
+it, `name.expect`, that lists every diagnostic it must be reported with as
+`CODE LINE:COLUMN` (see the header of `diagnostics.rs`). A new diagnostic
+needs a line in [diagnostics.md](diagnostics.md) and a case.
 
 A machine shared with other work: run one heavy build at a time.
 

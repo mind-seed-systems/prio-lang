@@ -1,0 +1,79 @@
+# Conformance: the length of a table
+
+prio: 0.1
+namespace: conformance.prio
+
+> For a table with holes Lua may return any border. Prio defines the length:
+> the number of consecutive values that are not nil, starting at index 1.
+## subagent length
+version: 0.1.0
+purpose: The length of a table with holes
+entry: main
+
+## script main
+```lua
+function main()
+  local t = {1, 2, nil, 4}
+  print(#t)
+  t[3] = 3
+  print(#t)
+  t[6] = 6
+  print(#t)
+  t[5] = 5
+  print(#t)
+  t[2] = nil
+  print(#t)
+  local u = {}
+  u[2] = "b"
+  print(#u)
+  u[1] = "a"
+  print(#u)
+  print(#{n = 1}, #{nil, 2}, #{nil}, #{})
+  print(rawlen({1, nil, 3}), rawlen("abc"))
+
+  -- The library measures a table the same way.
+  local v = {1, 2, nil, 4}
+  table.insert(v, "end")
+  print(v[3], v[4], #v)
+  local w = {1, 2, nil, 4}
+  print(table.remove(w), #w, w[4])
+  print(select("#", table.unpack({1, nil, 3})))
+  print(table.concat({1, 2, nil, 4}, ","))
+  local sorted = {3, 1, nil, 0}
+  table.sort(sorted)
+  print(sorted[1], sorted[2], sorted[3], sorted[4])
+  local count = 0
+  for _ in ipairs({1, 2, nil, 4}) do
+    count = count + 1
+  end
+  print(count)
+  -- Appending nil appends nothing.
+  local x = {1, 2}
+  table.insert(x, nil)
+  print(#x)
+  -- Inserting nil at a position would leave a hole, and is refused.
+  print((pcall(table.insert, x, 1, nil)), #x, x[1], x[2])
+end
+```
+
+## record expect
+stdout:
+```text
+2
+4
+4
+6
+1
+0
+2
+0	0	0	0
+1	3
+end	4	4
+2	1	4
+1
+1,2
+1	3	nil	0
+2
+2
+false	2	1	2
+```

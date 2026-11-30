@@ -232,6 +232,58 @@ fn host_calls_need_requested_capabilities() {
     assert_eq!(diags.iter().map(|d| d.code).collect::<Vec<_>>(), ["P3013"]);
 }
 
+/// Two subagents over the same scripts: each answers for the code it can run.
+fn two_agents(code: &str) -> Vec<(&'static str, String)> {
+    let body = format!(
+        "## subagent reader\nversion: 0.1.0\npurpose: reads the clock\nentry: read\ncapabilities: [clock]\n## subagent quiet\nversion: 0.1.0\npurpose: needs nothing\nentry: quiet\n## script s\n```lua\n{code}\n```\n"
+    );
+    run(&body)
+        .1
+        .into_iter()
+        .map(|d| (d.code, d.message))
+        .collect()
+}
+
+#[test]
+fn a_capability_counts_for_the_subagent_that_can_reach_the_call() {
+    let clock = "function read() return clock.now() end\n";
+    // Declared in the same module, never mentioned by `quiet`: not its call.
+    assert_eq!(two_agents(&format!("{clock}function quiet() end")), []);
+    // Called, directly or through another function.
+    let through = two_agents(&format!(
+        "{clock}local function middle() return read() end\nfunction quiet() return middle() end"
+    ));
+    assert_eq!(through.len(), 1, "{through:?}");
+    assert_eq!(through[0].0, "P3001");
+    assert!(through[0].1.contains("subagent 'quiet'"), "{through:?}");
+    // Mentioned without being called: a value that names the function can
+    // reach a call anywhere, so that counts.
+    for mention in [
+        "function quiet() local f = read return f end",
+        "function quiet() return pcall(read) end",
+        "function quiet() return {handler = read} end",
+        "local handlers = {}\nfunction handlers.go() return clock.now() end\nfunction quiet() end",
+        "local now = clock.now()\nfunction quiet() return now end",
+        "function quiet() return (function() return clock.now() end)() end",
+        "function quiet() local function inner() return clock.now() end return inner end",
+    ] {
+        let found = two_agents(&format!("{clock}{mention}"));
+        assert_eq!(found.len(), 1, "{mention}: {found:?}");
+        assert_eq!(found[0].0, "P3001", "{mention}");
+        assert!(
+            found[0].1.contains("subagent 'quiet'"),
+            "{mention}: {found:?}"
+        );
+    }
+    // A function nobody reaches does not count for anyone: the capability
+    // the reader requests is then requested for nothing.
+    let unused = two_agents(
+        "local function orphan() return clock.now() end\nfunction read() end\nfunction quiet() end",
+    );
+    assert_eq!(unused.len(), 1, "{unused:?}");
+    assert_eq!(unused[0].0, "P3013");
+}
+
 #[test]
 fn small_grammars() {
     assert!(is_version("0.1.0") && !is_version("0.1") && !is_version("a.b.c"));

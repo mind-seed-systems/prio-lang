@@ -47,6 +47,16 @@ pub fn build_file(source: &Path, out_dir: &Path) -> Result<BuildOutput, String> 
 /// Runs a built program with the core host modules. Returns the report and
 /// what the program printed.
 pub fn run_built(output: &BuildOutput, input: Json, granted: &[&str]) -> (Report, String) {
+    run_built_in(output, input, granted, None)
+}
+
+/// [`run_built`], with a directory for the documents the program writes.
+pub fn run_built_in(
+    output: &BuildOutput,
+    input: Json,
+    granted: &[&str],
+    out_dir: Option<&Path>,
+) -> (Report, String) {
     let mut host = Host::new(vec![Box::new(Core {
         fixed_time: Some(1_796_004_245),
     })]);
@@ -55,6 +65,7 @@ pub fn run_built(output: &BuildOutput, input: Json, granted: &[&str]) -> (Report
         input,
         granted: Capabilities::parse(granted),
         use_cgroup: false,
+        out_dir: out_dir.map(Path::to_path_buf),
         ..RunOptions::default()
     };
     let mut printed = Vec::new();

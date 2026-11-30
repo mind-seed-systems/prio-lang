@@ -228,6 +228,8 @@ impl Expr {
 pub struct HostUse {
     pub function: &'static HostFn,
     pub span: Span,
+    /// The function whose body makes the call.
+    pub func: FuncId,
     /// The first argument, when it is a string literal: the connection name
     /// of `db.connect`, the repository of a `github` call.
     pub subject: Option<String>,
@@ -266,5 +268,140 @@ impl Module {
             .iter()
             .find(|var| var.module && var.name == name && var.function.is_some())
             .and_then(|var| var.function)
+    }
+}
+
+/// Calls `visit` for every expression in the statements, nested ones
+/// included. The bodies of functions declared or created there are other
+/// functions and are not entered.
+fn each_expr<'a>(stmts: &'a [Stmt], visit: &mut dyn FnMut(&'a Expr)) {
+    fn expr<'a>(e: &'a Expr, visit: &mut dyn FnMut(&'a Expr)) {
+        visit(e);
+        match &e.kind {
+            ExprKind::Index(a, b) | ExprKind::Binary(_, a, b) => {
+                expr(a, visit);
+                expr(b, visit);
+            }
+            ExprKind::Field(a, _) | ExprKind::Unary(_, a) | ExprKind::Paren(a) => expr(a, visit),
+            ExprKind::Call(call) => call_exprs(call, visit),
+            ExprKind::Table(items) => {
+                for item in items {
+                    match item {
+                        TableItem::Positional(v) | TableItem::Named(_, v) => expr(v, visit),
+                        TableItem::Keyed(k, v) => {
+                            expr(k, visit);
+                            expr(v, visit);
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    fn call_exprs<'a>(call: &'a Call, visit: &mut dyn FnMut(&'a Expr)) {
+        match &call.callee {
+            Callee::Method(object, _) | Callee::Value(object) => expr(object, visit),
+            Callee::Builtin(_) | Callee::Host(_) => {}
+        }
+        for arg in &call.args {
+            expr(arg, visit);
+        }
+    }
+    for stmt in stmts {
+        match stmt {
+            Stmt::Local { exprs, .. } | Stmt::Return { exprs, .. } => {
+                exprs.iter().for_each(|e| expr(e, visit))
+            }
+            Stmt::Assign { targets, exprs, .. } => {
+                for target in targets {
+                    match target {
+                        Target::Var(..) => {}
+                        Target::Index(a, b, _) => {
+                            expr(a, visit);
+                            expr(b, visit);
+                        }
+                        Target::Field(a, _, _) => expr(a, visit),
+                    }
+                }
+                exprs.iter().for_each(|e| expr(e, visit));
+            }
+            Stmt::Call(call) => call_exprs(call, visit),
+            Stmt::Do(body) => each_expr(body, visit),
+            Stmt::While { cond, body, .. } | Stmt::Repeat { body, cond, .. } => {
+                expr(cond, visit);
+                each_expr(body, visit);
+            }
+            Stmt::If {
+                arms, otherwise, ..
+            } => {
+                for (cond, body) in arms {
+                    expr(cond, visit);
+                    each_expr(body, visit);
+                }
+                if let Some(body) = otherwise {
+                    each_expr(body, visit);
+                }
+            }
+            Stmt::NumFor {
+                start,
+                limit,
+                step,
+                body,
+                ..
+            } => {
+                expr(start, visit);
+                expr(limit, visit);
+                if let Some(step) = step {
+                    expr(step, visit);
+                }
+                each_expr(body, visit);
+            }
+            Stmt::ForIpairs { subject, body, .. } | Stmt::ForPairs { subject, body, .. } => {
+                expr(subject, visit);
+                each_expr(body, visit);
+            }
+            Stmt::ForIter { exprs, body, .. } => {
+                exprs.iter().for_each(|e| expr(e, visit));
+                each_expr(body, visit);
+            }
+            // A declaration makes a function; it does not call it.
+            Stmt::FuncDecl { .. } | Stmt::Break { .. } => {}
+        }
+    }
+}
+
+impl Module {
+    /// The functions that can run when `entry` is called: the module's
+    /// top-level statements, the entry point, and every function either of
+    /// them can come to hold.
+    ///
+    /// A function is counted as soon as code that can run mentions it: calls
+    /// it, creates it, or uses its name as a value. That is more than what
+    /// will be called, never less. A value can reach a call only after some
+    /// code that runs has named the function it is, so a function that is
+    /// not counted cannot run.
+    pub fn reachable(&self, entry: FuncId) -> Vec<bool> {
+        let mut reached = vec![false; self.funcs.len()];
+        let mut pending = vec![ROOT, entry];
+        while let Some(id) = pending.pop() {
+            let Some(flag) = reached.get_mut(id as usize) else {
+                continue;
+            };
+            if std::mem::replace(flag, true) {
+                continue;
+            }
+            let mut found = Vec::new();
+            each_expr(&self.funcs[id as usize].body, &mut |e| match &e.kind {
+                ExprKind::Var(var) => {
+                    if let Some(function) = self.var(*var).function {
+                        found.push(function);
+                    }
+                }
+                ExprKind::Closure(function) => found.push(*function),
+                _ => {}
+            });
+            pending.extend(found);
+        }
+        reached
     }
 }

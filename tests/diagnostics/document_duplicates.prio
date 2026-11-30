@@ -1,0 +1,15 @@
+# Duplicates
+
+prio: 0.1
+namespace: diag.duplicates
+
+## record r
+a: 1
+a: 2
+b: {x: 1, x: 2}
+
+## record r
+c: 1
+
+## schema r
+c: string

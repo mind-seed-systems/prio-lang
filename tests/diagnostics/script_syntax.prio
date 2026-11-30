@@ -1,0 +1,74 @@
+# Script syntax
+
+prio: 0.1
+namespace: diag.syntax
+
+> One section for each error: reading a section stops at its first error.
+
+## script bad-character
+```lua
+local a = 1 $ 2
+```
+
+## script open-string
+```lua
+local s = "never closed
+```
+
+## script open-comment
+```lua
+--[[ never closed
+local a = 1
+```
+
+## script bad-number
+```lua
+local n = 3x
+```
+
+## script bad-escape
+```lua
+local s = "a\qb"
+```
+
+## script wrong-token
+```lua
+local = 5
+```
+
+## script unclosed-function
+```lua
+local function f()
+  return 1
+```
+
+## script unclosed-table
+```lua
+local t = {1, 2
+```
+
+## script after-return
+```lua
+local function f()
+  return 1
+  local a = 2
+end
+```
+
+## script unknown-attribute
+```lua
+local a <frozen> = 1
+```
+
+## script not-assignable
+```lua
+local function f()
+end
+f() = 1
+```
+
+## script expression-statement
+```lua
+local a = 1
+a + 1
+```

@@ -172,9 +172,9 @@ promises Lua's behaviour, against the reference Lua interpreter.
   to print exactly that.
 - `tests/conformance/prio`: behaviour that is Prio's own, including every
   deliberate difference from Lua, tested against the specification.
-- `tests/diagnostics` (planned): documents that must be rejected, with the
-  diagnostics they must produce. Until then the unit tests of the checker
-  cover them.
+- `tests/diagnostics`: documents that are wrong in known ways, each with the
+  complete list of diagnostics it must be reported with: code, line and
+  column. Every documented code has a case.
 
 The reference interpreter is a test oracle. It is an external program the
 test suite starts; no part of `prio` contains or calls an interpreter.

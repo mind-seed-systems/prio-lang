@@ -1,0 +1,10 @@
+# Lines that are not a field, a heading, an item, a comment or a block in its place.
+P0005 7:1
+P0005 8:1
+P0005 9:1
+P0007 10:1
+P0009 11:1
+P0006 13:1
+P0006 18:1
+P0006 26:1
+P0008 32:1

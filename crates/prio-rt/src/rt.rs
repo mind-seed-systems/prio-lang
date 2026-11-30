@@ -18,13 +18,28 @@ pub const MAX_CALL_DEPTH: u32 = 10_000;
 /// only the depth a program actually reaches costs memory.
 pub const STACK_BYTES: usize = 256 << 20;
 
-/// A source position and, for some operations, a description of the operand
-/// the position refers to (for example `local 'x'`).
+/// Marks a call position as "called by a library function". The position
+/// still says where in the program the library function was called, which is
+/// what a traceback shows.
+pub const LIBRARY_CALL: u32 = 1 << 31;
+
+/// Marks a call position as "called with the method syntax `object:name()`".
+/// A library function called that way does not count the object among its
+/// arguments when it names one in an error, as in Lua.
+pub const METHOD_CALL: u32 = 1 << 30;
+
+const SPAN_FLAGS: u32 = LIBRARY_CALL | METHOD_CALL;
+
+/// A source position and, for operations that say what they were applied to,
+/// a description of the operand (for example `local 'x'`).
 pub struct SpanInfo {
     pub file: u16,
     pub line: u32,
     pub col: u32,
+    /// The operand, or the left operand of a binary operation.
     pub hint: &'static str,
+    /// The right operand of a binary operation.
+    pub hint2: &'static str,
 }
 
 /// A function of the program.
@@ -50,6 +65,11 @@ pub struct Rt {
     frames: RefCell<Vec<(u32, u32)>>,
     call_span: Cell<u32>,
     channel: RefCell<Channel>,
+    /// The values of the module functions, by function, once they were used
+    /// as values.
+    module_functions: RefCell<Vec<Option<Value>>>,
+    /// The values of the library functions that were used as values.
+    library_functions: RefCell<Vec<(&'static str, Value)>>,
 }
 
 struct Channel {
@@ -80,6 +100,49 @@ impl Rt {
                 output,
                 closed: false,
             }),
+            module_functions: RefCell::new(Vec::new()),
+            library_functions: RefCell::new(Vec::new()),
+        }
+    }
+
+    /// The value of a module function. A function is one object, equal to
+    /// itself wherever it is mentioned, so its value is made once: `make`
+    /// runs the first time the function is used as a value.
+    pub fn module_function(&self, function: u32, make: impl FnOnce() -> Value) -> Value {
+        let index = function as usize;
+        if let Some(Some(value)) = self.module_functions.borrow().get(index) {
+            return value.clone();
+        }
+        let value = make();
+        let mut functions = self.module_functions.borrow_mut();
+        if functions.len() <= index {
+            functions.resize(index + 1, None);
+        }
+        functions[index] = Some(value.clone());
+        value
+    }
+
+    /// The value of a library function, one object for the run like a module
+    /// function. `nil` when there is no such function, which checked code
+    /// never asks for.
+    pub fn library_function(&self, name: &str) -> Value {
+        if let Some((_, value)) = self
+            .library_functions
+            .borrow()
+            .iter()
+            .find(|(known, _)| *known == name)
+        {
+            return value.clone();
+        }
+        match crate::stdlib::builtin(name) {
+            Some(def) => {
+                let value = crate::stdlib::builtin_value(def);
+                self.library_functions
+                    .borrow_mut()
+                    .push((def.name, value.clone()));
+                value
+            }
+            None => Value::Nil,
         }
     }
 
@@ -87,7 +150,8 @@ impl Rt {
         self.meta
     }
 
-    /// Enters a function. `call_span` is where it was called from.
+    /// Enters a function. `call_span` is where it was called from; it carries
+    /// [`LIBRARY_CALL`] when a library function made the call.
     pub fn enter(&self, func: u32, call_span: u32) -> Result<Frame<'_>, Fault> {
         let depth = self.frames.borrow().len() as u32;
         if depth >= MAX_CALL_DEPTH {
@@ -108,12 +172,18 @@ impl Rt {
     }
 
     fn span(&self, span: u32) -> Option<&'static SpanInfo> {
-        self.meta.spans.get(span as usize)
+        self.meta.spans.get((span & !SPAN_FLAGS) as usize)
     }
 
-    /// The operand description recorded for a span, if any.
+    /// The description recorded for the operand of a span, or for the left
+    /// operand of a binary operation, if any.
     pub fn hint(&self, span: u32) -> &'static str {
         self.span(span).map(|s| s.hint).unwrap_or("")
+    }
+
+    /// The description recorded for the right operand of a binary operation.
+    pub fn hint2(&self, span: u32) -> &'static str {
+        self.span(span).map(|s| s.hint2).unwrap_or("")
     }
 
     /// `file:line:` for a span, or an empty string when it has no position.
@@ -134,7 +204,12 @@ impl Rt {
 
     /// The position of the code that called the running function.
     pub fn caller_span(&self) -> u32 {
-        self.frames.borrow().last().map(|f| f.1).unwrap_or(0)
+        match self.frames.borrow().last() {
+            // A function that a library function called has no caller in the
+            // program: `error(m, 2)` then adds no position, as in Lua.
+            Some((_, span)) if span & LIBRARY_CALL == 0 => *span,
+            _ => 0,
+        }
     }
 
     fn traceback(&self, span: u32) -> Vec<Trace> {
@@ -206,7 +281,7 @@ impl Rt {
     pub fn call_from_library(&self, callee: &Value, args: &[Value], span: u32) -> PResult {
         match callee {
             Value::Func(f) if f.native => self.call(callee, args, 0),
-            _ => self.call(callee, args, span),
+            _ => self.call(callee, args, span | LIBRARY_CALL),
         }
     }
 
@@ -391,8 +466,7 @@ impl Rt {
                     FaultKind::Cancelled => "\"cancelled\"",
                 });
                 message.push_str(",\"message\":");
-                let text = crate::ops::display(&fault.value);
-                wire::encode_text(&String::from_utf8_lossy(&text), &mut message);
+                wire::encode_text(&crate::fault::failure_text(&fault.value), &mut message);
                 let mut encoded = String::new();
                 if wire::encode(&fault.value, &mut encoded).is_ok() {
                     message.push_str(",\"error\":");
@@ -444,10 +518,9 @@ pub fn run_with(rt: &Rt, entry: impl FnOnce(&Rt, Value) -> PResult) -> std::proc
     let input = match rt.hello() {
         Ok(values) => values.first(),
         Err(fault) => {
-            let text = crate::ops::display(&fault.value);
             eprintln!(
                 "prio: the host refused the program: {}",
-                String::from_utf8_lossy(&text)
+                crate::fault::failure_text(&fault.value)
             );
             return std::process::ExitCode::from(3);
         }

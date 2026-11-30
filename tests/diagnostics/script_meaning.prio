@@ -1,0 +1,60 @@
+# Script meaning
+
+prio: 0.1
+namespace: diag.meaning
+
+## subagent meaning
+version: 0.1.0
+purpose: Every error of meaning a script can have
+entry: main
+capabilities: [clock]
+
+## script empty
+
+## script main
+```lua
+local constant <const> = 1
+local t = {}
+
+function main()
+  total = 1
+  print(missing)
+  string.nope("x")
+  clock.tomorrow()
+  local s = string
+  math = nil
+  local now = clock.now
+  local five = math.pi()
+  setmetatable(t, {})
+  local m = require("module")
+  io.write("x")
+  local n = next(t)
+  constant = 2
+  main = nil
+  string.rep()
+  math.floor(1, 2)
+  clock.now(1)
+  hash.sha256()
+  return s, now, five, m, n
+end
+
+function variadic(...)
+  return ...
+end
+
+function jumps()
+  goto done
+  ::done::
+end
+
+function closes()
+  local handle <close> = nil
+  return handle
+end
+
+function main()
+end
+
+break
+return 1
+```

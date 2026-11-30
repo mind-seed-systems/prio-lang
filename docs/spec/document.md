@@ -286,11 +286,14 @@ A contract **requests**. Nothing in it grants anything: the host decides which
 capabilities a run gets, and a limit in the contract can only tighten the
 host's own.
 
-`prio check` compares the host functions the scripts call with the
-capabilities requested, and reports calls that need a capability the contract
-does not request (an error) and requested capabilities nothing needs (a
-warning). This is a help to authors. The control is the host's check at run
-time.
+`prio check` compares the host functions a subagent can come to call with
+the capabilities it requests. What counts is the code the subagent can run:
+the top-level statements of the module, its entry point, and every function
+those mention. A call that needs a capability the contract does not request
+is an error; a requested capability that none of that code needs is a
+warning. A document can therefore hold several subagents over the same
+scripts, each requesting only what its own entry point reaches. This is a
+help to authors. The control is the host's check at run time.
 
 ## Scripts
 

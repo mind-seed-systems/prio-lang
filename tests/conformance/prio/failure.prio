@@ -1,0 +1,32 @@
+# Conformance: an error that nothing catches
+
+prio: 0.1
+namespace: conformance.prio
+
+> An error that reaches the entry point ends the run as failed. What the
+> program printed before stays printed.
+## subagent failure
+version: 0.1.0
+purpose: A run that fails
+entry: main
+
+## script main
+```lua
+local function work()
+  error("the work could not be done")
+end
+
+function main()
+  print("before the failure")
+  work()
+  print("never printed")
+end
+```
+
+## record expect
+status: failed
+error: failure.prio:16: the work could not be done
+stdout:
+```text
+before the failure
+```

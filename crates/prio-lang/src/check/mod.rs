@@ -13,7 +13,7 @@ use crate::doc::{
     Document, Field, LANGUAGE_VERSION, Section, SectionKind, Value, ValueKind, is_name,
     parse_document,
 };
-use crate::hir::{FuncId, Module, VarKind};
+use crate::hir::{FuncId, HostUse, Module, VarKind};
 use crate::source::{SourceFile, Span};
 use crate::types::{Schema, SchemaField, Type};
 
@@ -570,8 +570,10 @@ impl Checker<'_> {
                 .map(|(t, _)| t)
                 .collect();
             match source.as_str() {
+                // A field that is there with the wrong kind of value was
+                // reported as that; it is not also missing.
                 "fs" => {
-                    if root.is_none() {
+                    if section.field("root").is_none() {
                         self.error(
                             "P3101",
                             section.span,
@@ -589,10 +591,11 @@ impl Checker<'_> {
                     }
                 }
                 "github" => {
-                    if owner.is_none() {
+                    if section.field("owner").is_none() {
                         self.error("P3101", section.span, "a github index needs 'owner'");
                     }
-                    if repos.is_empty() {
+                    let listed = section.field("repos").map(|field| field.value.as_list());
+                    if matches!(listed, None | Some(Some([]))) {
                         self.error(
                             "P3101",
                             section.span,
@@ -997,8 +1000,12 @@ impl Checker<'_> {
         }
     }
 
-    /// Compares what the scripts call with what the contract requests. This
-    /// is a convenience for authors: the host decides at run time.
+    /// Compares what the subagent can call with what its contract requests.
+    /// This is a convenience for authors: the host decides at run time.
+    ///
+    /// A document can hold several subagents over the same scripts. Only the
+    /// code a subagent can run counts for it: the top-level statements, its
+    /// entry point and what those can reach.
     fn capability_use(
         &mut self,
         subagent: &Subagent,
@@ -1011,8 +1018,15 @@ impl Checker<'_> {
             .iter()
             .map(|c| split_capability(c))
             .collect();
+        // Without an entry point there is another error already, and nothing
+        // to measure the requests against.
+        let Some(entry) = subagent.entry_func else {
+            return;
+        };
+        let reachable = module.reachable(entry);
+        let runs = |host_use: &&HostUse| reachable[host_use.func as usize];
         let mut used_classes: HashSet<&str> = HashSet::new();
-        for host_use in &module.host_uses {
+        for host_use in module.host_uses.iter().filter(runs) {
             let class = host_use.function.capability;
             if class.is_empty() {
                 continue;
@@ -1068,6 +1082,7 @@ impl Checker<'_> {
         let scans = module
             .host_uses
             .iter()
+            .filter(runs)
             .any(|u| u.function.name == "index.scan");
         if scans {
             for index in indexes {

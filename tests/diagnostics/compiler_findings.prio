@@ -1,0 +1,29 @@
+# What the Rust compiler finds
+
+prio: 0.1
+namespace: diag.compiler
+
+## subagent findings
+version: 0.1.0
+purpose: A program with nothing wrong that the checker can see
+entry: main
+
+## script main
+```lua
+local function never_called()
+  return 1
+end
+
+function main(input)
+  local unused = 5
+  local kept = 1
+  kept = 2
+  kept = 3
+  if input then
+    error("stop")
+    print("after the error")
+  end
+  local _ignored = 7
+  return kept
+end
+```

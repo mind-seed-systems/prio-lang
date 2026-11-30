@@ -1,0 +1,109 @@
+# Conformance: the order of evaluation
+
+prio: 0.1
+namespace: conformance.prio
+
+> Lua leaves the order of evaluation open, and stores the targets of a
+> multiple assignment from right to left. Prio evaluates from left to right
+> and stores from left to right.
+## subagent evaluation_order
+version: 0.1.0
+purpose: Left-to-right evaluation and assignment
+entry: main
+
+## script main
+```lua
+local order = {}
+
+-- Records that it was evaluated, and gives the value.
+local function v(name, value)
+  order[#order + 1] = name
+  return value
+end
+
+local function seen()
+  local line = table.concat(order, " ")
+  order = {}
+  return line
+end
+
+local function three(_a, _b, _c)
+end
+
+function main()
+  -- Operands, whatever the precedence and the associativity.
+  local _ = v("a", 1) + v("b", 2) * v("c", 3)
+  print(seen())
+  _ = v("a", 2) ^ v("b", 3) ^ v("c", 2)
+  print(seen())
+  _ = v("a", "x") .. v("b", "y") .. v("c", "z")
+  print(seen())
+  -- `a > b` is `b < a`, and still evaluates a first.
+  _ = v("a", 2) > v("b", 1)
+  _ = v("c", 2) >= v("d", 1)
+  print(seen())
+  -- The right operand of `and` and `or` only when it is needed.
+  _ = v("a", false) and v("b", true)
+  _ = v("c", true) or v("d", true)
+  _ = v("e", nil) or v("f", 1)
+  print(seen())
+
+  -- What is called, then its arguments. Extra arguments are evaluated.
+  v("f", three)(v("a"), v("b"), v("c"), v("d"))
+  print(seen())
+  local object = {}
+  function object:method(_x, _y)
+  end
+  v("o", object):method(v("a"), v("b"))
+  print(seen())
+  -- The table, then the key.
+  local t = {10, 20}
+  _ = v("t", t)[v("k", 1)]
+  print(seen())
+  -- The fields of a constructor.
+  _ = {v("a", 1), k = v("b", 2), [v("c", "key")] = v("d", 4), v("e", 5)}
+  print(seen())
+  -- The values of a return statement and of a local declaration.
+  local function give()
+    return v("a", 1), v("b", 2), v("c", 3)
+  end
+  local _p, _q = v("x", 0), give()
+  print(seen())
+
+  -- A multiple assignment: every expression on both sides first, from left
+  -- to right.
+  local target = {}
+  v("t1", target)[v("k1", 1)], v("t2", target)[v("k2", 2)] = v("e1", "a"), v("e2", "b")
+  print(seen(), target[1], target[2])
+  -- Then the targets are stored from left to right, so the last one wins.
+  target.x, target.x = 1, 2
+  print(target.x)
+  -- Nothing is stored before everything is evaluated.
+  local i = 1
+  local list = {}
+  i, list[i] = i + 1, "first"
+  print(i, list[1], list[2])
+  local a, b = 1, 2
+  a, b = b, a
+  print(a, b)
+end
+```
+
+## record expect
+stdout:
+```text
+a b c
+a b c
+a b c
+a b c d
+a c e f
+f a b c d
+o a b
+t k
+a b c d e
+x a b c
+t1 k1 t2 k2 e1 e2	a	b
+2
+2	first	nil
+2	1
+```

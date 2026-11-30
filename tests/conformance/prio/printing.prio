@@ -1,0 +1,57 @@
+# Conformance: what prints the same on every run
+
+prio: 0.1
+namespace: conformance.prio
+
+> Lua prints NaN as `nan` or `-nan`, by sign bit and platform, and a function
+> as an address. Prio prints NaN as `nan` and a function as its name.
+## subagent printing
+version: 0.1.0
+purpose: Reproducible text for NaN and for functions
+entry: main
+
+## script main
+```lua
+local function named()
+end
+
+function main()
+  local nan = 0 / 0
+  print(nan, -nan, tostring(nan), tostring(-nan), nan .. "")
+  print(string.format("%f %g %.1f %5.2f|%-6g|", nan, nan, -nan, nan, nan))
+  print(math.huge, -math.huge, math.huge - math.huge)
+  print(nan == nan, nan ~= nan, nan < nan, nan >= nan)
+
+  print(tostring(main), tostring(named))
+  print(tostring(print), tostring(string.rep), tostring(math.floor))
+  local t = {}
+  function t.method()
+  end
+  function t:colon()
+  end
+  t.field = function()
+  end
+  print(tostring(t.method), tostring(t.colon))
+  print(tostring(t.field), tostring(function() end))
+  -- The text is a name, not an identity: two functions can print alike and
+  -- still be different functions.
+  print(main == main, t.field == t.field, (function() end) == (function() end))
+  -- A table still prints as an address, which differs from run to run.
+  print(tostring({}):match("^table: 0x%x+$") ~= nil)
+end
+```
+
+## record expect
+stdout:
+```text
+nan	nan	nan	nan	nan
+nan nan nan   nan|nan   |
+inf	-inf	nan
+false	true	false	false
+function: main	function: named
+function: print	function: string.rep	function: math.floor
+function: t.method	function: t:colon
+function: anonymous function	function: anonymous function
+true	true	false
+true
+```

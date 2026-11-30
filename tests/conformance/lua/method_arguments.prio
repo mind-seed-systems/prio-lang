@@ -1,0 +1,56 @@
+# Conformance: arguments of a method call
+
+prio: 0.1
+namespace: conformance.lua
+
+> A library function called with the method syntax does not count the object
+> among its arguments when it names one in an error.
+## subagent method_arguments
+version: 0.1.0
+purpose: Lua-compatible argument numbers in errors of method calls
+entry: main
+
+## script main
+```lua
+local function failure(f)
+  local _, err = pcall(f)
+  return (tostring(err):gsub("^[^:]+:%d+: ", ""))
+end
+
+function main()
+  print(failure(function() return ("x"):rep({}) end))
+  print(failure(function() return string.rep("x", {}) end))
+  print(failure(function() local s = "x"; return s:sub({}) end))
+  print(failure(function() local s = "x"; return s:sub(1, {}) end))
+  print(failure(function() return ("%d"):format({}) end))
+  print(failure(function() return ("x"):byte({}) end))
+  -- The object itself can be what is wrong.
+  local t = {rep = string.rep, len = string.len}
+  print(failure(function() return t:rep(3) end))
+  print(failure(function() return t:len() end))
+  -- Called without the method syntax, it is the first argument.
+  print(failure(function() return t.rep(t, 3) end))
+  -- The syntax of the call that reaches the library function is what counts.
+  local wrapped = {}
+  function wrapped:go(n)
+    return ("x"):rep(n)
+  end
+  print(wrapped:go(3), failure(function() return wrapped:go({}) end))
+end
+```
+
+## record expect
+lua: true
+stdout:
+```text
+bad argument #1 to 'rep' (number expected, got table)
+bad argument #2 to 'rep' (number expected, got table)
+bad argument #1 to 'sub' (number expected, got table)
+bad argument #2 to 'sub' (number expected, got table)
+bad argument #1 to 'format' (number expected, got table)
+bad argument #1 to 'byte' (number expected, got table)
+calling 'rep' on bad self (string expected, got table)
+calling 'len' on bad self (string expected, got table)
+bad argument #1 to 'rep' (string expected, got table)
+xxx	bad argument #1 to 'rep' (number expected, got table)
+```

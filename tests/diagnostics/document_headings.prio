@@ -1,0 +1,19 @@
+# Headings
+
+prio: 0.1
+namespace: diag.headings
+
+### deeper than a section
+# a second title
+
+## unknown name
+## record
+## record bad name!
+## record 1starts.with.a.digit
+## script s : Schema
+```lua
+local _ = 1
+```
+
+## record fine
+ok: true
