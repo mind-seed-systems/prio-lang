@@ -592,9 +592,14 @@ pub fn fmt(args: &[String], out: &mut dyn Write, err: &mut dyn Write) -> Command
                 continue;
             }
         };
-        // Formatting needs a document that reads without errors: text that
-        // did not parse has no canonical form, and guessing one could lose it.
-        let (document, diagnostics) = prio_lang::doc::parse_document(&file);
+        // Formatting needs syntax and a version the reader understands.
+        // Other semantic checks belong to `prio check`.
+        let (document, mut diagnostics) = prio_lang::doc::parse_document(&file);
+        if diagnostics.is_empty()
+            && let Err(diagnostic) = document.language_version()
+        {
+            diagnostics.push(diagnostic);
+        }
         if !diagnostics.is_empty() {
             print_diagnostics(&diagnostics, &file, err);
             let _ = writeln!(err, "{name}: not formatted");

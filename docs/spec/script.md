@@ -1,7 +1,7 @@
 # The Prio scripting language
 
-Version 0.1. This document is normative. The scripting language is a subset
-of **Lua 5.4**, with a small number of deliberate differences, all listed
+This specification applies to document formats 0.3 and 0.1. The scripting
+language is a subset of **Lua 5.4**. Its deliberate differences are listed
 [below](#differences-from-lua). The reference for Lua's behaviour is the Lua
 5.4 Reference Manual and the reference interpreter, version 5.4.7.
 
@@ -249,7 +249,7 @@ code means something else, or where Prio defines what Lua leaves open.
 | Error positions name the `.prio` file. | They name the chunk. |
 | A library function called through `pcall`, `table.sort` or `string.gsub` reports no position of its own. | Same, for C functions. Listed because Prio's library is not written in C. |
 
-### Not supported in 0.1
+### Unsupported constructs
 
 Each of these is rejected at compile time with a diagnostic that names it.
 

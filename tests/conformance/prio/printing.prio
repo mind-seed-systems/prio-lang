@@ -1,6 +1,6 @@
 # Conformance: what prints the same on every run
 
-prio: 0.1
+prio: 0.3
 namespace: conformance.prio
 
 > Lua prints NaN as `nan` or `-nan`, by sign bit and platform, and a function

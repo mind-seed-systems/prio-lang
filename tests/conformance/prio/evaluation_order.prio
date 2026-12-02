@@ -1,6 +1,6 @@
 # Conformance: the order of evaluation
 
-prio: 0.1
+prio: 0.3
 namespace: conformance.prio
 
 > Lua leaves the order of evaluation open, and stores the targets of a

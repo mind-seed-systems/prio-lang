@@ -1,6 +1,6 @@
 # Conformance: sorting
 
-prio: 0.1
+prio: 0.3
 namespace: conformance.prio
 
 > Lua's sort is not stable and may raise "invalid order function" when the

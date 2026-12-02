@@ -84,8 +84,8 @@ disassemble the executable.
 The **manifest** records:
 
 - the source: file name, SHA-256, size, and the list of imported modules
-  (always empty in 0.1: a program is one document);
-- the language and compiler versions;
+  (currently empty because a program is one document);
+- the source document's language version and the compiler package version;
 - the Rust toolchain actually used: the full version line, release, commit;
 - dependencies: the crates linked into the program (`prio-rt`, with the hash
   of its source and its enabled features — none), and the hash of the
@@ -102,9 +102,9 @@ The manifest contains no timestamps and no absolute paths.
 
 A build is identified by its **build key**: a hash over the language version,
 the compiler version, the host interface version, the source hash, the source
-file's name, the subagent name, the runtime source hash, the full toolchain
-version and the flags. The file's name is in it because the program reports
-positions by that name and the artifacts are named after it: the same text
+file's name, the subagent name, the runtime package version and source hash,
+the full toolchain version and the flags. The file's name is in it because
+the program reports positions by that name and the artifacts are named after it. The same text
 under another name is another build. The key is written into the manifest and
 compiled into the program.
 

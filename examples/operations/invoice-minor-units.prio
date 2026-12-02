@@ -1,6 +1,6 @@
 # Invoice totals
 
-prio: 0.1
+prio: 0.3
 namespace: example.operations.invoice_minor_units
 description: Use bounded integer minor units to avoid binary floating-point prices.
 

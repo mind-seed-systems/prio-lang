@@ -1,6 +1,6 @@
 # Record selection
 
-prio: 0.1
+prio: 0.3
 namespace: example.data_processing.record_selection
 description: Filter the program's own typed records rather than external data.
 

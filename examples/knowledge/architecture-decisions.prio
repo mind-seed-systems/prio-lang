@@ -1,6 +1,6 @@
 # Architecture decisions
 
-prio: 0.1
+prio: 0.3
 namespace: example.knowledge.architecture_decisions
 description: Model decisions, alternatives and traceable supersession.
 

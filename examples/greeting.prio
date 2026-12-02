@@ -1,6 +1,6 @@
 # Greeting
 
-prio: 0.1
+prio: 0.3
 namespace: example.greeting
 
 ## schema Request

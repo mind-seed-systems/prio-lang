@@ -1,6 +1,6 @@
 # Stock reorder
 
-prio: 0.1
+prio: 0.3
 namespace: example.operations.stock_reorder
 description: Calculate reorder suggestions from stock and minimum thresholds.
 

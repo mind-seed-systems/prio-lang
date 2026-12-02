@@ -1,6 +1,6 @@
 # YAML settings
 
-prio: 0.1
+prio: 0.3
 namespace: example.data_processing.yaml_settings
 description: Extract a typed field from a synthetic YAML document.
 

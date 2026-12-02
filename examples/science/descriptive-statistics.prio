@@ -1,6 +1,6 @@
 # Descriptive statistics
 
-prio: 0.1
+prio: 0.3
 namespace: example.science.descriptive_statistics
 description: Calculate summary statistics for a bounded nonempty sample.
 

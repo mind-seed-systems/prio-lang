@@ -11,6 +11,7 @@
 }:
 
 let
+  manifest = builtins.fromTOML (builtins.readFile ../Cargo.toml);
   toolchain = builtins.fromTOML (builtins.readFile ../rust-toolchain.toml);
   expectedVersion = toolchain.toolchain.channel;
 in
@@ -22,7 +23,7 @@ assert lib.assertMsg (lib.all (tool: tool.version == expectedVersion) [
 ]) "Rust tools from flake.lock must match rust-toolchain.toml";
 rustPlatform.buildRustPackage {
   pname = "prio";
-  version = "0.1.0";
+  version = manifest.workspace.package.version;
 
   src = lib.fileset.toSource {
     root = ../.;

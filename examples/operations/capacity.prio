@@ -1,6 +1,6 @@
 # Capacity allocation
 
-prio: 0.1
+prio: 0.3
 namespace: example.operations.capacity
 description: Allocate finite capacity to requests in the priority order supplied by the caller.
 

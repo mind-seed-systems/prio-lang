@@ -19,7 +19,6 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use prio_lang::check::{Checked, Subagent, check};
 use prio_lang::codegen::{BuildInfo, MapEntry, MapKind, generate};
 use prio_lang::data::Data;
-use prio_lang::doc::LANGUAGE_VERSION;
 use prio_lang::{Diagnostic, SourceFile};
 use prio_rt::api::INTERFACE_VERSION;
 use serde_json::Value as Json;
@@ -241,18 +240,20 @@ fn json_of(data: &Data) -> Json {
 fn build_key(
     file: &SourceFile,
     source_hash: &str,
+    language_version: &str,
     agent: &Subagent,
     toolchain: &Toolchain,
 ) -> String {
     let mut identity = String::new();
     for part in [
         "prio-build-key-v2",
-        LANGUAGE_VERSION,
+        language_version,
         COMPILER_VERSION,
         INTERFACE_VERSION,
         source_hash,
         &file.name,
         &agent.name,
+        prio_rt::RUNTIME_VERSION,
         RUNTIME_SHA256,
         &toolchain.verbose_version,
         &CODEGEN_FLAGS.join(" "),
@@ -342,7 +343,13 @@ pub fn build_loaded(options: &BuildOptions, loaded: Loaded) -> Result<BuildOutpu
     } = loaded;
     let agent = select(&checked, options.agent.as_deref())?;
     let toolchain = Toolchain::discover().map_err(BuildError::Toolchain)?;
-    let key = build_key(&file, &source_hash, agent, &toolchain);
+    let key = build_key(
+        &file,
+        &source_hash,
+        checked.language_version,
+        agent,
+        &toolchain,
+    );
 
     let name = artifact_name(&options.source, agent, checked.subagents.len() == 1);
     let out_dir = match &options.out_dir {
@@ -482,7 +489,7 @@ pub fn build_loaded(options: &BuildOptions, loaded: Loaded) -> Result<BuildOutpu
             "modules": [],
         },
         "language": {
-            "version": LANGUAGE_VERSION,
+            "version": checked.language_version,
             "compiler": COMPILER_VERSION,
         },
         "toolchain": {

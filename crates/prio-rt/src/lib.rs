@@ -25,4 +25,4 @@ pub use table::Table;
 pub use value::{Multi, PResult, Str, VResult, Value, Var, arg};
 
 /// Version of this runtime. It is part of every build's identity.
-pub const RUNTIME_VERSION: &str = "0.1.0";
+pub const RUNTIME_VERSION: &str = env!("CARGO_PKG_VERSION");

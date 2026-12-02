@@ -26,7 +26,8 @@ manifest that records what they were built from. There is no interpreter and
 no fallback to one.
 
 **[v0.0.3 — The Index](docs/indexing.md)** is the latest project milestone.
-Prio is experimental and accepts document format `0.1`.
+The experimental compiler package is `0.3.0`. Use `prio: 0.3` in new
+documents. Existing `prio: 0.1` documents still work.
 The [documentation map](docs/README.md#current-state) identifies the compiler,
 host, storage and milestone versions and the status of native block syntax.
 
@@ -53,7 +54,7 @@ sandbox are enough.
 ````prio example=examples/greeting.prio
 # Greeting
 
-prio: 0.1
+prio: 0.3
 namespace: example.greeting
 
 ## schema Request

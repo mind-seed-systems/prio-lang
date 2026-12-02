@@ -25,9 +25,9 @@ author or producer said, with evidence of acquisition and derivation.
 The baseline landed in [PR #22](https://github.com/trioseed/prio-lang/pull/22).
 GitHub acquisition has scripted transport evidence. Live acquisition remains
 unverified. PNBS has an [accepted direction and proposed fixtures](../decisions/0004-native-block-syntax.md).
-The checked format is 0.1. A PNBS input may be stored as inert text with a
-failed `prio` extraction and yields no checked declaration. A future PNBS
-frontend joins through the same checked document model after
+The checker supports document formats 0.3 and 0.1. A PNBS input may be stored
+as inert text with a failed `prio` extraction and yields no checked
+declaration. A future PNBS frontend joins through the same checked model after
 [issue #20](https://github.com/trioseed/prio-lang/issues/20) qualifies it.
 
 ## Components and trust boundary

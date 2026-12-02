@@ -1,6 +1,6 @@
 # PostgreSQL parameterized query
 
-prio: 0.1
+prio: 0.3
 namespace: example.integrations.postgres_query
 description: Query only a configured disposable database using bound parameters.
 

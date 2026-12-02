@@ -1,6 +1,6 @@
 # Conformance: an error that nothing catches
 
-prio: 0.1
+prio: 0.3
 namespace: conformance.prio
 
 > An error that reaches the entry point ends the run as failed. What the

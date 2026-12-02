@@ -56,7 +56,7 @@ connections with `db.connect("<name>")`.
 - A host is required. It is a host name, or the directory of a Unix socket:
   `host=/run/postgresql`, or `?host=/run/postgresql` in a URL. A Unix socket
   with peer authentication needs no password in the file.
-- **Connections are not encrypted.** TLS is not supported in 0.1. A
+- **Connections are not encrypted.** The PostgreSQL client lacks TLS. A
   connection that asks for it (`sslmode=require`) is refused, and every other
   connection is made in the clear: use a Unix socket, or a network you trust
   with what the connection carries.

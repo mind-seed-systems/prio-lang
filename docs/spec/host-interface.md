@@ -16,7 +16,7 @@ the host does not hand it.
 | --- | --- |
 | Protocol, value encoding, capabilities, isolation, limits, cancellation | Implemented |
 | `parse.*`, `encode.json`, `hash.sha256`, `prio.*`, `clock.now`, `out.write` | Implemented |
-| `db.*` | Implemented for PostgreSQL. Connections are not encrypted: TLS is not supported in 0.1. |
+| `db.*` | Implemented for PostgreSQL. The client lacks TLS. |
 | `github.*`, `effects.*` | Implemented. The public verification suite uses scripted responses. A host provides the functions when configured for [GitHub access](#access). |
 | `agent.*` | Implemented with two adapters: `disabled` (the default; every call fails with `agent.unavailable`) and a recorded `fixture` for tests. There is no adapter for a live system: see [Orin integration](../orin.md). |
 | `index.*` | Implemented with a host-owned PostgreSQL store across runs. Filesystem scans use a granted root. GitHub acquisition is covered by scripted transport fixtures. |
@@ -240,7 +240,7 @@ No capability: this is the program's own document.
 PostgreSQL. Capability `db:<connection>`. The host's
 [configuration](../host-configuration.md) defines each named connection; a
 program never sees an address or a credential. Connections are not encrypted:
-TLS is not supported in 0.1.
+The PostgreSQL client lacks TLS.
 
 The [transaction example](../../examples/integrations/postgres-transaction.prio)
 uses a parameterized insert and reads it back inside a transaction. The

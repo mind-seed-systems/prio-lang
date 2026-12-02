@@ -1,6 +1,6 @@
 # Conformance: a function is one object
 
-prio: 0.1
+prio: 0.3
 namespace: conformance.lua
 
 > A function is equal to itself wherever it is mentioned, and to nothing

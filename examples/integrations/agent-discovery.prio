@@ -1,6 +1,6 @@
 # Subagent discovery
 
-prio: 0.1
+prio: 0.3
 namespace: example.integrations.agent_discovery
 description: List known contracts via the host adapter, not an ambient agent registry.
 

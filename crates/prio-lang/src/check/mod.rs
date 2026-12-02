@@ -10,8 +10,7 @@ use std::collections::HashSet;
 use crate::data::{self, Data};
 use crate::diag::Diagnostic;
 use crate::doc::{
-    Document, Field, LANGUAGE_VERSION, Section, SectionKind, Value, ValueKind, is_name,
-    parse_document,
+    Document, Field, Section, SectionKind, Value, ValueKind, is_name, parse_document,
 };
 use crate::hir::{FuncId, HostUse, Module, VarKind};
 use crate::source::{SourceFile, Span};
@@ -151,6 +150,7 @@ pub struct Record {
 /// A document that passed its checks.
 #[derive(Debug, Clone)]
 pub struct Checked {
+    pub language_version: &'static str,
     pub namespace: String,
     pub title: String,
     pub document: Document,
@@ -214,6 +214,10 @@ impl Checked {
 /// errors; warnings do not prevent it.
 pub fn check(file: &SourceFile) -> (Option<Checked>, Vec<Diagnostic>) {
     let (document, mut diags) = parse_document(file);
+    let language_version = document
+        .language_version()
+        .map_err(|diagnostic| diags.push(diagnostic))
+        .ok();
     let mut checker = Checker {
         diags: &mut diags,
         namespace: String::new(),
@@ -234,7 +238,8 @@ pub fn check(file: &SourceFile) -> (Option<Checked>, Vec<Diagnostic>) {
     if crate::diag::has_errors(&diags) {
         return (None, diags);
     }
-    let checked = Checked {
+    let checked = language_version.map(|language_version| Checked {
+        language_version,
         namespace,
         title: document.title.clone(),
         document,
@@ -243,8 +248,8 @@ pub fn check(file: &SourceFile) -> (Option<Checked>, Vec<Diagnostic>) {
         subagents,
         indexes,
         records,
-    };
-    (Some(checked), diags)
+    });
+    (checked, diags)
 }
 
 struct Checker<'a> {
@@ -262,22 +267,6 @@ impl Checker<'_> {
     }
 
     fn header(&mut self, document: &Document) {
-        match document.field("prio") {
-            Some(field) => match field.value.as_text() {
-                Some(LANGUAGE_VERSION) => {}
-                Some(other) => self.error(
-                    "P0020",
-                    field.value.span,
-                    format!("unsupported language version '{other}'; this toolchain reads {LANGUAGE_VERSION}"),
-                ),
-                None => self.error("P0020", field.value.span, "'prio' must be the language version, for example 0.1"),
-            },
-            None => self.error(
-                "P0020",
-                document.title_span,
-                format!("the document does not state its language version; add 'prio: {LANGUAGE_VERSION}'"),
-            ),
-        }
         match document.field("namespace") {
             Some(field) => match field.value.as_text() {
                 Some(namespace) if is_name(namespace) => self.namespace = namespace.to_string(),

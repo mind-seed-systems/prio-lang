@@ -1,6 +1,6 @@
 # Service dependency map
 
-prio: 0.1
+prio: 0.3
 namespace: example.knowledge.service_map
 description: Describe components and explicit dependency links.
 

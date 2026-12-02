@@ -44,11 +44,14 @@ pub fn cache_root() -> PathBuf {
 
 /// The compiled runtime for a toolchain, building it when the cache has none.
 pub fn ensure(toolchain: &Toolchain) -> Result<Runtime, String> {
-    let dir = cache_root().join("runtime").join(format!(
-        "{}-{}",
-        &RUNTIME_SHA256[..16],
-        toolchain.fingerprint()
-    ));
+    let dir = cache_root()
+        .join("runtime")
+        .join(prio_rt::RUNTIME_VERSION)
+        .join(format!(
+            "{}-{}",
+            &RUNTIME_SHA256[..16],
+            toolchain.fingerprint()
+        ));
     let runtime = Runtime {
         rlib: dir.join("libprio_rt.rlib"),
         assembly: dir.join("prio_rt.s"),
@@ -82,6 +85,8 @@ pub fn ensure(toolchain: &Toolchain) -> Result<Runtime, String> {
     }
     let output = Command::new(&toolchain.rustc)
         .current_dir(&staging)
+        // The embedded runtime also needs the package version without Cargo.
+        .env("CARGO_PKG_VERSION", prio_rt::RUNTIME_VERSION)
         .args(CODEGEN_FLAGS)
         .args(["--crate-type", "rlib", "--crate-name", "prio_rt"])
         .args(["--emit", "asm,link", "--out-dir", "."])

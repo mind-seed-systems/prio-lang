@@ -1,6 +1,6 @@
 # Dependency ordering
 
-prio: 0.1
+prio: 0.3
 namespace: example.engineering.dependency_order
 description: Build a deterministic dependency order or report a blocked graph.
 

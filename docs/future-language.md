@@ -1,7 +1,8 @@
 # The language to come
 
-Version 0.1 is the first working revision of Prio. This document says what
-Prio is meant to become beyond it: for each capability, what it is for, how it
+Version 0.1 was the first working revision of Prio. The current document
+format is 0.3, which retains the 0.1 grammar and semantics. This document says
+what Prio is meant to become: for each capability, what it is for, how it
 is meant to behave, what it depends on, how it will be accepted, and its
 status.
 
@@ -46,7 +47,7 @@ refuse, and the result is marked as what it is.
 
 ## 1. Lua compatibility
 
-### 1.1 The 0.1 subset
+### 1.1 The supported Lua subset
 **Status: implemented.** A strict subset of Lua 5.4, compiled; every
 difference from Lua written down and tested ([spec/script.md](spec/script.md),
 `tests/conformance`).
@@ -142,8 +143,8 @@ Collecting cycles during a run is **unresolved**: no workload has needed it.
 ## 3. Modules, packages and versions
 
 ### 3.1 Imports between documents
-**Status: accepted.** The document format reserves this; 0.1 has no import
-mechanism and a program is one document.
+**Status: accepted.** The document format reserves this. A program is
+currently one document.
 - *Purpose:* shared schemas, shared functions, libraries written in Prio.
 - *Behaviour (proposed):* an `## import name` section naming a namespace, a
   path and a version, pinned by hash in a lockfile. Imported scripts expose
@@ -301,7 +302,7 @@ always marked as inferred rather than found.
 
 ## 7. Extraction and code analysis
 
-### 7.1 The 0.1 extractors
+### 7.1 The supported extractors
 **Status: implemented.** `text`, `markdown`, `structured`, `rust` and `prio`,
 each bounded in time and memory by the size of its input
 ([indexing.md](indexing.md#extractors)).
@@ -362,8 +363,8 @@ when granted, by others.
 ## 9. Connectors
 
 ### 9.1 Databases
-**Status:** PostgreSQL **implemented** (the `db` module of the
-[host interface](spec/host-interface.md#databases); no TLS in 0.1). An embedded
+**Status:** PostgreSQL **implemented** without TLS through the `db` module of
+the [host interface](spec/host-interface.md#databases). An embedded
 SQLite store for single-user installations, behind the same `db` namespace,
 **proposed**.
 
@@ -423,12 +424,12 @@ test verifies it across machines.
 ### 10.7 Verifying the translation
 **Status: proposed.** Generated Lua programs, run under the reference
 interpreter and through the pipeline, compared at scale; and a system-call
-filter for the sandbox, which 0.1 does not have.
+filter for the sandbox.
 
 ## 11. Library, tools, editors and distribution
 
 ### 11.1 The standard library
-**Status:** the 0.1 library **implemented**; additions proposed in 1.3, 2.7
+**Status:** the current library is **implemented**. Additions are proposed in 1.3, 2.7
 and 6.6.
 
 ### 11.2 The command line
@@ -478,7 +479,7 @@ and the consuming tool can validate it.
 
 | Revision | Content |
 | --- | --- |
-| Document format 0.1, through milestone v0.0.3 | The working language, including the persistent index and source scans |
+| Milestone v0.0.3 and document formats 0.3 and 0.1 | The working language, including the persistent index and source scans |
 | Next proposed work | Recovery (4.6), events (5.4), more extractors (7.2), `prio index` and `prio test`. PNBS has its own activation and migration work (3.6). |
 | Later proposed work | Imports and packages (3.1, 3.2), varargs and `utf8` (1.2, 1.3), exact numbers and time (2.7), inferred types (2.2), the language server (11.4), replay (4.7) |
 | Stable format | A stable document format and host interface with a compatibility promise. Live Orin integration (8.3, 8.4) depends on a peer interface. |

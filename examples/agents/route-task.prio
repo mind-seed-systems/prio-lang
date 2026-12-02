@@ -1,6 +1,6 @@
 # Task routing
 
-prio: 0.1
+prio: 0.3
 namespace: example.agents.route_task
 description: Route a typed task to an illustrative role without invoking another agent.
 

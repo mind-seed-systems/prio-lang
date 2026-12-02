@@ -1,6 +1,6 @@
 # Typed configuration
 
-prio: 0.1
+prio: 0.3
 namespace: example.knowledge.configuration
 description: Use nested schemas, optional fields, maps and extension fields.
 x-example: synthetic

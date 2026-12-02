@@ -1,6 +1,6 @@
 # Host output
 
-prio: 0.1
+prio: 0.3
 namespace: example.host.output_report
 description: Write a synthetic JSON report into the explicitly selected output directory.
 

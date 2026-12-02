@@ -1,6 +1,6 @@
 # Integer arithmetic
 
-prio: 0.1
+prio: 0.3
 namespace: example.fundamentals.arithmetic
 description: Compute a bounded quotient and remainder for positive divisors.
 
