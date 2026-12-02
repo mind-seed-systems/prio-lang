@@ -10,6 +10,8 @@ use prio_host::modules::Module;
 use prio_host::modules::core::Core;
 use prio_host::modules::db::Db;
 use prio_host::modules::github::{GhCli, GitHub};
+use prio_host::modules::index::Index;
+use prio_host::policy::resolve_directory;
 use prio_host::{
     Capabilities, FileLedger, Host, HostConfig, Isolation, Outcome, Report, RunOptions,
 };
@@ -433,14 +435,32 @@ pub fn run(args: &[String], out: &mut dyn Write, err: &mut dyn Write) -> Command
             ));
         }
     };
+    // The document as the host knows it: the file its path leads to. The
+    // directories of its contract, and the roots of its index declarations,
+    // are relative to the directory that holds it.
+    let document = std::fs::canonicalize(&source).map_err(|e| {
+        format!(
+            "cannot resolve the document {}: {e}",
+            printable(&source.display().to_string())
+        )
+    })?;
+    let document_directory = document.parent().unwrap_or(Path::new("/")).to_path_buf();
+    // A directory given on the command line is relative to where it was given.
+    let working = std::env::current_dir()
+        .map_err(|e| format!("cannot tell the working directory: {e}"))?;
     let mut granted: Vec<String> = options
         .all("grant")
         .into_iter()
-        .map(str::to_string)
+        .map(|capability| resolve_directory(capability, &working))
         .collect();
-    // What the contract requests, as the document was read now.
+    // What the contract requests, as the document was read now, read as the
+    // contract means it.
     if options.flag("grant-requested") {
-        granted.extend(requested);
+        granted.extend(
+            requested
+                .iter()
+                .map(|capability| resolve_directory(capability, &document_directory)),
+        );
     }
     if let Some(capabilities) = &configured {
         granted.extend(capabilities.iter().cloned());
@@ -467,6 +487,7 @@ pub fn run(args: &[String], out: &mut dyn Write, err: &mut dyn Write) -> Command
         granted: Capabilities::parse(&granted),
         out_dir: options.value("out").map(PathBuf::from),
         cancel: Arc::new(AtomicBool::new(false)),
+        document: Some(document),
         ..RunOptions::default()
     };
     if let Some(timeout) = options.value("timeout") {
@@ -474,10 +495,14 @@ pub fn run(args: &[String], out: &mut dyn Write, err: &mut dyn Write) -> Command
             .parse()
             .map_err(|_| "--timeout takes a number of seconds".to_string())?;
     }
+    // The connection the index is kept in is the host's, not a program's.
     let mut modules: Vec<Box<dyn Module>> = vec![
         Box::new(Core { fixed_time: None }),
-        Box::new(Db::new(config.connections)),
+        Box::new(Db::new(config.program_connections())),
     ];
+    if let Some(connection) = config.index_connection() {
+        modules.push(Box::new(Index::new(connection.clone())));
+    }
     modules.extend(github_module(&options)?);
     let mut host = Host::new(modules);
     let report = host.run(&output.executable, &output.manifest, &run_options, out);

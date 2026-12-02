@@ -335,6 +335,13 @@ fn timestamp_text(date: Date, time: Time) -> Result<String, String> {
 
 // ----- JSON ------------------------------------------------------------------
 
+/// Whether a JSON value can cross the boundary as data, and so be stored as
+/// `json` or `jsonb` and read back: no record in it has the reserved key,
+/// and it is not nested beyond the limit. The error says why not.
+pub fn check_data(value: &Json) -> Result<(), String> {
+    check_json(value, 0)
+}
+
 /// Whether a JSON value can cross the boundary as data: no record in it has
 /// the reserved key, and it is not nested beyond the limit.
 fn check_json(value: &Json, depth: usize) -> Result<(), String> {

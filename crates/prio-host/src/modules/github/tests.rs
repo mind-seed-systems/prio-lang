@@ -138,6 +138,7 @@ impl Harness {
             out_dir: None,
             open_transactions: &mut open_transactions,
             cancel: &self.cancel,
+            document: None,
         };
         let mut values = self.github.call(function, &args, &mut context)?;
         assert_eq!(values.len(), 1, "'{function}' returns one value");
@@ -4023,6 +4024,7 @@ fn a_function_the_module_does_not_have_is_unavailable() {
         out_dir: None,
         open_transactions: &mut open_transactions,
         cancel: &harness.cancel,
+        document: None,
     };
     let error = harness
         .github

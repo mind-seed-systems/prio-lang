@@ -1,5 +1,6 @@
-//! The host configuration: the database connections a host offers, and the
-//! capabilities it grants to the subagents of particular documents.
+//! The host configuration: the database connections a host offers, where its
+//! index is, and the capabilities it grants to the subagents of particular
+//! documents.
 //!
 //! The file belongs to the person who runs the host. It holds addresses and
 //! may hold credentials, so it lives outside any repository and nothing in it
@@ -10,10 +11,16 @@
 //! url = "postgresql:///appdb?host=/run/example"
 //! statement_timeout_ms = 30000
 //!
+//! [connections.index]
+//! url = "postgresql:///prio_index?host=/run/example"
+//!
+//! [index]
+//! connection = "index"
+//!
 //! [grants."example.ns/agent-name"]
 //! source = "/srv/example/agents/agent.prio"
 //! sha256 = "…"                                  # optional
-//! capabilities = ["db:main", "clock"]
+//! capabilities = ["db:main", "clock", "fs.read:/srv/example/notes"]
 //! ```
 //!
 //! A grant is bound to a document, not to the name a document gives its
@@ -136,11 +143,21 @@ pub enum Standing<'a> {
     Withheld(String),
 }
 
+/// Where the index lives.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct IndexConfig {
+    /// The name of the configured connection the index is kept in. It is the
+    /// host's: `db.connect` does not offer it to programs.
+    pub connection: String,
+}
+
 /// What a host is configured with.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct HostConfig {
-    /// The connections `db.connect` can name.
+    /// The configured connections, by name.
     pub connections: BTreeMap<String, ConnectionConfig>,
+    /// The index, when the host has one.
+    pub index: Option<IndexConfig>,
     /// Standing grants, by the `<namespace>/<name>` of the subagent.
     pub grants: BTreeMap<String, Grant>,
 }
@@ -277,6 +294,31 @@ impl Reader<'_> {
         Ok(connection)
     }
 
+    /// The `[index]` table: the name of the connection the index is kept
+    /// in, and where it is written, to be checked once every connection is
+    /// known.
+    fn index(&self, value: &Spanned<DeValue<'_>>) -> Result<(String, Range<usize>), String> {
+        let table = self.table(value, "'index'")?;
+        let mut connection = None;
+        for (_, value) in self.known(table, "'index'", &["connection"])? {
+            match value.get_ref().as_str() {
+                Some(name) => connection = Some((name.to_string(), value.span())),
+                None => {
+                    return Err(self.error(
+                        value.span(),
+                        "the 'connection' of 'index' must be a string: the name of a configured connection",
+                    ));
+                }
+            }
+        }
+        connection.ok_or_else(|| {
+            self.error(
+                value.span(),
+                "'index' has no 'connection': the name of the configured connection the index is kept in",
+            )
+        })
+    }
+
     fn grant(
         &self,
         subagent: &Spanned<toml::de::DeString<'_>>,
@@ -403,6 +445,13 @@ fn check_capability(capability: &str) -> Result<(), String> {
         (true, None | Some("")) => Err(format!(
             "capability '{class}' needs an argument: write {class}:<what it applies to>, or {class}:* for all"
         )),
+        // A directory written here is relative to nothing the host could
+        // name, so it could never cover a directory that is read.
+        (true, Some(directory)) if class == "fs.read" && !Path::new(directory).is_absolute() => {
+            Err(format!(
+                "the directory of '{capability}' must be an absolute path; '/' covers every directory"
+            ))
+        }
         _ => Ok(()),
     }
 }
@@ -430,10 +479,11 @@ impl HostConfig {
             }
         })?;
         let mut config = HostConfig::default();
+        let mut index = None;
         for (key, value) in reader.known(
             document.get_ref(),
             "the configuration",
-            &["connections", "grants"],
+            &["connections", "index", "grants"],
         )? {
             match key.get_ref().as_ref() {
                 "connections" => {
@@ -444,6 +494,7 @@ impl HostConfig {
                             .insert(name.get_ref().to_string(), connection);
                     }
                 }
+                "index" => index = Some(reader.index(value)?),
                 _ => {
                     for (subagent, entry) in reader.table(value, "'grants'")? {
                         let grant = reader.grant(subagent, entry)?;
@@ -452,7 +503,35 @@ impl HostConfig {
                 }
             }
         }
+        if let Some((connection, span)) = index {
+            if !config.connections.contains_key(&connection) {
+                return Err(reader.error(
+                    span,
+                    format!(
+                        "the index is kept in the connection '{connection}', which is not configured; define it in [connections.{connection}]"
+                    ),
+                ));
+            }
+            config.index = Some(IndexConfig { connection });
+        }
         Ok(config)
+    }
+
+    /// The connections a program can open with `db.connect`: all of them but
+    /// the one the index is kept in, which is the host's own.
+    pub fn program_connections(&self) -> BTreeMap<String, ConnectionConfig> {
+        let mut connections = self.connections.clone();
+        if let Some(index) = &self.index {
+            connections.remove(&index.connection);
+        }
+        connections
+    }
+
+    /// The connection the index is kept in, when the host has an index.
+    pub fn index_connection(&self) -> Option<&ConnectionConfig> {
+        self.index
+            .as_ref()
+            .and_then(|index| self.connections.get(&index.connection))
     }
 
     /// Reads the configuration file at a path the caller chose. The file
@@ -632,7 +711,11 @@ capabilities = ["db:main", "clock", "github.read:example/*", "db:main"]
     fn unknown_keys_are_errors_wherever_they_are() {
         assert_eq!(
             problem("[conections.main]\nurl = \"host=/run/example\"\n"),
-            "1:2: unknown key 'conections' in the configuration; the keys are: connections, grants"
+            "1:2: unknown key 'conections' in the configuration; the keys are: connections, index, grants"
+        );
+        assert_eq!(
+            problem("[index]\nconnection = \"main\"\nschema = \"x\"\n"),
+            "3:1: unknown key 'schema' in 'index'; the keys are: connection"
         );
         assert_eq!(
             problem("[connections.main]\nurl = \"host=/run/example\"\ntimeout = 5\n"),
@@ -699,14 +782,64 @@ capabilities = ["db:main", "clock", "github.read:example/*", "db:main"]
         assert!(with("clock:utc").contains("capability 'clock' takes no argument"));
         assert!(with("db").contains("capability 'db' needs an argument"));
         assert!(with("db:").contains("capability 'db' needs an argument"));
+        // A directory in the configuration is relative to nothing.
+        for relative in ["fs.read:docs", "fs.read:./docs", "fs.read:*"] {
+            assert!(
+                with(relative).contains("must be an absolute path"),
+                "{relative}: {}",
+                with(relative)
+            );
+        }
         let source = document("never", "agent.prio", "a document\n");
         assert!(
             HostConfig::parse(&format!(
-                "[grants.\"a/b\"]\nsource = {}\ncapabilities = [\"db:*\"]\n",
+                "[grants.\"a/b\"]\nsource = {}\ncapabilities = [\"db:*\", \"fs.read:/srv/notes\", \"fs.read:/\"]\n",
                 quoted(&source)
             ))
             .is_ok()
         );
+    }
+
+    #[test]
+    fn the_index_is_kept_in_a_configured_connection_that_programs_do_not_get() {
+        let config = HostConfig::parse(
+            "[index]\nconnection = \"store\"\n\n[connections.main]\nurl = \"host=/run/example dbname=app\"\n\n[connections.store]\nurl = \"host=/run/example dbname=index\"\n",
+        )
+        .unwrap();
+        assert_eq!(
+            config.index,
+            Some(IndexConfig {
+                connection: "store".to_string()
+            })
+        );
+        assert_eq!(
+            config.index_connection().map(|c| c.url.as_str()),
+            Some("host=/run/example dbname=index")
+        );
+        // The index's connection is the host's: a program cannot name it.
+        assert_eq!(
+            config
+                .program_connections()
+                .keys()
+                .map(String::as_str)
+                .collect::<Vec<_>>(),
+            ["main"]
+        );
+        // Without an index, every connection is a program's.
+        let plain =
+            HostConfig::parse("[connections.main]\nurl = \"host=/run/example\"\n").unwrap();
+        assert_eq!(plain.index, None);
+        assert_eq!(plain.index_connection(), None);
+        assert_eq!(plain.program_connections().len(), 1);
+
+        // The connection must be there, and be named.
+        assert_eq!(
+            problem("[index]\nconnection = \"store\"\n"),
+            "2:14: the index is kept in the connection 'store', which is not configured; define it in [connections.store]"
+        );
+        assert!(problem("[index]\n").contains("'index' has no 'connection'"));
+        assert!(problem("[index]\nconnection = 3\n").contains("must be a string"));
+        assert!(problem("index = \"store\"\n").contains("'index' must be a table"));
     }
 
     #[test]

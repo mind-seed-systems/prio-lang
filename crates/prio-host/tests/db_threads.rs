@@ -72,6 +72,7 @@ impl Run {
             out_dir: None,
             open_transactions: &mut self.open_transactions,
             cancel: &self.cancel,
+            document: None,
         };
         self.db.call(function, args, &mut context)
     }

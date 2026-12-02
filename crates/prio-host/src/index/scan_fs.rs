@@ -10,10 +10,15 @@
 //! is reported as an entry that was not read. This holds also against a tree
 //! that is changed while it is walked: nothing is ever opened by a path from
 //! the root, only by a name inside a directory that is already open.
+//!
+//! The root itself can be opened the same way, from a directory that holds
+//! it ([`open_root`]): that is how a scan stays inside the directory it was
+//! granted, even when what lies between the two is changed.
 
+use std::ffi::OsStr;
 use std::fs;
 use std::os::fd::OwnedFd;
-use std::path::Path;
+use std::path::{Component, Path};
 
 use rustix::fs::{AtFlags, CWD, Dir, FileType, Mode, OFlags, fstat, openat, statat};
 use rustix::io::Errno;
@@ -134,6 +139,85 @@ pub fn walk(
                 other => format!("cannot read the root: {other}"),
             }
         })?;
+    Ok(walk_open(directory, filter, max_file_bytes, visit))
+}
+
+/// Opens the root of a walk from a directory that holds it, or is it.
+/// `base` is an absolute, normalised path; `root` is `base` or a path
+/// inside it.
+///
+/// The directory that holds `base` is opened by its path, as whoever chose
+/// `base` wrote it. From there on, `base` and each directory on the way to
+/// `root` are opened by name inside the one above, and never through a
+/// symbolic link. So a link from `base` down leads nowhere, and a tree that
+/// is changed while its root is opened cannot lead outside `base`. The
+/// directories on the way need to be searchable only; `root` is opened for
+/// reading.
+pub fn open_root(base: &Path, root: &Path) -> Result<OwnedFd, String> {
+    let below = root
+        .strip_prefix(base)
+        .map_err(|_| "the root is not inside the directory it is opened from".to_string())?;
+    // The names to open one inside the other: the last part of `base`, and
+    // the parts of `root` below it.
+    let mut names: Vec<&OsStr> = Vec::new();
+    let start = match (base.parent(), base.file_name()) {
+        (Some(parent), Some(name)) => {
+            names.push(name);
+            parent
+        }
+        _ => base,
+    };
+    for component in below.components() {
+        match component {
+            Component::Normal(name) => names.push(name),
+            _ => return Err("the root is not a normalised path".to_string()),
+        }
+    }
+    let refused = |what: &Path, error: Errno| match error {
+        Errno::NOTDIR | Errno::LOOP => format!(
+            "{}: not a directory; a symbolic link is not followed",
+            what.display()
+        ),
+        other => format!("{}: {other}", what.display()),
+    };
+    let Some((last, through)) = names.split_last() else {
+        // The root is the root of the file system.
+        return openat(CWD, start, open_flags() | OFlags::DIRECTORY, Mode::empty())
+            .map_err(|error| refused(start, error));
+    };
+    // Opened only to look names up in: searching a directory needs no
+    // permission to read it.
+    let searchable = OFlags::PATH | OFlags::DIRECTORY | OFlags::CLOEXEC;
+    let mut directory =
+        openat(CWD, start, searchable, Mode::empty()).map_err(|error| refused(start, error))?;
+    let mut path = start.to_path_buf();
+    for name in through {
+        path.push(name);
+        directory = openat(
+            &directory,
+            *name,
+            searchable | OFlags::NOFOLLOW,
+            Mode::empty(),
+        )
+        .map_err(|error| refused(&path, error))?;
+    }
+    path.push(last);
+    openat(
+        &directory,
+        *last,
+        open_flags() | OFlags::DIRECTORY,
+        Mode::empty(),
+    )
+    .map_err(|error| refused(&path, error))
+}
+
+/// Walks a directory that is open already, the way [`walk`] walks its root.
+pub fn walk_open(
+    directory: OwnedFd,
+    filter: &Filter,
+    max_file_bytes: u64,
+    visit: &mut dyn FnMut(Entry) -> Next,
+) -> Walk {
     let mut state = Walk {
         seen: 0,
         complete: true,
@@ -148,7 +232,7 @@ pub fn walk(
             let pending = match files(&directory, &path, filter, max_file_bytes, &mut state, visit)
             {
                 Ok(Some(directories)) => directories,
-                Ok(None) => return Ok(stopped(state)),
+                Ok(None) => return stopped(state),
                 Err(message) => {
                     state.complete = false;
                     state.problems.push(format!("{}: {message}", shown(&path)));
@@ -193,7 +277,7 @@ pub fn walk(
             }
         }
     }
-    Ok(state)
+    state
 }
 
 fn shown(path: &str) -> &str {
@@ -574,5 +658,63 @@ mod tests {
         // A link to a directory is not a directory to walk.
         std::os::unix::fs::symlink(&root, root.join("self")).unwrap();
         assert!(walk(&root.join("self"), &filter, 10, &mut ignore).is_err());
+    }
+
+    fn walked(directory: OwnedFd) -> Vec<String> {
+        let mut found = Vec::new();
+        let walk = walk_open(directory, &Filter::default(), 1024, &mut |entry| {
+            found.push(entry.path);
+            Next::Continue
+        });
+        assert!(walk.complete, "{walk:?}");
+        found
+    }
+
+    #[test]
+    fn a_root_is_opened_from_its_base_and_never_through_a_link() {
+        let base = tree("open-root");
+        write(&base, "real/inner/file.txt", "inside");
+        let outside = tree("open-root-outside");
+        write(&outside, "inner/file.txt", "outside");
+        std::os::unix::fs::symlink(&outside, base.join("alias")).unwrap();
+
+        // The base itself, where the link is an entry that is not read, and
+        // a directory inside it.
+        assert_eq!(
+            walked(open_root(&base, &base).unwrap()),
+            ["alias", "real/inner/file.txt"]
+        );
+        assert_eq!(
+            walked(open_root(&base, &base.join("real/inner")).unwrap()),
+            ["file.txt"]
+        );
+        // A link below the base is no way anywhere: not as the root, and not
+        // on the way to it.
+        for root in ["alias", "alias/inner"] {
+            let error = open_root(&base, &base.join(root)).unwrap_err();
+            assert!(error.contains("a symbolic link is not followed"), "{error}");
+        }
+        // Nor is the base itself a link.
+        let error = open_root(&base.join("alias"), &base.join("alias/inner")).unwrap_err();
+        assert!(error.contains("a symbolic link is not followed"), "{error}");
+        // What holds the base is opened by its path, as it was written.
+        let above = base.with_file_name("open-root-above");
+        let _ = fs::remove_file(&above);
+        std::os::unix::fs::symlink(&base, &above).unwrap();
+        assert_eq!(
+            walked(open_root(&above.join("real"), &above.join("real/inner")).unwrap()),
+            ["file.txt"]
+        );
+        // The directories on the way to the root are only looked through.
+        fs::set_permissions(base.join("real"), fs::Permissions::from_mode(0o111)).unwrap();
+        let through = open_root(&base, &base.join("real/inner")).map(walked);
+        let listed = open_root(&base, &base.join("real"));
+        fs::set_permissions(base.join("real"), fs::Permissions::from_mode(0o755)).unwrap();
+        assert_eq!(through.unwrap(), ["file.txt"]);
+        assert!(listed.is_err());
+        // A root that is not inside the base, or not there, is refused.
+        assert!(open_root(&base.join("real"), &base).is_err());
+        assert!(open_root(&base, &base.join("missing")).is_err());
+        assert!(open_root(&base, &base.join("real/inner/file.txt")).is_err());
     }
 }
