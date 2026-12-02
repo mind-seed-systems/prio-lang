@@ -78,6 +78,11 @@ publication and file revision. An omitted work item retains its last recorded
 observation. Check the retrieval time and scan coverage when using these
 rows as evidence of current provider state.
 
+The [proposed Index architecture](spec/index.md) extends this baseline with
+stable identities and durable evidence. Its [PostgreSQL model](spec/index-postgresql.md)
+and [implementation roadmap](index-roadmap.md) cover storage, migration and
+acceptance.
+
 ## Which files
 
 `include` and `exclude` are patterns on paths relative to the root, with `/`
