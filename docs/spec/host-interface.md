@@ -17,9 +17,9 @@ the host does not hand it.
 | Protocol, value encoding, capabilities, isolation, limits, cancellation | Implemented |
 | `parse.*`, `encode.json`, `hash.sha256`, `prio.*`, `clock.now`, `out.write` | Implemented |
 | `db.*` | Implemented for PostgreSQL. Connections are not encrypted: TLS is not supported in 0.1. |
-| `github.*`, `effects.*` | Implemented, and verified against scripted, synthetic responses only: nothing here has been exercised against GitHub itself. A host provides them only when it is started with them (see [Access](#access)). |
+| `github.*`, `effects.*` | Implemented. The public verification suite uses scripted responses. A host provides the functions when configured for [GitHub access](#access). |
 | `agent.*` | Implemented with two adapters: `disabled` (the default; every call fails with `agent.unavailable`) and a recorded `fixture` for tests. There is no adapter for a live system: see [Orin integration](../orin.md). |
-| `index.*` | Implemented when the host configures a PostgreSQL index. GitHub index scans use the GitHub transport. |
+| `index.*` | Implemented with a host-owned PostgreSQL store across runs. Filesystem scans use a granted root. GitHub acquisition is covered by scripted transport fixtures. |
 
 ## Protocol
 
@@ -242,15 +242,10 @@ PostgreSQL. Capability `db:<connection>`. The host's
 program never sees an address or a credential. Connections are not encrypted:
 TLS is not supported in 0.1.
 
-```lua
-local conn = db.connect("main")
-local rows = conn:query("select id, title from decision where status = $1", {"accepted"})
-for _, row in ipairs(rows) do print(row.id, row.title) end
-
-conn:transaction(function(tx)
-  tx:exec("insert into decision (id, title) values ($1, $2)", {"d.9", "Use Prio"})
-end)
-```
+The [transaction example](../../examples/integrations/postgres-transaction.prio)
+uses a parameterized insert and reads it back inside a transaction. The
+[PostgreSQL walkthrough](../../examples/README.md#postgresql) runs it,
+a parameterized query and an idempotent migration on a disposable server.
 
 | Function | Result |
 | --- | --- |
@@ -814,13 +809,12 @@ made, which after a redirect is not the one it was given. Anything else means,
 for a request that only reads, that nothing was changed, and for a write that
 its outcome is unknown.
 
-This revision is verified against scripted, synthetic responses only: the
-functions, the pagination and the ledger are tested with a transport that
-answers from a script and reaches nothing. Nothing here has been exercised
-against GitHub itself, and `gh` was never run. In particular, how the host
-reads what `gh` prints, and what it takes `gh` to do with a redirect, is
-tested on text written by hand and on a stand-in program, in the form
-`gh api --include` is understood to print, not on the output of a real run.
+The public host tests verify the functions, pagination and ledger against
+scripted responses. They exercise interpretation of `gh api --include`
+output with synthetic text and a stand-in executable. The
+[reconciliation evidence](../requirements.md) records a historical live
+workload separately. GitHub index acquisition has fixture coverage and
+remains unverified against the live service.
 
 ### Other subagents
 
@@ -842,4 +836,7 @@ a host refuses a program built for another version rather than guess.
 | Version | Change |
 | --- | --- |
 | 0.1 | The first interface |
-| 0.2 | `github.tree` added |
+| 0.2 | Current function table, including `github.tree` and the persistent implementation of the `index.*` API. |
+
+The interface version is independent of the document format, wire protocol,
+index schema and project milestones. See the [version map](../README.md#current-state).

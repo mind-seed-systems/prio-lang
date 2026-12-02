@@ -1,24 +1,71 @@
 # Prio examples
 
-A synthetic, executable learning corpus for Prio 0.1. Start with [greeting](greeting.prio) and [knowledge](knowledge.prio), then explore a domain. The existing [reconciliation example](reconcile/reconcile.prio) is a larger integration workload.
+This corpus uses synthetic data and Prio's implemented document format,
+`0.1`. Start with [greeting](greeting.prio) and [knowledge](knowledge.prio),
+then move from local scripts to programs that ask the host for access.
+The [PNBS specification](../docs/pnbs.md) describes the future
+format.
 
 ## How to use
 
-From the repository root in the pinned development shell:
+From the repository root, enter the pinned development shell with
+`nix develop`, then build the CLI:
 
 ```sh
-nix develop
 cargo build --locked -p prio-cli
-./target/debug/prio check examples/knowledge/service-map.prio
-./target/debug/prio inspect examples/indexing/prio-corpus.prio
-./target/debug/prio run examples/fundamentals/arithmetic.prio --input '{"dividend":17,"divisor":5}' --report target/example-report.json
 ```
 
-The returned value is included in a run report when requested; programs need not print it. [cases.json](cases.json) holds typed input and expected first return values for offline examples. CI checks every example recursively and compiles/runs the offline cases without external credentials or grants. Data documents are checked, not executed. CI also runs the host examples with a fixed clock and scratch output, the database examples with a throwaway local PostgreSQL server, and the GitHub and agent examples with recorded synthetic adapters. The prerequisites for running those examples manually are below. The [persistent index example](#persistent-index) scans a synthetic corpus through a compiled program.
+### Data documents
 
-Each example uses a distinct namespace; schemas and references are document-local. Examples are not production implementations: bounded synthetic inputs are intentional. See the [document specification](../docs/spec/document.md), [script specification](../docs/spec/script.md) and [host interface](../docs/spec/host-interface.md) for normative semantics.
+For any **Data** entry, substitute its path in these commands:
+
+```sh
+./target/debug/prio check examples/knowledge/service-map.prio
+./target/debug/prio inspect examples/knowledge/service-map.prio
+```
+
+Successful checks report the number of records, schemas, index declarations
+and subagents. Inspection shows the names and structure of those items. For
+example, the service map has one schema and three service records. These
+commands only need the CLI and the example document. They use no grants.
+Inspecting an index declaration also works without PostgreSQL or GitHub.
+Applying declarations and scanning sources are separate operations shown
+under [Persistent index](#persistent-index).
+
+### Offline programs
+
+For each **Offline** entry, find its path in [cases.json](cases.json).
+Copy a case's `input` as JSON into `--input` and compare
+`detail.values[0]` in the report with `expected`. Standard output is empty
+unless the case includes a `stdout` expectation. The pinned development
+shell provides the compiler, linker and sandbox. These examples use no
+grants, credentials or external services.
+
+```sh
+example_demo=$(mktemp -d)
+: > "$example_demo/host.toml"
+./target/debug/prio run examples/fundamentals/arithmetic.prio \
+  --config "$example_demo/host.toml" --input '{"dividend":17,"divisor":5}' \
+  --out-dir "$example_demo/arithmetic" --report "$example_demo/arithmetic.json"
+cat "$example_demo/arithmetic.json"
+```
+
+This case returns `{"quotient":3,"remainder":2}`. The temporary host
+configuration is empty and the report and build artifacts go in the
+temporary directory. The programs use the bounded synthetic inputs
+described by their contracts and sample cases. See the
+[document specification](../docs/spec/document.md),
+[script specification](../docs/spec/script.md) and
+[host interface](../docs/spec/host-interface.md) for semantics.
 
 ## Catalog
+
+### First examples
+
+| Example | Focus | Mode |
+| --- | --- | --- |
+| [Greeting](greeting.prio) | Run a typed subagent with an optional input field, a loop and printed output. | Offline |
+| [Example knowledge](knowledge.prio) | Declare schemas, records, references and a multiline value in one document. | Data |
 
 ### Knowledge
 
@@ -45,13 +92,14 @@ Each example uses a distinct namespace; schemas and references are document-loca
 | [Prio corpus declaration](indexing/prio-corpus.prio) | Describe indexing Prio documents without executing their scripts. | Data |
 | [GitHub work declaration](indexing/github-work.prio) | Describe a fictional repository's work evidence without making network calls. | Data |
 | [Persistent index](indexing/persistent.prio) | Apply a checked record, scan Markdown, search and rebuild across separate runs. | Configured disposable PostgreSQL |
+| [Persistent GitHub index](indexing/persistent-github.prio) | Acquire repository content and work evidence through a fixture, then retrieve the stored content. | Configured disposable PostgreSQL and scripted GitHub transport |
 
 ### Fundamentals
 
 | Example | Focus | Mode |
 | --- | --- | --- |
 | [Integer arithmetic](fundamentals/arithmetic.prio) | Compute a bounded quotient and remainder for positive divisors. | Offline |
-| [Collection aggregation](fundamentals/collections.prio) | Aggregate bounded input using numeric and generic loops. | Offline |
+| [Collection aggregation](fundamentals/collections.prio) | Aggregate a list using a generic loop and the length operator. | Offline |
 | [Closures](fundamentals/closures.prio) | Capture independent mutable state inside a function. | Offline |
 | [Text normalization](fundamentals/text-normalization.prio) | Normalize ASCII tags and count matches using Lua patterns. | Offline |
 | [Stable sorting](fundamentals/stable-order.prio) | Preserve original order within equal priorities. | Offline |
@@ -84,7 +132,7 @@ Each example uses a distinct namespace; schemas and references are document-loca
 | --- | --- | --- |
 | [Stock reorder](operations/stock-reorder.prio) | Calculate reorder suggestions from stock and minimum thresholds. | Offline |
 | [Invoice totals](operations/invoice-minor-units.prio) | Use bounded integer minor units to avoid binary floating-point prices. | Offline |
-| [Capacity allocation](operations/capacity.prio) | Allocate finite capacity to requests in priority order. | Offline |
+| [Capacity allocation](operations/capacity.prio) | Allocate finite capacity in the priority order supplied by the caller. | Offline |
 
 ### Science
 
@@ -111,9 +159,9 @@ Each example uses a distinct namespace; schemas and references are document-loca
 
 | Example | Focus | Mode |
 | --- | --- | --- |
-| [Host clock](host/clock.prio) | Request the time through an explicit host capability. | Grant: clock |
-| [Host output](host/output-report.prio) | Write a synthetic JSON report into the explicitly selected output directory. | Grant: out.write |
-| [Capability denial](host/capability-denial.prio) | Catch a denied clock request instead of treating it as success. | No grant or clock grant |
+| [Host clock](host/clock.prio) | Request the time through an explicit host capability. | `clock` grant |
+| [Host output](host/output-report.prio) | Write a synthetic JSON report into the explicitly selected output directory. | `out.write` grant |
+| [Capability denial](host/capability-denial.prio) | Catch a denied clock request and report the host error kind. | No grant or `clock` grant |
 
 ### Integrations
 
@@ -121,62 +169,153 @@ Each example uses a distinct namespace; schemas and references are document-loca
 | --- | --- | --- |
 | [PostgreSQL parameterized query](integrations/postgres-query.prio) | Query only a configured disposable database using bound parameters. | Configured disposable PostgreSQL |
 | [PostgreSQL transaction](integrations/postgres-transaction.prio) | Demonstrate transaction and parameter binding with a temporary table. | Configured disposable PostgreSQL |
+| [PostgreSQL migrations](integrations/postgres-migrations.prio) | Apply immutable, versioned steps and observe a no-op on a second run. | Configured disposable PostgreSQL |
 | [GitHub evidence read](integrations/github-read.prio) | Read an explicitly authorized fictional repository's open work without writing. | Scripted GitHub transport only |
 | [Subagent discovery](integrations/agent-discovery.prio) | List known contracts via the host adapter, not an ambient agent registry. | Recorded agent adapter |
 | [Subagent invocation](integrations/agent-invocation.prio) | Invoke one explicitly named synthetic worker through the host adapter. | Recorded agent adapter |
+| [Repository reconciliation](reconcile/reconcile.prio) | Inspect repositories, plan corrections and read back authorized writes. | Scripted GitHub transport in the test suite |
 
 ## Persistent index
 
-Run the following from the repository root in `nix develop`, as a regular
-user, after building the CLI as shown above. The temporary server listens
-on a local socket. The three runs use the same
-[host configuration](../docs/host-configuration.md#the-index).
-
-```sh
-demo=$(mktemp -d /tmp/prio-index.XXXXXXXX)
-initdb --auth-local=peer --auth-host=reject -D "$demo/db"
-pg_ctl -D "$demo/db" -l "$demo/postgres.log" \
-  -o "-c listen_addresses= -k $demo" -w start
-createdb --host="$demo" --port=5432 --username="$(id -un)" knowledge
-cat > "$demo/host.toml" <<EOF
-[connections.knowledge]
-url = "host=$demo dbname=knowledge"
-
-[index]
-connection = "knowledge"
-EOF
-
-./target/debug/prio run examples/indexing/persistent.prio \
-  --config "$demo/host.toml" --input '{"action":"populate"}' \
-  --grant index.write --grant "fs.read:$PWD/examples/indexing/sample" \
-  --out-dir "$demo/build" --report "$demo/populate.json"
-./target/debug/prio run examples/indexing/persistent.prio \
-  --config "$demo/host.toml" --input '{"action":"query"}' \
-  --grant index.read --out-dir "$demo/build" --report "$demo/query.json"
-./target/debug/prio run examples/indexing/persistent.prio \
-  --config "$demo/host.toml" --input '{"action":"rebuild"}' \
-  --grant index.write --out-dir "$demo/build" --report "$demo/rebuild.json"
-
-cat "$demo/populate.json" "$demo/query.json" "$demo/rebuild.json"
-pg_ctl -D "$demo/db" -w stop
-```
-
-The first run applies `guide.lantern` and finds `lantern.md`. The query
-returns the stored record, the Markdown heading and the search hit with its
-text. Rebuild uses stored content and needs only `index.write`. Running the
-populate command again with the same input reports no record changes and
-one unchanged file. The contract's `fs.read:./sample` request is relative to
-the program document. A command-line grant is relative to the shell's
-working directory, so the example uses an absolute grant. `prio run` reports
-the requests outside each run's grants. Each action uses only the grants
-shown for that command.
+Both examples use a disposable PostgreSQL server. The
+[filesystem walkthrough](../docs/indexing.md#filesystem-walkthrough)
+applies a typed lantern record, scans a Markdown file, queries the published
+content from a second run and rebuilds extracts from stored content. The
+[GitHub fixture walkthrough](../docs/indexing.md#github-fixture-walkthrough)
+uses a synthetic repository and a scripted transport to demonstrate
+acquisition and retrieval without GitHub credentials. Each walkthrough
+gives the commands, the required grants and the results to expect.
 
 ## Host and integration prerequisites
 
-- Clock: run with an explicit `--grant clock`; the denial example can also be run without a grant. Real time varies by run.
-- Output: provide an explicit `--out <directory>` and grant `--grant out.write`; use synthetic input `{"title":"Sample","count":3}`.
-- PostgreSQL: configure the named connection `example` in a throwaway local PostgreSQL instance; grant only `db:example`. Query input: `{"quantity":3,"unit-price":"12.50"}`. Transaction input: `{"name":"sample"}`. No connection settings are included. See [host configuration](../docs/host-configuration.md).
-- GitHub: the repository name is synthetic. Use the [scripted responses](integrations/github-fixture.json) through the fixture transport in the [examples test](../crates/prio-cli/tests/examples.rs). The CLI does not expose a fixture GitHub transport; do not point this example at a live repository.
-- Agent discovery/invocation: use `--agents examples/integrations/agent-fixture.json` with the [recorded fixture](integrations/agent-fixture.json), not a live system. For discovery grant `subagent.discover`; for invocation grant `subagent.invoke:example.worker/summarise` and use input `{"text":"sample"}`. See [Orin integration](../docs/orin.md).
+Run these commands from the repository root after [building the CLI](#how-to-use).
+The command-line walkthroughs use the empty configuration and temporary
+directory from [Offline programs](#offline-programs) unless a different
+configuration is shown.
 
-A capability in a document is a request, never a grant. Do not copy integration examples into a live environment without reviewing their contracts and configuration.
+### Clock and output
+
+```sh
+./target/debug/prio run examples/host/clock.prio \
+  --config "$example_demo/host.toml" --grant clock \
+  --out-dir "$example_demo/clock" --report "$example_demo/clock.json"
+./target/debug/prio run examples/host/capability-denial.prio \
+  --config "$example_demo/host.toml" \
+  --out-dir "$example_demo/denial" --report "$example_demo/denial.json"
+./target/debug/prio run examples/host/output-report.prio \
+  --config "$example_demo/host.toml" --grant out.write --out "$example_demo/output" \
+  --input '{"title":"Sample","count":3}' \
+  --out-dir "$example_demo/output-report" --report "$example_demo/output-report.json"
+```
+
+The host clock returns `unix` seconds and an ISO timestamp using the real
+local host clock. The denial example completes with
+`{"available":false,"kind":"capability.denied"}` and one denied call.
+Add `--grant clock` to see it return `available: true` and the current
+timestamp. The output example writes `summary.json` with the supplied title
+and count to the named output directory. Its result gives the file name,
+byte count and SHA-256. These examples use no external services.
+
+### PostgreSQL
+
+Start the [disposable PostgreSQL server](../docs/indexing.md#disposable-postgresql-setup)
+as a regular user. Create a fresh database and give it a named guest
+connection in a separate [host configuration](../docs/host-configuration.md#connections).
+The server uses a Unix socket with peer authentication.
+
+```sh
+createdb --host="$index_demo" --port=54329 --username="$(id -un)" example
+cat > "$index_demo/db-example.toml" <<EOF
+[connections.example]
+url = "host=$index_demo port=54329 user=$(id -un) dbname=example"
+EOF
+
+./target/debug/prio run examples/integrations/postgres-query.prio \
+  --config "$index_demo/db-example.toml" --grant db:example \
+  --input '{"quantity":3,"unit-price":"12.50"}' \
+  --out-dir "$index_demo/query" --report "$index_demo/query.json"
+./target/debug/prio run examples/integrations/postgres-transaction.prio \
+  --config "$index_demo/db-example.toml" --grant db:example \
+  --input '{"name":"sample"}' \
+  --out-dir "$index_demo/transaction" --report "$index_demo/transaction.json"
+./target/debug/prio run examples/integrations/postgres-migrations.prio \
+  --config "$index_demo/db-example.toml" --grant db:example \
+  --out-dir "$index_demo/migrations" --report "$index_demo/migrations-first.json"
+./target/debug/prio run examples/integrations/postgres-migrations.prio \
+  --config "$index_demo/db-example.toml" --grant db:example \
+  --out-dir "$index_demo/migrations" --report "$index_demo/migrations-second.json"
+```
+
+In the reports, the query returns `{"total":"37.50"}` as exact decimal
+text. The transaction inserts and reads `{"name":"sample"}`, then drops
+the temporary table when it commits. The migration returns
+`{"applied":[1,2],"current":2}` once, then
+`{"applied":[],"current":2}` from a separate run against the same
+database. The second run observes the recorded SQL checksums. See
+[database migrations](../docs/spec/host-interface.md#databases) for how
+to add new steps and how the host handles changes to applied steps.
+Use `finish_index_demo` to stop and remove the disposable instance after
+reading the reports.
+
+### Scripted GitHub
+
+The [GitHub read example](integrations/github-read.prio) targets a
+fictional repository. The CLI's GitHub adapter uses `gh`. To run
+against the [scripted responses](integrations/github-fixture.json), use
+the test harness:
+
+```sh
+cargo test --locked -p prio-cli --test examples github_example_reads_only_scripted_evidence
+```
+
+The harness grants `github.read:example-org/sample-repo`. It expects
+`{"issues":2,"pulls":1}`, checks that every request was a read, and needs
+no network, GitHub CLI or credential.
+
+To exercise the full [reconciliation program](reconcile/reconcile.prio)
+against a synthetic organization, run:
+
+```sh
+cargo test --locked -p prio-cli --test reconcile
+```
+
+The harness uses a fixed clock, scratch output and a local effect ledger.
+It grants the synthetic owner's scoped repository reads and Issue
+permissions, plus `clock` and `out.write`. The scenarios cover a read-only
+plan, readback after approved writes, repeat runs and a creation of unknown
+outcome. See [the reconciliation guide](../docs/reconciliation.md)
+for the supported inputs, report contents and permissions for a live run.
+
+### Recorded subagents
+
+```sh
+./target/debug/prio run examples/integrations/agent-discovery.prio \
+  --config "$example_demo/host.toml" --agents examples/integrations/agent-fixture.json \
+  --grant subagent.discover \
+  --out-dir "$example_demo/discover" --report "$example_demo/discover.json"
+./target/debug/prio run examples/integrations/agent-invocation.prio \
+  --config "$example_demo/host.toml" --agents examples/integrations/agent-fixture.json \
+  --grant subagent.invoke:example.worker/summarise --input '{"text":"sample"}' \
+  --out-dir "$example_demo/invoke" --report "$example_demo/invoke.json"
+```
+
+Both use the [recorded adapter](integrations/agent-fixture.json). Discovery
+returns `{"names":["example.worker/summarise"]}`. Invocation validates the
+input and output of that named fixture and returns
+`{"summary":"recorded sample summary"}`. Neither needs an agent service
+or a credential. See [Orin integration](../docs/orin.md) for adapter
+behavior and status.
+
+## Verification
+
+```sh
+cargo test --locked -p prio-cli --test docs --test examples --test index --test reconcile
+```
+
+CI checks every document in the corpus for canonical formatting and valid
+syntax and declarations. It checks that the catalog covers every example
+and runs each runnable example through the native pipeline. The tests use
+exact offline results, a fixed clock, scratch output, recorded adapters
+and disposable PostgreSQL. Intentional failures have their own
+[diagnostics fixtures](../tests/diagnostics), and the PNBS
+[specification fixtures](../tests/fixtures/pnbs) follow their separate format.

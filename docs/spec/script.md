@@ -16,6 +16,9 @@ Scripts are compiled, never interpreted: see
 ## A module
 
 All `script` sections of a document form one **module**, in document order.
+The module belongs to that document. To organize a program, use multiple
+script sections or local functions. Imports between documents are
+[roadmap work](../future-language.md#31-imports-between-documents).
 
 - The statements at the top level of the module run once, in order, before
   the entry point is called.
@@ -68,9 +71,10 @@ String methods work through the colon syntax: `("x"):upper()`,
 `%f`. `string.format` supports `%d %i %u %o %x %X %c %e %E %f %F %g %G %a %A
 %s %q %%` with flags, width and precision.
 
-Everything a program does to the outside world goes through the host
-namespaces (`db`, `index`, `github`, `parse`, `clock`, `out`, `prio`, …),
-described in the [host interface](host-interface.md).
+The [host interface](host-interface.md) provides operations on supplied
+values (`parse`, `encode`, `hash`, `prio`) and mediates effects
+(`db`, `index`, `github`, `clock`, `out`, `agent`). Effects require
+the applicable [capability request and grant](host-interface.md#capabilities).
 
 ## Semantics
 

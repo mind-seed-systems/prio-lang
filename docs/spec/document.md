@@ -6,6 +6,7 @@ The implementation is `crates/prio-lang/src/doc.rs` (reading) and
 
 A document is read, checked, formatted, inspected and indexed **without
 executing anything**. Scripts are text until `prio build` compiles them.
+For the future native block syntax, see the [PNBS status and migration guide](../pnbs.md).
 
 ## Encoding and lines
 
@@ -29,7 +30,7 @@ field     := key ":" " " inline-value
 comment   := ">" text
 ```
 
-```prio
+```prio check
 > Comments start with ">". They are kept by the formatter and ignored otherwise.
 # Title of the document
 
@@ -69,7 +70,7 @@ Any other header field is an error, unless its key starts with `x-`.
 | `script` | Executable code | [Scripts](#scripts) |
 
 An unknown kind is an error. There is no import mechanism in 0.1: a program is
-one document (see the roadmap).
+one document (see the [roadmap](../future-language.md#3-modules-packages-and-versions)).
 
 ### Names and identity
 
@@ -135,7 +136,7 @@ A field whose line ends at the colon takes its value from the lines below it.
 
 A **fenced block** is a string:
 
-````prio
+````prio fragment
 purpose:
 ```text
 A value may span several lines.
@@ -152,7 +153,7 @@ Blank lines and "key: value" look-alikes inside the fence are text.
 
 A **bullet list** is a list:
 
-```prio
+```prio fragment
 capabilities:
 - db:main
 - "a string, with a comma"
@@ -166,7 +167,7 @@ A field with nothing on its line and no block below it is an error; write
 
 ## Records
 
-```prio
+```prio fragment
 ## record decision.native : Decision
 title: Programs are compiled to native code
 status: accepted
@@ -185,7 +186,7 @@ schema of the same document; it is optional.
 
 ## Schemas
 
-```prio
+```prio fragment
 ## schema Finding
 id: string
 severity: "info" | "warning" | "error"
@@ -228,7 +229,7 @@ input and output of a subagent, and wherever a script calls `prio.check`.
 
 ## Index declarations
 
-```prio
+```prio fragment
 ## index docs
 source: fs
 root: ./docs
@@ -250,12 +251,14 @@ visibility: private
 | `visibility` | all | `private` (default) or `public`: what the indexed content may be shown to. |
 | `max-file-bytes` | all | Larger files are recorded but not read. Default 1048576. |
 
-A declaration is data. It reads nothing until the host is asked to scan it,
-and the host does so only within the capabilities it has granted.
+A declaration is data. A compiled program can ask the host to scan it in
+a [configured index](../host-configuration.md#the-index). The host checks
+index and source capabilities before acquisition. See the [walkthroughs](../indexing.md)
+and [API reference](host-interface.md#the-index).
 
 ## Subagent contracts
 
-```prio
+```prio fragment
 ## subagent reconcile
 version: 0.1.0
 purpose: Compare the recorded state of repositories with the evidence
@@ -303,7 +306,7 @@ help to authors. The control is the host's check at run time.
 
 ## Scripts
 
-````prio
+````prio fragment
 ## script main
 ```lua
 function main(input)

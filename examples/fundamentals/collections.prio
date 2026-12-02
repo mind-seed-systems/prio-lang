@@ -2,7 +2,7 @@
 
 prio: 0.1
 namespace: example.fundamentals.collections
-description: Aggregate bounded input using numeric and generic loops.
+description: Aggregate a list using a generic loop and the length operator.
 
 ## schema Request
 values: [integer]
@@ -14,7 +14,7 @@ largest: integer?
 
 ## subagent main
 version: 0.1.0
-purpose: Aggregate bounded input using numeric and generic loops.
+purpose: Aggregate a list using a generic loop and the length operator.
 entry: main
 input: Request
 output: Result

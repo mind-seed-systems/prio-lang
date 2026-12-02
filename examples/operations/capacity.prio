@@ -2,7 +2,7 @@
 
 prio: 0.1
 namespace: example.operations.capacity
-description: Allocate finite capacity to requests in priority order.
+description: Allocate finite capacity to requests in the priority order supplied by the caller.
 
 ## schema Job
 name: string
@@ -19,7 +19,7 @@ remaining: integer
 
 ## subagent main
 version: 0.1.0
-purpose: Allocate finite capacity to requests in priority order.
+purpose: Allocate finite capacity to requests in the priority order supplied by the caller.
 entry: main
 input: Request
 output: Result

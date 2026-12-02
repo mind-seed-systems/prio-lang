@@ -1,21 +1,49 @@
 # Documentation
 
-| Document | What it covers |
-| --- | --- |
-| [spec/document.md](spec/document.md) | The document format: structure, values, records, schemas, index declarations, subagent contracts |
-| [spec/script.md](spec/script.md) | The scripting language: the supported subset of Lua 5.4, its semantics, every difference from Lua |
-| [spec/host-interface.md](spec/host-interface.md) | The boundary between a program and its host: protocol, values, capabilities, isolation, functions |
-| [architecture.md](architecture.md) | The pipeline, the crates, the artifacts, what is and is not guaranteed |
-| [diagnostics.md](diagnostics.md) | Every diagnostic code |
-| [host-configuration.md](host-configuration.md) | The host configuration file: database connections and standing grants |
-| [data-handling.md](data-handling.md) | What is public, what is private, how the line is kept |
-| [orin.md](orin.md) | Subagents and the state of Orin integration |
-| [development.md](development.md) | Building, testing, the agent workflow and automatic integration |
-| [reconciliation.md](reconciliation.md) | The reconciliation workload: what it reads, finds and does, and how it is tested |
-| [requirements.md](requirements.md) | Each requirement of the MVP and the evidence for it |
-| [future-language.md](future-language.md) | What Prio is meant to become: capabilities, statuses, the order of work, open questions |
-| [dependencies.md](dependencies.md) | Third-party crates and their licences (generated) |
-| [decisions/](decisions/) | Decision records |
+## Learn Prio
 
-The specifications are normative. Where the implementation and a
-specification disagree, one of them has a defect; neither wins by default.
+- [Getting started](getting-started.md) checks a knowledge document and runs a native program.
+- [Example corpus](../examples/README.md) progresses from records and scripting to host integrations.
+- [Persistent index walkthroughs](indexing.md) cover local files and a scripted GitHub fixture.
+
+## Reference and architecture
+
+- [Document format](spec/document.md) and [scripting language](spec/script.md) define the supported syntax and semantics.
+- [Command-line reference](cli.md) covers commands, options, output and exit statuses.
+- [Diagnostics](diagnostics.md) lists compiler codes and index runtime errors.
+- [Architecture](architecture.md) explains the compilation pipeline, artifacts, host boundary and verification.
+- [Host interface](spec/host-interface.md) specifies the wire protocol, values, function contracts and capability checks.
+
+## Operate and integrate
+
+- [Host configuration](host-configuration.md) covers PostgreSQL connections and standing grants.
+- [Indexing](indexing.md) explains acquisition, storage, freshness and retrieval across runs.
+- [GitHub access](spec/host-interface.md#access) covers the host transport and effect ledger. [Reconciliation](reconciliation.md) shows a workload written in Prio.
+- [Subagent adapters](orin.md) describes discovery, invocation and the status of Orin integration.
+- [Public and private data](data-handling.md) covers publication checks and index visibility.
+
+## Develop and extend
+
+- [Development](development.md) covers the pinned environment, tests and pull-request workflow.
+- [Repository instructions](../AGENTS.md) record the invariants and contributor responsibilities.
+- [Requirements and evidence](requirements.md) connects implementation claims to tests and observations.
+- [Dependencies and licences](dependencies.md) records third-party packages.
+
+## Current state
+
+These identifiers describe independently versioned parts of Prio.
+
+| Part | Version or status |
+| --- | --- |
+| Compiler package | `0.1.0` in the [workspace manifest](../Cargo.toml). |
+| Supported document format | `0.1`, specified in the [document reference](spec/document.md). |
+| Prio Native Block Syntax (PNBS) | `0.2` is the proposed fixture target. See the [status and migration guide](pnbs.md). |
+| Host interface and wire protocol | Interface `0.2`, wire protocol `1`. See the [host specification](spec/host-interface.md). |
+| Persistent index schema | Migration `1` in the [index migration source](../crates/prio-host/src/index/schema.rs). |
+| Project milestones | **v0.0.2 — PNBS** established the design and fixture baseline in [PR #21](https://github.com/trioseed/prio-lang/pull/21). **v0.0.3 — The Index** added the persistent store in [PR #22](https://github.com/trioseed/prio-lang/pull/22). These names identify work adopted on `main`. Distribution is tracked separately through [GitHub Releases](https://github.com/trioseed/prio-lang/releases). |
+
+The [roadmap](future-language.md) records future work and its status.
+[Decision records](decisions/) preserve the reasoning and status at the time
+of each decision. The specifications define current semantics. Report a
+disagreement between a specification and the implementation as a defect
+with an example and its observed behavior.

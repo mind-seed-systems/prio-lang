@@ -1,0 +1,30 @@
+# PostgreSQL migrations
+
+prio: 0.1
+namespace: example.integrations.postgres_migrations
+description: Apply a versioned schema and seed data to a disposable database.
+
+## schema Result
+applied: [integer]
+current: integer
+
+## subagent migrate
+version: 0.1.0
+purpose: Apply pending migrations and report the stored version
+entry: main
+output: Result
+capabilities:
+- db:example
+
+## script main
+```lua
+function main()
+  local conn = db.connect("example")
+  local result = conn:migrate("sample-notes", {
+    {version = 1, name = "create notes", sql = "create table sample_notes (id integer primary key, title text not null)"},
+    {version = 2, name = "add sample note", sql = "insert into sample_notes (id, title) values (1, 'Lantern maintenance')"},
+  })
+  conn:close()
+  return result
+end
+```

@@ -1,7 +1,7 @@
 # Prio
 
-Prio is an indexing and scripting language for structured knowledge and for
-programming Mind-Seed subagents. A `.prio` file is a plain document that can
+Prio is a language for structured knowledge, persistent indexing and native
+programs. A `.prio` file is a plain document that can
 hold three things side by side:
 
 - **knowledge**: records with stable identities, optionally checked against
@@ -25,8 +25,9 @@ The generated Rust and the assembly are kept beside the executable, with a
 manifest that records what they were built from. There is no interpreter and
 no fallback to one.
 
-**Status: experimental, version 0.1.** The language, the host interface and
-the on-disk formats will change. See [what is implemented](#what-is-implemented).
+**Status: experimental.** The compiler accepts document format `0.1`.
+The [documentation map](docs/README.md#current-state) identifies the compiler,
+host, storage and milestone versions and the status of native block syntax.
 
 ## The idea
 
@@ -48,7 +49,7 @@ sandbox are enough.
 
 ## A program
 
-````prio
+````prio example=examples/greeting.prio
 # Greeting
 
 prio: 0.1
@@ -106,18 +107,9 @@ them. Declaring something does not obtain it.
 
 ## Quick start
 
-The repository pins its toolchain with Nix:
-
-```console
-$ nix develop
-$ cargo build --release
-$ ./target/release/prio check examples/greeting.prio
-$ ./target/release/prio run examples/greeting.prio --input '{"name": "Ada"}'
-```
-
-Without Nix you need rustc 1.95.0 (see `rust-toolchain.toml`), a C linker with
-a static C library, `bubblewrap` and `prlimit`. [docs/development.md](docs/development.md)
-has the details and the test commands.
+The [getting-started tutorial](docs/getting-started.md) checks a knowledge
+document, discovers a subagent, then builds and runs a greeting in the
+default Linux sandbox. It needs no credentials, database or host grants.
 
 ## Examples
 
@@ -130,7 +122,7 @@ PostgreSQL index.
 ## Installing
 
 ```console
-$ nix profile install github:mind-seed-systems/prio-lang
+$ nix profile install github:trioseed/prio-lang
 $ prio version
 ```
 
@@ -152,28 +144,18 @@ package. Compiled runtimes are cached in `$XDG_CACHE_HOME/prio` (or
 | Conformance suite, compared with reference Lua 5.4 | Implemented |
 | Canonical formatter (`prio fmt`), `prio inspect`, subagent discovery (`prio agents`) | Implemented |
 | PostgreSQL access through the host, migrations | Implemented, without TLS |
-| The index | PostgreSQL storage, filesystem and GitHub scans, declaration application, full-text search and rebuild. GitHub index scans are covered by scripted transport fixtures. |
-| GitHub: reads with complete pagination, writes as external effects through an idempotency ledger (`github.*`, `effects.*`) | Implemented; tested against a scripted transport. The real transport (`gh`) is exercised only through its pure parts |
+| [Persistent index](docs/indexing.md) | PostgreSQL storage across runs, filesystem and GitHub scans, checked declarations, ranked full-text search and rebuild |
+| [GitHub](docs/spec/host-interface.md#github) | Paginated reads and ledger-backed writes. Repository tests use scripted responses |
 | Reconciliation of an owner's repositories, written in Prio ([docs/reconciliation.md](docs/reconciliation.md)) | Implemented and tested against a synthetic organisation |
-| Orin integration | The adapter contract, with a disabled default and a recorded fixture adapter, tested. No live interface exists to integrate with |
+| [Subagent adapters](docs/orin.md) | Discovery and invocation with recorded fixtures. Live Orin integration is pending an authoritative interface |
 
 [docs/requirements.md](docs/requirements.md) maps every requirement to the
 evidence for it and is kept current.
 
 ## Documentation
 
-- [Document format](docs/spec/document.md)
-- [Scripting language](docs/spec/script.md), including every deliberate
-  difference from Lua
-- [Host interface](docs/spec/host-interface.md): protocol, values,
-  capabilities, functions
-- [Indexing](docs/indexing.md) and [host configuration](docs/host-configuration.md)
-- [Architecture](docs/architecture.md): the pipeline, the artifacts, what is
-  and is not guaranteed
-- [Diagnostics](docs/diagnostics.md)
-- [Public and private data](docs/data-handling.md)
-- [Development and agent workflow](docs/development.md)
-- [The language to come](docs/future-language.md): specification of intent and roadmap
+Start at the [documentation map](docs/README.md) for tutorials, language and
+host references, operational guides, contributor workflows and roadmap.
 
 ## Inspiration
 

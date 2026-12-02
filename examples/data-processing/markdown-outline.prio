@@ -10,7 +10,7 @@ document: string
 ## schema Result
 headings: integer
 links: integer
-first-anchor: string
+first-anchor: string?
 
 ## subagent main
 version: 0.1.0
@@ -23,6 +23,7 @@ output: Result
 ```lua
 function main(input)
   local outline = parse.markdown(input.document)
-  return {headings = #outline.headings, links = #outline.links, ["first-anchor"] = outline.headings[1].anchor}
+  local first = outline.headings[1]
+  return {headings = #outline.headings, links = #outline.links, ["first-anchor"] = first and first.anchor}
 end
 ```

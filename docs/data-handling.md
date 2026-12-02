@@ -74,6 +74,10 @@ account for (see [development](development.md#integration)).
 ## Visibility in the index
 
 Every indexed source has a visibility, `private` unless its declaration says
-`public`. The index does not publish anything by itself; visibility records
-what the content may be shown to, so that tools that produce text for a
-destination can refuse to quote a private source into a public one.
+`public`. Consumers use that metadata when deciding what to quote to a
+destination. A public source label does not publish anything. An
+`index.read` grant can expose private content in the configured store,
+including records from other namespaces. Use separate databases or stores
+for readers with different access boundaries. See the
+[index API](spec/host-interface.md#the-index) and
+[database configuration](host-configuration.md#the-index).

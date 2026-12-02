@@ -1,5 +1,29 @@
 [
   {
+    "path": "greeting.prio",
+    "cases": [
+      {
+        "input": {
+          "name": "Ada",
+          "times": 2
+        },
+        "expected": {
+          "greeted": "Ada"
+        },
+        "stdout": "1: Hello, Ada\n2: Hello, Ada\n"
+      },
+      {
+        "input": {
+          "name": "Ada"
+        },
+        "expected": {
+          "greeted": "Ada"
+        },
+        "stdout": "1: Hello, Ada\n"
+      }
+    ]
+  },
+  {
     "path": "fundamentals/arithmetic.prio",
     "cases": [
       {
@@ -196,6 +220,15 @@
           "headings": 2,
           "links": 1,
           "first-anchor": "overview"
+        }
+      },
+      {
+        "input": {
+          "document": "Read the [guide](guide.md).\n"
+        },
+        "expected": {
+          "headings": 0,
+          "links": 1
         }
       }
     ]

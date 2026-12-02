@@ -196,7 +196,7 @@ pub fn select<'c>(
             [only] => Ok(only),
             [] => Err(BuildError::Selection(
                 "the document declares no subagent, so there is nothing to execute; \
-                 a data-only document is used with 'prio check', 'prio inspect' and 'prio index'"
+                 use 'prio check' to validate it or 'prio inspect' to see what it declares"
                     .to_string(),
             )),
             many => Err(BuildError::Selection(format!(
