@@ -8,8 +8,8 @@ mod support;
 
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Barrier};
 use std::time::{Duration, Instant};
 
 use prio_host::modules::core::sha256_hex;
@@ -306,6 +306,7 @@ fn the_first_scan_records_every_file_with_what_could_be_read_of_it() {
     let readme_entry = at(&documents, "README.md");
     assert_eq!(readme_entry["source"], "tree");
     assert_eq!(readme_entry["state"], "present");
+    assert_eq!(readme_entry["stale"], false);
     assert_eq!(readme_entry["hash"], sha256_hex(readme.as_bytes()));
     assert!(readme_entry.get("revision").is_none(), "{readme_entry}");
     assert!(
@@ -344,6 +345,7 @@ fn the_first_scan_records_every_file_with_what_could_be_read_of_it() {
     );
     let secret = at(&documents, "secret.txt");
     assert_eq!(secret["extraction"]["status"], "unreadable");
+    assert_eq!(secret["stale"], true);
     assert!(
         secret["extraction"]["reason"]
             .as_str()
@@ -364,13 +366,18 @@ fn the_first_scan_records_every_file_with_what_could_be_read_of_it() {
     assert!(image_read.get("text").is_none(), "{image_read}");
     assert_eq!(image_read["extraction"]["binary"], true);
     assert_eq!(
-        fixture.sql(
-            "select count(*) from prio_index.documents where text is not null and \"binary\""
-        ),
+        fixture
+            .sql("select count(*) from prio_index.documents where text is not null and \"binary\""),
         "0"
     );
-    assert_eq!(run.ok("index.read", json!(["tree", "nowhere.md"])), Json::Null);
-    assert_eq!(run.ok("index.read", json!(["elsewhere", "README.md"])), Json::Null);
+    assert_eq!(
+        run.ok("index.read", json!(["tree", "nowhere.md"])),
+        Json::Null
+    );
+    assert_eq!(
+        run.ok("index.read", json!(["elsewhere", "README.md"])),
+        Json::Null
+    );
 
     // What the extractors found.
     assert_eq!(
@@ -409,7 +416,10 @@ fn the_first_scan_records_every_file_with_what_could_be_read_of_it() {
     assert_eq!(source["kind"], "fs");
     assert_eq!(source["location"], tree.display().to_string());
     assert_eq!(source["visibility"], "private");
-    assert_eq!(source["declared_in"], fixture.document.display().to_string());
+    assert_eq!(
+        source["declared_in"],
+        fixture.document.display().to_string()
+    );
     let last = &source["last_scan"];
     assert_eq!(last["scan"], 1);
     assert_eq!(last["status"], "complete");
@@ -431,7 +441,11 @@ fn a_second_scan_stores_what_changed_and_deletes_only_what_is_gone() {
     write(&tree, "c.json", "{\"c\": 1}");
     write(&tree, "d.bin", [0u8, 1, 2]);
     let mut run = fixture.run(
-        json!([declaration("tree", "tree", json!({"extract": ["text", "markdown", "structured"]}))]),
+        json!([declaration(
+            "tree",
+            "tree",
+            json!({"extract": ["text", "markdown", "structured"]})
+        )]),
         json!([]),
         &fixture.grants("tree"),
     );
@@ -478,6 +492,7 @@ fn a_second_scan_stores_what_changed_and_deletes_only_what_is_gone() {
     // extracts with it; what says it was there stays.
     let gone = at(&after, "c.json");
     assert_eq!(gone["state"], "deleted");
+    assert_eq!(gone["stale"], false);
     assert_eq!(gone["hash"], sha256_hex(b"{\"c\": 1}"));
     assert_eq!(gone["extraction"]["extractors"], json!({}));
     assert!(
@@ -530,18 +545,38 @@ fn a_second_scan_stores_what_changed_and_deletes_only_what_is_gone() {
     assert_eq!(counts(&scan.unwrap()), [5, 0, 0, 4, 0, 1, 0]);
     let kept = run.ok("index.read", json!(["tree", "a.md"]));
     assert_eq!(kept["state"], "present");
+    assert_eq!(kept["stale"], true);
     assert_eq!(kept["extraction"]["status"], "unreadable");
     assert_eq!(kept["text"], "# Alpha\n");
     assert_eq!(kept["hash"], sha256_hex(b"# Alpha\n"));
     assert_eq!(kept["retrieved_at"], at(&before, "a.md")["retrieved_at"]);
+    assert_eq!(
+        paths(&run.ok("index.documents", json!([{"stale": true}]))),
+        ["a.md"]
+    );
+    assert_eq!(run.ok("index.search", json!(["alpha"])), json!([]));
+    assert_eq!(
+        run.ok(
+            "index.extracts",
+            json!([{"path": "a.md", "kind": "heading"}])
+        ),
+        json!([])
+    );
     // Read again, it is what it was.
     assert_eq!(
         counts(&run.ok("index.scan", json!(["tree"]))),
         [5, 0, 0, 5, 0, 0, 0]
     );
+    let restored = run.ok("index.read", json!(["tree", "a.md"]));
+    assert_eq!(restored["extraction"]["status"], "read");
+    assert_eq!(restored["stale"], false);
+    assert_eq!(paths(&run.ok("index.search", json!(["alpha"]))), ["a.md"]);
     assert_eq!(
-        run.ok("index.read", json!(["tree", "a.md"]))["extraction"]["status"],
-        "read"
+        paths(&run.ok(
+            "index.extracts",
+            json!([{"path": "a.md", "kind": "heading"}])
+        )),
+        ["a.md"]
     );
 
     // When the declaration asks for other extractors, the documents that
@@ -566,9 +601,9 @@ fn a_walk_that_is_not_complete_deletes_nothing() {
     let Some(pg) = support::server() else { return };
     let fixture = Fixture::new(pg, "index_partial");
     let tree = fixture.dir.join("tree");
-    write(&tree, "open/a.txt", "a");
+    write(&tree, "open/a.txt", "lantern");
     write(&tree, "open/x.txt", "x");
-    write(&tree, "closed/b.txt", "b");
+    write(&tree, "closed/b.txt", "lantern");
     write(&tree, "closed/c.txt", "c");
     let mut run = fixture.run(
         json!([declaration("tree", "tree", json!({}))]),
@@ -596,13 +631,18 @@ fn a_walk_that_is_not_complete_deletes_nothing() {
     for path in ["closed/b.txt", "closed/c.txt", "open/a.txt", "open/x.txt"] {
         assert_eq!(at(&documents, path)["state"], "present", "{path}");
     }
-    // Stale: present, and not seen by the latest scan.
+    assert_eq!(at(&documents, "open/a.txt")["stale"], false);
+    assert_eq!(at(&documents, "closed/b.txt")["stale"], true);
     assert_eq!(
         paths(&run.ok("index.documents", json!([{"stale": true}]))),
         ["closed/b.txt", "closed/c.txt", "open/x.txt"]
     );
     assert_eq!(
         paths(&run.ok("index.documents", json!([{"stale": false}]))),
+        ["open/a.txt"]
+    );
+    assert_eq!(
+        paths(&run.ok("index.search", json!(["lantern"]))),
         ["open/a.txt"]
     );
     // What kept the walk from being complete is recorded with the scan.
@@ -633,10 +673,102 @@ fn a_walk_that_is_not_complete_deletes_nothing() {
         run.ok("index.documents", json!([{"stale": true}])),
         json!([])
     );
+    assert_eq!(
+        paths(&run.ok("index.search", json!(["lantern"]))),
+        ["closed/b.txt", "open/a.txt"]
+    );
 }
 
 #[test]
-fn a_scan_that_fails_in_the_middle_changes_nothing() {
+fn a_changed_filter_keeps_unseen_paths_until_comparable_coverage_returns() {
+    let Some(pg) = support::server() else { return };
+    let fixture = Fixture::new(pg, "index_filter_change");
+    let tree = fixture.dir.join("tree");
+    write(&tree, "active.txt", "lantern");
+    write(&tree, "omitted.txt", "lantern");
+    let grants = fixture.grants("tree");
+    let broad = json!([declaration("tree", "tree", json!({"include": ["*.txt"]}))]);
+    let mut run = fixture.run(broad.clone(), json!([]), &grants);
+    run.ok("index.scan", json!(["tree"]));
+
+    std::fs::remove_file(tree.join("omitted.txt")).unwrap();
+    let mut narrow = fixture.run(
+        json!([declaration(
+            "tree",
+            "tree",
+            json!({"exclude": ["omitted.txt"]})
+        )]),
+        json!([]),
+        &grants,
+    );
+    for _ in 0..2 {
+        let scan = narrow.ok("index.scan", json!(["tree"]));
+        assert_eq!(scan["status"], "complete");
+        assert_eq!(scan["deleted"], 0);
+        let retained = narrow.ok("index.read", json!(["tree", "omitted.txt"]));
+        assert_eq!(retained["state"], "present");
+        assert_eq!(retained["text"], "lantern");
+        assert_eq!(retained["stale"], true);
+        assert_eq!(
+            paths(&narrow.ok("index.search", json!(["lantern"]))),
+            ["active.txt"]
+        );
+    }
+
+    let mut original = fixture.run(broad, json!([]), &grants);
+    let scan = original.ok("index.scan", json!(["tree"]));
+    assert_eq!(scan["deleted"], 1);
+    let deleted = original.ok("index.read", json!(["tree", "omitted.txt"]));
+    assert_eq!(deleted["state"], "deleted");
+    assert!(deleted.get("text").is_none());
+}
+
+#[test]
+fn a_replacement_directory_at_the_same_root_cannot_delete_prior_paths() {
+    let Some(pg) = support::server() else { return };
+    let fixture = Fixture::new(pg, "index_root_replaced");
+    let tree = fixture.dir.join("tree");
+    let saved = fixture.dir.join("saved");
+    write(&tree, "original.txt", "original");
+    write(&tree, "shared.txt", "first root");
+    let mut run = fixture.run(
+        json!([declaration("tree", "tree", json!({}))]),
+        json!([]),
+        &fixture.grants("tree"),
+    );
+    run.ok("index.scan", json!(["tree"]));
+
+    std::fs::rename(&tree, &saved).unwrap();
+    write(&tree, "replacement.txt", "replacement");
+    write(&tree, "shared.txt", "second root");
+    let scan = run.ok("index.scan", json!(["tree"]));
+    assert_eq!(scan["status"], "complete");
+    assert_eq!(scan["deleted"], 0);
+    let retained = run.ok("index.read", json!(["tree", "original.txt"]));
+    assert_eq!(retained["state"], "present");
+    assert_eq!(retained["stale"], true);
+    assert_eq!(retained["text"], "original");
+    let shared = run.ok("index.read", json!(["tree", "shared.txt"]));
+    assert_eq!(shared["text"], "second root");
+    assert_eq!(shared["stale"], false);
+
+    std::fs::rename(&tree, fixture.dir.join("replacement")).unwrap();
+    std::fs::rename(&saved, &tree).unwrap();
+    std::fs::remove_file(tree.join("original.txt")).unwrap();
+    let scan = run.ok("index.scan", json!(["tree"]));
+    assert_eq!(scan["deleted"], 1);
+    let documents = run.ok("index.documents", json!([]));
+    assert_eq!(at(&documents, "original.txt")["state"], "deleted");
+    assert_eq!(at(&documents, "replacement.txt")["state"], "present");
+    assert_eq!(at(&documents, "replacement.txt")["stale"], true);
+    assert_eq!(
+        run.ok("index.read", json!(["tree", "shared.txt"]))["text"],
+        "first root"
+    );
+}
+
+#[test]
+fn a_scan_that_fails_in_the_middle_keeps_prior_content_stale_until_retry() {
     let Some(pg) = support::server() else { return };
     let fixture = Fixture::new(pg, "index_failure");
     let tree = fixture.dir.join("tree");
@@ -695,11 +827,14 @@ fn a_scan_that_fails_in_the_middle_changes_nothing() {
         fixture.sql("select status from prio_index.scans where id = 3"),
         "failed"
     );
-    // A failed scan is no scan to be stale against.
     assert_eq!(
-        run.ok("index.documents", json!([{"stale": true}])),
-        json!([])
+        paths(&run.ok("index.documents", json!([{"stale": true}]))),
+        ["a.txt", "c.txt"]
     );
+    let retained = run.ok("index.read", json!(["tree", "a.txt"]));
+    assert_eq!(retained["text"], "alpha");
+    assert_eq!(retained["stale"], true);
+    assert_eq!(run.ok("index.search", json!(["alpha"])), json!([]));
 
     // Once the database takes it, the scan goes through, on a new session.
     fixture.sql("drop trigger refuse on prio_index.documents");
@@ -707,6 +842,10 @@ fn a_scan_that_fails_in_the_middle_changes_nothing() {
     assert_eq!(counts(&scan), [3, 1, 1, 1, 0, 0, 0]);
     let sources = run.ok("index.sources", json!([]));
     assert_eq!(sources[0]["last_scan"]["scan"], 4);
+    let refreshed = run.ok("index.read", json!(["tree", "a.txt"]));
+    assert_eq!(refreshed["text"], "alpha, changed");
+    assert_eq!(refreshed["stale"], false);
+    assert_eq!(paths(&run.ok("index.search", json!(["alpha"]))), ["a.txt"]);
 }
 
 #[test]
@@ -759,44 +898,70 @@ fn a_cancelled_scan_stops_its_walk_and_changes_nothing() {
         fixture.sql("select status, reason from prio_index.scans"),
         "failed|the run was cancelled"
     );
+    fixture.sql("drop trigger slow on prio_index.documents");
+    let mut retry = fixture.run(
+        json!([declaration("tree", "tree", json!({}))]),
+        json!([]),
+        &fixture.grants("tree"),
+    );
+    assert_eq!(
+        counts(&retry.ok("index.scan", json!(["tree"]))),
+        [3, 3, 0, 0, 0, 0, 0]
+    );
+    assert_eq!(
+        fixture.sql("select status from prio_index.scans order by id"),
+        "failed\ncomplete"
+    );
 }
 
 // ----- extracts, search, reads -------------------------------------------------
 
 #[test]
-fn rebuild_makes_out_of_date_extracts_again_from_stored_text() {
+fn rebuild_restores_missing_and_outdated_extracts_from_stored_text() {
     let Some(pg) = support::server() else { return };
     let fixture = Fixture::new(pg, "index_rebuild");
     let tree = fixture.dir.join("tree");
     write(&tree, "README.md", "# Old title\n");
     write(&tree, "data.json", "{\"k\": 1}");
     let mut run = fixture.run(
-        json!([declaration("tree", "tree", json!({"extract": ["text", "markdown", "structured"]}))]),
+        json!([declaration(
+            "tree",
+            "tree",
+            json!({"extract": ["text", "markdown", "structured"]})
+        )]),
         json!([]),
         &fixture.grants("tree"),
     );
     run.ok("index.scan", json!(["tree"]));
-    // Extracts made by another version of the markdown extractor: here,
-    // what they found is gone too.
+    // Outdated structure and missing search data are unavailable to queries.
+    fixture.sql("update prio_index.extracts set version = 0 where extractor = 'markdown'");
     fixture.sql(
-        "update prio_index.extracts set version = 0, elements = '[]' where extractor = 'markdown'",
+        "delete from prio_index.extracts x using prio_index.documents d \
+         where x.document = d.id and d.path = 'README.md' and x.extractor = 'text'",
     );
+    fixture.sql("update prio_index.documents set search = null");
     assert_eq!(
         run.ok("index.extracts", json!([{"kind": "heading"}])),
         json!([])
     );
+    assert_eq!(run.ok("index.search", json!(["old"])), json!([]));
     // The file says something else now, and cannot be read at all.
     write(&tree, "README.md", "# New title\n");
     set_mode(&tree, 0o000);
-    let rebuilt = run.call("index.rebuild", json!([]));
-    let named = run.call("index.rebuild", json!([{"source": "elsewhere"}]));
+    let mut rebuild = fixture.run(json!([]), json!([]), &["index.write".into()]);
+    let rebuilt = rebuild.call("index.rebuild", json!([]));
+    let named = rebuild.call("index.rebuild", json!([{"source": "elsewhere"}]));
     set_mode(&tree, 0o755);
-    // Two markdown extracts were out of date: README.md's and data.json's.
-    assert_eq!(rebuilt.unwrap(), json!({"documents": 2, "rebuilt": 2}));
+    assert_eq!(rebuilt.unwrap(), json!({"documents": 2, "rebuilt": 3}));
     assert_eq!(named.unwrap(), json!({"documents": 0, "rebuilt": 0}));
     // From the stored text: the old title, not what the file says now.
     let headings = run.ok("index.extracts", json!([{"kind": "heading"}]));
     assert_eq!(headings[0]["name"], "Old title");
+    assert_eq!(
+        paths(&run.ok("index.search", json!(["old"]))),
+        ["README.md"]
+    );
+    assert_eq!(run.ok("index.search", json!(["new"])), json!([]));
     assert_eq!(
         fixture.sql(
             "select d.path, x.version, x.status, x.scan is null, x.run_id from prio_index.extracts x \
@@ -807,11 +972,21 @@ fn rebuild_makes_out_of_date_extracts_again_from_stored_text() {
     // What is of the current version is left as it is.
     assert_eq!(
         fixture.sql("select count(*) from prio_index.extracts where scan = 1"),
-        "4"
+        "3"
     );
     assert_eq!(
         run.ok("index.rebuild", json!([{"source": "tree"}])),
         json!({"documents": 0, "rebuilt": 0})
+    );
+    // Rebuild also repairs a damaged extract that bears the current version.
+    fixture.sql("update prio_index.extracts set elements = '[]' where status = 'ok' and extractor = 'markdown'");
+    assert_eq!(
+        run.ok("index.rebuild", json!([{"source": "tree"}])),
+        json!({"documents": 1, "rebuilt": 1})
+    );
+    assert_eq!(
+        run.ok("index.extracts", json!([{"kind": "heading"}]))[0]["name"],
+        "Old title"
     );
 }
 
@@ -849,11 +1024,17 @@ fn search_finds_words_and_ranks_them_and_reads_give_the_text() {
         .as_array()
         .unwrap()
         .iter()
-        .map(|hit| (hit["source"].as_str().unwrap(), hit["path"].as_str().unwrap()))
+        .map(|hit| {
+            (
+                hit["source"].as_str().unwrap(),
+                hit["path"].as_str().unwrap(),
+            )
+        })
         .collect();
-    assert_eq!(found_paths[0], ("docs", "many.md"));
-    assert_eq!(found_paths.len(), 3, "{found}");
-    assert!(found_paths.contains(&("docs", "one.md")) && found_paths.contains(&("other", "far.md")));
+    assert_eq!(
+        found_paths,
+        [("docs", "many.md"), ("docs", "one.md"), ("other", "far.md")]
+    );
     // Ranked: the document that says it most is first.
     let ranks: Vec<f64> = found
         .as_array()
@@ -861,7 +1042,8 @@ fn search_finds_words_and_ranks_them_and_reads_give_the_text() {
         .iter()
         .map(|hit| hit["rank"].as_f64().unwrap())
         .collect();
-    assert!(ranks[0] > ranks[1] && ranks[1] >= ranks[2], "{ranks:?}");
+    assert!(ranks[0] > ranks[1], "{ranks:?}");
+    assert_eq!(ranks[1], ranks[2]);
     assert_eq!(found[0].as_object().unwrap().len(), 3);
     // Within one source, and to a limit.
     assert_eq!(
@@ -906,7 +1088,10 @@ fn search_finds_words_and_ranks_them_and_reads_give_the_text() {
         ["many.md", "none.md", "one.md"]
     );
     assert_eq!(
-        paths(&run.ok("index.documents", json!([{"source": "docs", "state": "present"}]))),
+        paths(&run.ok(
+            "index.documents",
+            json!([{"source": "docs", "state": "present"}])
+        )),
         ["many.md", "none.md", "one.md"]
     );
     assert_eq!(
@@ -914,7 +1099,10 @@ fn search_finds_words_and_ranks_them_and_reads_give_the_text() {
         json!([])
     );
     assert_eq!(
-        paths(&run.ok("index.extracts", json!([{"source": "plain", "kind": "heading"}]))),
+        paths(&run.ok(
+            "index.extracts",
+            json!([{"source": "plain", "kind": "heading"}])
+        )),
         ["unsearched.md"]
     );
     for (function, options) in [
@@ -947,12 +1135,12 @@ fn observations_are_read_as_they_were_recorded() {
     );
     run.ok("index.scan", json!(["tree"]));
     assert_eq!(run.ok("index.observations", json!([])), json!([]));
-    // Nothing in this revision records observations; the table is there
-    // for what will, and what is in it is read as it was recorded.
+    // Test the query projection independently of the GitHub transport.
     fixture.sql(
-        "insert into prio_index.observations (source, kind, key, state, remote_version, retrieved_at, data) \
-         select id, 'issue', 'example/repo#1', 'open', 'v1', '2026-11-30T02:04:05Z', '{\"title\": \"A thing\"}' \
-         from prio_index.sources",
+        "insert into prio_index.observations \
+         (source, repository_id, kind, remote_key, key, state, remote_version, retrieved_at, scan, data) \
+         select source, '17', 'issue', '1', 'example/repo#1', 'open', 'v1', '2026-11-30T02:04:05Z', \
+         id, '{\"title\": \"A thing\"}' from prio_index.scans",
     );
     let observed = json!({
         "source": "tree", "kind": "issue", "key": "example/repo#1", "state": "open",
@@ -963,7 +1151,10 @@ fn observations_are_read_as_they_were_recorded() {
         json!([observed.clone()])
     );
     assert_eq!(
-        run.ok("index.observations", json!([{"kind": "issue", "state": "open"}])),
+        run.ok(
+            "index.observations",
+            json!([{"kind": "issue", "state": "open"}])
+        ),
         json!([observed])
     );
     assert_eq!(
@@ -1067,7 +1258,13 @@ fn apply_stores_the_declared_records_and_removes_what_is_no_longer_declared() {
         .as_array()
         .unwrap()
         .iter()
-        .map(|record| format!("{}/{}", record["namespace"].as_str().unwrap(), record["id"].as_str().unwrap()))
+        .map(|record| {
+            format!(
+                "{}/{}",
+                record["namespace"].as_str().unwrap(),
+                record["id"].as_str().unwrap()
+            )
+        })
         .collect();
     assert_eq!(identities, ["test.notes/note.one", "test.other/note.one"]);
     assert_eq!(
@@ -1103,6 +1300,82 @@ fn apply_stores_the_declared_records_and_removes_what_is_no_longer_declared() {
     );
 }
 
+#[test]
+fn apply_preserves_schema_ownership_and_stamps_the_manifest_revision() {
+    let Some(pg) = support::server() else { return };
+    let fixture = Fixture::new(pg, "index_apply_schemas");
+    let grants = fixture.grants(".");
+    let records = json!([{"id": "note.one", "schema": "Note", "data": {"title": "First"}}]);
+    let fields = json!({"title": "string"});
+    let mut run = fixture.run(json!([]), records, &grants);
+    run.manifest["schemas"] = json!({"Note": fields});
+    let revision = sha256_hex(b"# Notes\n");
+    run.manifest["source"] = json!({"sha256": revision});
+    assert_eq!(
+        run.ok("index.apply", json!([])),
+        json!({"records": 1, "changed": 1, "removed": 0})
+    );
+
+    let provenance = || -> Json {
+        serde_json::from_str(&fixture.sql(
+            "select json_build_object('fields', s.data, 'document', s.declared_in, \
+             'schema_revision', s.source_revision, 'record_revision', r.source_revision, \
+             'run', s.run_id)::text from prio_index.schemas s join prio_index.records r \
+             on r.namespace = s.namespace and r.schema = s.name and r.declared_in = s.declared_in \
+             where s.namespace = 'test.notes' and s.name = 'Note' and r.id = 'note.one'",
+        ))
+        .unwrap()
+    };
+    let document = fixture.document.display().to_string();
+    assert_eq!(
+        provenance(),
+        json!({"fields": fields, "document": document, "schema_revision": revision,
+               "record_revision": revision, "run": "run-test"})
+    );
+
+    let edited = b"# Notes, revised\n";
+    std::fs::write(&fixture.document, edited).unwrap();
+    let edited_revision = sha256_hex(edited);
+    run.manifest["source"]["sha256"] = json!(edited_revision);
+    assert_eq!(
+        run.ok("index.apply", json!([])),
+        json!({"records": 1, "changed": 0, "removed": 0})
+    );
+    let latest = provenance();
+    assert_eq!(latest["schema_revision"], edited_revision);
+    assert_eq!(latest["record_revision"], edited_revision);
+
+    let elsewhere = fixture.dir.join("elsewhere.prio");
+    std::fs::write(&elsewhere, "# Elsewhere\n").unwrap();
+    let mut other = fixture.run_of(&elsewhere, "test.notes", json!([]), json!([]), &grants);
+    other.manifest["schemas"] = json!({"Other": {"size": "integer"}});
+    other.ok("index.apply", json!([]));
+    other.manifest["schemas"] = json!({"Note": {"title": "boolean"}});
+    let conflict = other.error("index.apply", json!([]));
+    assert_eq!(conflict.kind, "index.conflict");
+    assert_eq!(conflict.detail["namespace"], "test.notes");
+    assert_eq!(conflict.detail["schema"], "Note");
+    assert_eq!(conflict.detail["declared_in"], document);
+    assert_eq!(provenance(), latest);
+
+    other.manifest["program"]["namespace"] = json!("test.other");
+    let third = fixture.dir.join("third.prio");
+    std::fs::write(&third, "# Third\n").unwrap();
+    other.document = Some(third);
+    other.ok("index.apply", json!([]));
+
+    run.manifest["records"] = json!([]);
+    run.manifest["schemas"] = json!({});
+    assert_eq!(
+        run.ok("index.apply", json!([])),
+        json!({"records": 0, "changed": 0, "removed": 1})
+    );
+    assert_eq!(
+        fixture.sql("select namespace, name from prio_index.schemas order by namespace, name"),
+        "test.notes|Other\ntest.other|Note"
+    );
+}
+
 // ----- capabilities and the boundary of what is read ---------------------------------
 
 #[test]
@@ -1118,7 +1391,11 @@ fn a_scan_needs_its_capabilities_and_stays_inside_what_was_granted() {
         declaration("tree", "tree", json!({})),
         declaration("outside", "../index_capabilities/outside", json!({})),
         declaration("through", "tree/alias/inner", json!({})),
-        declaration("remote", "tree", json!({"source": "github", "root": null, "owner": "example", "repos": ["*"]})),
+        declaration(
+            "remote",
+            "tree",
+            json!({"source": "github", "root": null, "owner": "example", "repos": ["*"]})
+        ),
         declaration("patterns", "tree", json!({"include": ["[unclosed"]})),
     ]);
     let granted = |capabilities: &[&str]| -> Vec<String> {
@@ -1129,7 +1406,11 @@ fn a_scan_needs_its_capabilities_and_stays_inside_what_was_granted() {
     };
 
     // Without index.write nothing is scanned or stored.
-    let mut run = fixture.run(declarations.clone(), json!([]), &granted(&["index.read", "fs.read:<tree>"]));
+    let mut run = fixture.run(
+        declarations.clone(),
+        json!([]),
+        &granted(&["index.read", "fs.read:<tree>"]),
+    );
     for (function, args) in [
         ("index.scan", json!(["tree"])),
         ("index.apply", json!([])),
@@ -1140,7 +1421,11 @@ fn a_scan_needs_its_capabilities_and_stays_inside_what_was_granted() {
         assert_eq!(error.detail["capability"], "index.write");
     }
     // Without index.read nothing is read.
-    let mut run = fixture.run(declarations.clone(), json!([]), &granted(&["index.write", "fs.read:<tree>"]));
+    let mut run = fixture.run(
+        declarations.clone(),
+        json!([]),
+        &granted(&["index.write", "fs.read:<tree>"]),
+    );
     for (function, args) in [
         ("index.sources", json!([])),
         ("index.documents", json!([])),
@@ -1155,7 +1440,11 @@ fn a_scan_needs_its_capabilities_and_stays_inside_what_was_granted() {
         assert_eq!(error.detail["capability"], "index.read");
     }
     // Without fs.read for the root, nothing is read and no scan is begun.
-    let mut run = fixture.run(declarations.clone(), json!([]), &granted(&["index.write", "index.read"]));
+    let mut run = fixture.run(
+        declarations.clone(),
+        json!([]),
+        &granted(&["index.write", "index.read"]),
+    );
     let error = run.error("index.scan", json!(["tree"]));
     assert_eq!(error.kind, "capability.denied");
     assert_eq!(
@@ -1163,14 +1452,28 @@ fn a_scan_needs_its_capabilities_and_stays_inside_what_was_granted() {
         format!("fs.read:{}", tree.display())
     );
     // Requested, and not granted; and the other way round.
-    let mut run = fixture.run(declarations.clone(), json!([]), &granted(&["index.write", "index.read", "fs.read:<tree>"]));
+    let mut run = fixture.run(
+        declarations.clone(),
+        json!([]),
+        &granted(&["index.write", "index.read", "fs.read:<tree>"]),
+    );
     run.authority.granted = Capabilities::parse(&["index.write", "index.read"]);
-    assert_eq!(run.error("index.scan", json!(["tree"])).detail["missing"], "grant");
+    assert_eq!(
+        run.error("index.scan", json!(["tree"])).detail["missing"],
+        "grant"
+    );
     run.authority.granted = run.authority.requested.clone();
     run.authority.requested = Capabilities::parse(&["index.write", "index.read"]);
-    assert_eq!(run.error("index.scan", json!(["tree"])).detail["missing"], "request");
+    assert_eq!(
+        run.error("index.scan", json!(["tree"])).detail["missing"],
+        "request"
+    );
 
-    let mut run = fixture.run(declarations.clone(), json!([]), &granted(&["index.write", "index.read", "fs.read:<tree>"]));
+    let mut run = fixture.run(
+        declarations.clone(),
+        json!([]),
+        &granted(&["index.write", "index.read", "fs.read:<tree>"]),
+    );
     // A root outside the grant, however it is written.
     let error = run.error("index.scan", json!(["outside"]));
     assert_eq!(error.kind, "capability.denied");
@@ -1186,13 +1489,20 @@ fn a_scan_needs_its_capabilities_and_stays_inside_what_was_granted() {
     assert_eq!(counts(&scan), [2, 1, 0, 0, 0, 1, 0]);
     let documents = run.ok("index.documents", json!([]));
     assert_eq!(paths(&documents), ["alias", "inside.txt"]);
-    assert_eq!(at(&documents, "alias")["extraction"]["status"], "unsupported");
+    assert_eq!(
+        at(&documents, "alias")["extraction"]["status"],
+        "unsupported"
+    );
     assert_eq!(run.ok("index.search", json!(["secret"])), json!([]));
     // A root that leads through a link below the grant is not read: the
     // scan fails, and says why.
     let error = run.error("index.scan", json!(["through"]));
     assert_eq!(error.kind, "index.scan_failed");
-    assert!(error.message.contains("a symbolic link is not followed"), "{}", error.message);
+    assert!(
+        error.message.contains("a symbolic link is not followed"),
+        "{}",
+        error.message
+    );
     let sources = run.ok("index.sources", json!([]));
     let failed = &sources
         .as_array()
@@ -1209,19 +1519,37 @@ fn a_scan_needs_its_capabilities_and_stays_inside_what_was_granted() {
 
     // What cannot be scanned, and why.
     let error = run.error("index.scan", json!(["remote"]));
-    assert_eq!(error.kind, "host.unavailable");
-    assert!(error.message.contains("github"), "{}", error.message);
+    assert_eq!(error.kind, "capability.denied");
+    assert_eq!(error.detail["capability"], "github.read:example/*");
     let error = run.error("index.scan", json!(["patterns"]));
     assert_eq!(error.kind, "index.bad_declaration");
-    assert!(error.message.contains("without a closing"), "{}", error.message);
+    assert!(
+        error.message.contains("without a closing"),
+        "{}",
+        error.message
+    );
+    let mut run = fixture.run(
+        declarations,
+        json!([]),
+        &granted(&["index.write", "index.read", "github.read:example/*"]),
+    );
+    let error = run.error("index.scan", json!(["remote"]));
+    assert_eq!(error.kind, "host.unavailable");
+    assert!(error.message.contains("GitHub"), "{}", error.message);
     let error = run.error("index.scan", json!(["undeclared"]));
     assert_eq!(error.kind, "index.unknown_declaration");
     assert_eq!(error.detail["name"], "undeclared");
-    assert_eq!(run.error("index.scan", json!([3])).kind, "host.bad_argument");
+    assert_eq!(
+        run.error("index.scan", json!([3])).kind,
+        "host.bad_argument"
+    );
     // A host that does not know the program's document cannot place a root,
     // nor say where records were declared.
     run.document = None;
-    assert_eq!(run.error("index.scan", json!(["tree"])).kind, "host.unavailable");
+    assert_eq!(
+        run.error("index.scan", json!(["tree"])).kind,
+        "host.unavailable"
+    );
     assert_eq!(run.error("index.apply", json!([])).kind, "host.unavailable");
 }
 
@@ -1237,7 +1565,13 @@ fn another_document_cannot_take_a_source_of_its_namespace() {
     run.ok("index.scan", json!(["tree"]));
     let elsewhere = fixture.dir.join("elsewhere.prio");
     std::fs::write(&elsewhere, "# Elsewhere\n").unwrap();
-    let mut other = fixture.run_of(&elsewhere, "test.notes", declarations.clone(), json!([]), &grants);
+    let mut other = fixture.run_of(
+        &elsewhere,
+        "test.notes",
+        declarations.clone(),
+        json!([]),
+        &grants,
+    );
     let error = other.error("index.scan", json!(["tree"]));
     assert_eq!(error.kind, "index.conflict");
     assert_eq!(
@@ -1247,12 +1581,15 @@ fn another_document_cannot_take_a_source_of_its_namespace() {
     assert_eq!(fixture.sql("select count(*) from prio_index.scans"), "1");
     // Another namespace has a source of that name of its own.
     let mut other = fixture.run_of(&elsewhere, "test.other", declarations, json!([]), &grants);
-    assert_eq!(counts(&other.ok("index.scan", json!(["tree"]))), [1, 1, 0, 0, 0, 0, 0]);
     assert_eq!(
-        paths(&other.ok("index.documents", json!([]))),
-        ["a.txt"]
+        counts(&other.ok("index.scan", json!(["tree"]))),
+        [1, 1, 0, 0, 0, 0, 0]
     );
-    assert_eq!(fixture.sql("select count(*) from prio_index.documents"), "2");
+    assert_eq!(paths(&other.ok("index.documents", json!([]))), ["a.txt"]);
+    assert_eq!(
+        fixture.sql("select count(*) from prio_index.documents"),
+        "2"
+    );
 }
 
 #[test]
@@ -1264,7 +1601,7 @@ fn one_scan_of_a_source_runs_at_a_time_and_an_abandoned_one_is_closed() {
     let declarations = json!([declaration("tree", "tree", json!({}))]);
     let grants = fixture.grants("tree");
     let mut first = fixture.run(declarations.clone(), json!([]), &grants);
-    let mut second = fixture.run(declarations, json!([]), &grants);
+    let mut second = fixture.run(declarations.clone(), json!([]), &grants);
     assert_eq!(first.ok("index.sources", json!([])), json!([]));
     fixture.sql(
         "create function prio_index.slow() returns trigger language plpgsql as $$ \
@@ -1274,21 +1611,33 @@ fn one_scan_of_a_source_runs_at_a_time_and_an_abandoned_one_is_closed() {
         "create trigger slow before insert on prio_index.documents \
          for each row execute function prio_index.slow()",
     );
-    let slow = std::thread::spawn(move || first.call("index.scan", json!(["tree"])));
     let activity = format!(
         "select count(*) from pg_stat_activity where datname = '{}' and wait_event = 'PgSleep'",
         fixture.database
     );
-    wait_until("the first scan", || pg.psql("postgres", &activity) == "1");
-    let busy = second.error("index.scan", json!(["tree"]));
-    assert_eq!(busy.kind, "index.busy");
-    assert!(busy.retryable);
-    assert_eq!(counts(&slow.join().unwrap().unwrap()), [1, 1, 0, 0, 0, 0, 0]);
+    std::thread::scope(|scope| {
+        let slow = scope.spawn(|| {
+            fixture
+                .run(declarations, json!([]), &grants)
+                .call("index.scan", json!(["tree"]))
+        });
+        wait_until("the first scan", || pg.psql("postgres", &activity) == "1");
+        let busy = second.error("index.scan", json!(["tree"]));
+        assert_eq!(busy.kind, "index.busy");
+        assert!(busy.retryable);
+        assert_eq!(
+            counts(&slow.join().unwrap().unwrap()),
+            [1, 1, 0, 0, 0, 0, 0]
+        );
+    });
     fixture.sql("drop trigger slow on prio_index.documents");
     // The busy scan began nothing.
     assert_eq!(fixture.sql("select count(*) from prio_index.scans"), "1");
     // Once the first is done, the second may.
-    assert_eq!(counts(&second.ok("index.scan", json!(["tree"]))), [1, 0, 0, 1, 0, 0, 0]);
+    assert_eq!(
+        counts(&second.ok("index.scan", json!(["tree"]))),
+        [1, 0, 0, 1, 0, 0, 0]
+    );
 
     // A scan that a host left running when it stopped is closed by the next
     // scan of its source.
@@ -1306,8 +1655,18 @@ fn one_scan_of_a_source_runs_at_a_time_and_an_abandoned_one_is_closed() {
 fn the_tables_are_made_by_their_migrations_and_a_newer_index_is_left_alone() {
     let Some(pg) = support::server() else { return };
     let fixture = Fixture::new(pg, "index_migrations");
-    let mut run = fixture.run(json!([]), json!([]), &fixture.grants("."));
-    assert_eq!(run.ok("index.sources", json!([])), json!([]));
+    let ready = Barrier::new(2);
+    let open = |function| {
+        let mut run = fixture.run(json!([]), json!([]), &fixture.grants("."));
+        ready.wait();
+        run.ok(function, json!([]))
+    };
+    std::thread::scope(|scope| {
+        let sources = scope.spawn(|| open("index.sources"));
+        let records = scope.spawn(|| open("index.records"));
+        assert_eq!(sources.join().unwrap(), json!([]));
+        assert_eq!(records.join().unwrap(), json!([]));
+    });
     assert_eq!(
         fixture.sql("select set_name, version, name from prio_migrations order by version"),
         "prio_index|1|the tables of the index"
@@ -1327,10 +1686,7 @@ fn the_tables_are_made_by_their_migrations_and_a_newer_index_is_left_alone() {
     assert!(error.message.contains("newer host"), "{}", error.message);
     // A server that is not there.
     let mut nowhere = fixture.run(json!([]), json!([]), &fixture.grants("."));
-    nowhere.index = Index::new(ConnectionConfig::new(format!(
-        "{}-nowhere",
-        fixture.url
-    )));
+    nowhere.index = Index::new(ConnectionConfig::new(format!("{}-nowhere", fixture.url)));
     let error = nowhere.error("index.sources", json!([]));
     assert_eq!(error.kind, "index.unavailable", "{error}");
 }
@@ -1371,10 +1727,22 @@ fn content_cannot_make_a_scan_fail() {
     // A zero character in the values a structured document holds.
     write(&tree, "zero.json", "{\"key\": \"a\\u0000b\"}");
     // A document with errors, and one nested too deeply.
-    write(&tree, "broken.prio", "# T\n\nprio: 0.1\nnamespace: a.b\n\n## record r\nfree prose\n");
-    write(&tree, "deep.json", format!("{}{}", "[".repeat(10_000), "]".repeat(10_000)));
+    write(
+        &tree,
+        "broken.prio",
+        "# T\n\nprio: 0.1\nnamespace: a.b\n\n## record r\nfree prose\n",
+    );
+    write(
+        &tree,
+        "deep.json",
+        format!("{}{}", "[".repeat(10_000), "]".repeat(10_000)),
+    );
     let mut run = fixture.run(
-        json!([declaration("tree", "tree", json!({"extract": ["text", "structured", "prio"], "max_file_bytes": 2_000_000}))]),
+        json!([declaration(
+            "tree",
+            "tree",
+            json!({"extract": ["text", "structured", "prio"], "max_file_bytes": 2_000_000})
+        )]),
         json!([]),
         &fixture.grants("tree"),
     );
@@ -1401,7 +1769,69 @@ fn content_cannot_make_a_scan_fail() {
     };
     let zero = extractors("zero.json");
     assert_eq!(zero["structured"]["status"], "failed");
-    assert!(zero["structured"]["note"].as_str().unwrap().contains("U+0000"));
+    assert!(
+        zero["structured"]["note"]
+            .as_str()
+            .unwrap()
+            .contains("U+0000")
+    );
     assert_eq!(extractors("broken.prio")["prio"]["status"], "failed");
     assert_eq!(extractors("deep.json")["structured"]["status"], "failed");
+}
+
+#[test]
+fn unsupported_prio_formats_are_text_without_checked_structure() {
+    let Some(pg) = support::server() else { return };
+    let fixture = Fixture::new(pg, "index_prio_formats");
+    let tree = fixture.dir.join("tree");
+    let native = include_str!("../../../tests/fixtures/pnbs/valid/inert-source.prio.fixture");
+    let legacy = "# Indexed knowledge\n\nprio: 0.1\nnamespace: test.indexed\n\
+                  \n## record note.one\ntitle: First\n\
+                  \n## subagent worker\nversion: 0.1.0\npurpose: Apply a record\n\
+                  entry: main\ncapabilities: [index.write]\n\
+                  \n## script main\n```lua\nfunction main()\n  return index.apply()\nend\n```\n";
+    let future = legacy.replace("prio: 0.1", "prio: 9.9");
+    let mixed = format!("@document \"Native envelope\"\n{legacy}@end document\n");
+    let unsupported = [
+        ("native.prio", native),
+        ("future.prio", future.as_str()),
+        ("mixed.prio", mixed.as_str()),
+    ];
+    write(&tree, "legacy.prio", legacy);
+    for (path, text) in unsupported {
+        write(&tree, path, text);
+    }
+    let mut run = fixture.run(
+        json!([declaration(
+            "tree",
+            "tree",
+            json!({"extract": ["text", "prio"]})
+        )]),
+        json!([]),
+        &fixture.grants("tree"),
+    );
+    let scan = run.ok("index.scan", json!(["tree"]));
+    assert_eq!(counts(&scan), [4, 4, 0, 0, 0, 0, 0]);
+    for (path, text) in unsupported {
+        let stored = run.ok("index.read", json!(["tree", path]));
+        assert_eq!(stored["text"], text);
+        assert_eq!(stored["extraction"]["status"], "read");
+        assert_eq!(stored["extraction"]["extractors"]["text"]["status"], "ok");
+        let prio = &stored["extraction"]["extractors"]["prio"];
+        assert_eq!(prio["status"], "failed");
+        let note = prio["note"].as_str().unwrap();
+        assert!(!note.is_empty(), "{path}: {prio}");
+        if path == "future.prio" {
+            assert!(note.contains("P0020"), "{note}");
+        }
+        assert_eq!(run.ok("index.extracts", json!([{"path": path}])), json!([]));
+    }
+    let records = run.ok("index.extracts", json!([{"kind": "prio.record"}]));
+    assert_eq!(paths(&records), ["legacy.prio"]);
+    assert_eq!(records[0]["name"], "note.one");
+    assert_eq!(
+        paths(&run.ok("index.extracts", json!([{"kind": "prio.script"}]))),
+        ["legacy.prio"]
+    );
+    assert_eq!(run.ok("index.records", json!([])), json!([]));
 }

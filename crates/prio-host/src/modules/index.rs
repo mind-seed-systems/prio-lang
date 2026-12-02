@@ -12,20 +12,24 @@
 //! is, and where, the host is told by whoever started the run: the program
 //! has no say in it.
 
+use std::cell::RefCell;
 use std::path::Path;
+use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 
 use serde_json::{Map, Value as Json};
 
 use super::db::Session;
+use super::github::{GitHub, IndexRequest};
 use super::{Context, Module};
 use crate::config::ConnectionConfig;
 use crate::error::{HostError, arg_record, arg_str};
 use crate::index::extract;
 use crate::index::glob::Filter;
 use crate::index::store::{
-    self, Declared, DocumentFilter, ExtractFilter, ObservationFilter, RecordFilter, ScanPlan,
+    self, Application, Declared, DocumentFilter, ExtractFilter, ObservationFilter, RecordFilter,
+    ScanInput, ScanPlan,
 };
 use crate::policy::normalize_path;
 
@@ -41,6 +45,7 @@ pub struct Index {
     connection: ConnectionConfig,
     /// The session of the run, opened by its first call.
     session: Option<Session>,
+    github: Option<Rc<RefCell<GitHub>>>,
 }
 
 impl Index {
@@ -48,10 +53,35 @@ impl Index {
         Index {
             connection,
             session: None,
+            github: None,
         }
+    }
+
+    pub fn with_github(mut self, github: Rc<RefCell<GitHub>>) -> Self {
+        self.github = Some(github);
+        self
     }
 }
 
+// Both namespaces use the configured GitHub transport for this run.
+impl Module for Rc<RefCell<GitHub>> {
+    fn namespaces(&self) -> &'static [&'static str] {
+        self.borrow().namespaces()
+    }
+
+    fn call(
+        &mut self,
+        function: &str,
+        args: &[Json],
+        context: &mut Context<'_>,
+    ) -> Result<Vec<Json>, HostError> {
+        self.borrow_mut().call(function, args, context)
+    }
+
+    fn finish(&mut self) {
+        self.borrow_mut().finish();
+    }
+}
 /// The session of the run: opened, and the index's tables brought up to
 /// date, the first time a call needs it.
 fn session<'s>(
@@ -73,7 +103,10 @@ fn session<'s>(
     }
     match slot {
         Some(session) => Ok(session),
-        None => Err(HostError::new("index.unavailable", "the index has no session")),
+        None => Err(HostError::new(
+            "index.unavailable",
+            "the index has no session",
+        )),
     }
 }
 
@@ -155,7 +188,10 @@ impl<'a> Options<'a> {
     fn wrong(&self, key: &str, expected: &str) -> HostError {
         HostError::new(
             "host.bad_argument",
-            format!("the option '{key}' of '{}' must be {expected}", self.function),
+            format!(
+                "the option '{key}' of '{}' must be {expected}",
+                self.function
+            ),
         )
     }
 
@@ -226,48 +262,7 @@ impl Index {
                 )
                 .with("name", name)
             })?;
-        match declaration.get("source").and_then(Json::as_str) {
-            Some("fs") => {}
-            Some("github") => {
-                return Err(unavailable(format!(
-                    "'{name}' is a github declaration, and this host cannot scan one yet: \
-                     it reads the files of a directory only"
-                )));
-            }
-            other => {
-                return Err(bad_declaration(
-                    name,
-                    format!("its source is {other:?}, and a source is fs or github"),
-                ));
-            }
-        }
         let (document, declared_in) = document(context, "index.scan")?;
-        let Some(root) = declaration.get("root").and_then(Json::as_str) else {
-            return Err(bad_declaration(name, "it has no root"));
-        };
-        // The root is relative to the directory of the document.
-        let directory = document.parent().unwrap_or(Path::new("/"));
-        let root = normalize_path(&directory.join(root));
-        let Some(location) = root.to_str() else {
-            return Err(unavailable(format!(
-                "the root of '{name}' is not a UTF-8 path"
-            )));
-        };
-        // Before anything is read: the directory must be requested and
-        // granted.
-        context.authority.require("fs.read", Some(location))?;
-        let base = context
-            .authority
-            .granted
-            .directory_covering(&root)
-            .ok_or_else(|| {
-                HostError::new(
-                    "capability.denied",
-                    format!("no directory the host granted holds {location}"),
-                )
-                .with("capability", format!("fs.read:{location}"))
-                .with("missing", "grant")
-            })?;
         let filter = Filter::new(
             &strings(declaration, "include"),
             &strings(declaration, "exclude"),
@@ -276,7 +271,8 @@ impl Index {
         let mut extractors = Vec::new();
         for extractor in strings(declaration, "extract") {
             match extract::version_of(&extractor) {
-                Some(known) => extractors.push(known),
+                Some(known) if !extractors.contains(&known) => extractors.push(known),
+                Some(_) => {}
                 None => {
                     return Err(bad_declaration(
                         name,
@@ -300,10 +296,9 @@ impl Index {
         };
         let max_file_bytes = match declaration.get("max_file_bytes") {
             None => 1 << 20,
-            Some(limit) => limit
-                .as_u64()
-                .filter(|limit| *limit > 0)
-                .ok_or_else(|| bad_declaration(name, "its max-file-bytes is not a positive integer"))?,
+            Some(limit) => limit.as_u64().filter(|limit| *limit > 0).ok_or_else(|| {
+                bad_declaration(name, "its max-file-bytes is not a positive integer")
+            })?,
         };
         let plan = ScanPlan {
             namespace,
@@ -311,15 +306,85 @@ impl Index {
             declared_in,
             declaration,
             visibility,
-            root: &root,
-            base: &base,
             filter: &filter,
             max_file_bytes,
             extractors: &extractors,
             run_id: context.run_id,
         };
-        let session = session(&mut self.session, &self.connection, context.cancel)?;
-        store::scan(session, &self.connection, &plan, context.cancel)
+        match declaration.get("source").and_then(Json::as_str) {
+            Some("fs") => {
+                let Some(root) = declaration.get("root").and_then(Json::as_str) else {
+                    return Err(bad_declaration(name, "it has no root"));
+                };
+                let directory = document.parent().unwrap_or(Path::new("/"));
+                let root = normalize_path(&directory.join(root));
+                let location = root.to_str().ok_or_else(|| {
+                    unavailable(format!("the root of '{name}' is not a UTF-8 path"))
+                })?;
+                context.authority.require("fs.read", Some(location))?;
+                let base = context
+                    .authority
+                    .granted
+                    .directory_covering(&root)
+                    .ok_or_else(|| {
+                        HostError::new(
+                            "capability.denied",
+                            format!("no directory the host granted holds {location}"),
+                        )
+                        .with("capability", format!("fs.read:{location}"))
+                        .with("missing", "grant")
+                    })?;
+                let opened = session(&mut self.session, &self.connection, context.cancel)?;
+                let input = ScanInput::FileSystem {
+                    root: &root,
+                    base: &base,
+                };
+                store::scan(opened, &self.connection, &plan, input, context.cancel)
+            }
+            Some("github") => {
+                let owner = declaration
+                    .get("owner")
+                    .and_then(Json::as_str)
+                    .ok_or_else(|| bad_declaration(name, "it has no repository owner"))?;
+                let repos = strings(declaration, "repos");
+                let work = strings(declaration, "work");
+                if repos.is_empty() || (repos.len() > 1 && repos.iter().any(|repo| repo == "*")) {
+                    return Err(bad_declaration(
+                        name,
+                        "repos must name repositories or contain only '*'",
+                    ));
+                }
+                for repo in &repos {
+                    context
+                        .authority
+                        .require("github.read", Some(&format!("{owner}/{repo}")))?;
+                }
+                let github = self.github.as_ref().ok_or_else(|| {
+                    unavailable(format!(
+                        "'{name}' requires GitHub access configured for this run"
+                    ))
+                })?;
+                let request = IndexRequest {
+                    owner,
+                    repos: &repos,
+                    work: &work,
+                    filter: &filter,
+                    max_file_bytes,
+                };
+                let input = ScanInput::GitHub {
+                    owner,
+                    acquire: Box::new(|visit| {
+                        github.borrow_mut().scan_index(&request, context, visit)
+                    }),
+                };
+                let opened = session(&mut self.session, &self.connection, context.cancel)?;
+                store::scan(opened, &self.connection, &plan, input, context.cancel)
+            }
+            other => Err(bad_declaration(
+                name,
+                format!("its source is {other:?}, and a source is fs or github"),
+            )),
+        }
     }
 
     fn apply(&mut self, context: &mut Context<'_>) -> Result<Json, HostError> {
@@ -349,10 +414,17 @@ impl Index {
         store::apply(
             session,
             context.cancel,
-            namespace,
-            declared_in,
-            &records,
-            context.run_id,
+            Application {
+                namespace,
+                document: declared_in,
+                records: &records,
+                schemas: context.manifest.get("schemas").and_then(Json::as_object),
+                source_revision: context
+                    .manifest
+                    .pointer("/source/sha256")
+                    .and_then(Json::as_str),
+                run_id: context.run_id,
+            },
         )
     }
 
@@ -383,7 +455,8 @@ impl Index {
                         store::sources(session, cancel, namespace)
                     }
                     "index.documents" => {
-                        let options = Options::of(args, 0, function, &["source", "state", "stale"])?;
+                        let options =
+                            Options::of(args, 0, function, &["source", "state", "stale"])?;
                         let filter = DocumentFilter {
                             source: options.text("source")?,
                             state: options.one_of("state", &["present", "deleted"])?,
@@ -426,12 +499,8 @@ impl Index {
                         store::extracts(session, cancel, namespace, &filter)
                     }
                     "index.observations" => {
-                        let options = Options::of(
-                            args,
-                            0,
-                            function,
-                            &["source", "kind", "key", "state"],
-                        )?;
+                        let options =
+                            Options::of(args, 0, function, &["source", "kind", "key", "state"])?;
                         let filter = ObservationFilter {
                             source: options.text("source")?,
                             kind: options.text("kind")?,
@@ -504,17 +573,27 @@ mod tests {
         assert_eq!(options.integer("limit").unwrap(), Some(5));
         assert_eq!(options.text("state").unwrap(), None);
         assert_eq!(options.text("stale").unwrap_err().kind, "host.bad_argument");
-        assert_eq!(options.flag("source").unwrap_err().kind, "host.bad_argument");
+        assert_eq!(
+            options.flag("source").unwrap_err().kind,
+            "host.bad_argument"
+        );
         let unknown = Options::of(&args, 0, "index.x", &["source"]).err().unwrap();
         assert_eq!(unknown.kind, "host.bad_argument");
-        assert!(unknown.message.contains("'stale' is not one of them"), "{}", unknown.message);
+        assert!(
+            unknown.message.contains("'stale' is not one of them"),
+            "{}",
+            unknown.message
+        );
         // No options, and an empty table, are the same.
         for empty in [vec![], vec![json!([])], vec![Json::Null]] {
             let options = Options::of(&empty, 0, "index.x", &["source"]).unwrap();
             assert_eq!(options.text("source").unwrap(), None);
         }
         assert_eq!(
-            Options::of(&[json!("docs")], 0, "index.x", &["source"]).err().unwrap().kind,
+            Options::of(&[json!("docs")], 0, "index.x", &["source"])
+                .err()
+                .unwrap()
+                .kind,
             "host.bad_argument"
         );
         let state = [json!({"state": "gone"})];

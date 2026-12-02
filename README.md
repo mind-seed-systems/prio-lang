@@ -123,7 +123,9 @@ has the details and the test commands.
 
 The [example corpus](examples/README.md) contains structured knowledge,
 index declarations, offline programs with expected results, and scoped host
-integration examples across several domains.
+integration examples across several domains. The [persistent index example](examples/README.md#persistent-index)
+uses separate `prio run` invocations to populate, query and rebuild a local
+PostgreSQL index.
 
 ## Installing
 
@@ -150,7 +152,7 @@ package. Compiled runtimes are cached in `$XDG_CACHE_HOME/prio` (or
 | Conformance suite, compared with reference Lua 5.4 | Implemented |
 | Canonical formatter (`prio fmt`), `prio inspect`, subagent discovery (`prio agents`) | Implemented |
 | PostgreSQL access through the host, migrations | Implemented, without TLS |
-| The index | Planned next |
+| The index | PostgreSQL storage, filesystem and GitHub scans, declaration application, full-text search and rebuild. GitHub index scans are covered by scripted transport fixtures. |
 | GitHub: reads with complete pagination, writes as external effects through an idempotency ledger (`github.*`, `effects.*`) | Implemented; tested against a scripted transport. The real transport (`gh`) is exercised only through its pure parts |
 | Reconciliation of an owner's repositories, written in Prio ([docs/reconciliation.md](docs/reconciliation.md)) | Implemented and tested against a synthetic organisation |
 | Orin integration | The adapter contract, with a disabled default and a recorded fixture adapter, tested. No live interface exists to integrate with |
@@ -165,6 +167,7 @@ evidence for it and is kept current.
   difference from Lua
 - [Host interface](docs/spec/host-interface.md): protocol, values,
   capabilities, functions
+- [Indexing](docs/indexing.md) and [host configuration](docs/host-configuration.md)
 - [Architecture](docs/architecture.md): the pipeline, the artifacts, what is
   and is not guaranteed
 - [Diagnostics](docs/diagnostics.md)

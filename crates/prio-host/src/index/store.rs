@@ -12,7 +12,7 @@
 //! nothing, and says how many documents it could not confirm.
 
 use std::borrow::Cow;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -29,6 +29,7 @@ use crate::config::ConnectionConfig;
 use crate::error::HostError;
 use crate::modules::core::sha256_hex;
 use crate::modules::db::{self, Failure, Session};
+use crate::modules::github::IndexScan;
 
 /// How many documents one statement marks as seen or deleted.
 const BATCH: usize = 1_000;
@@ -113,7 +114,7 @@ pub fn migrate(session: &mut Session, cancel: &Arc<AtomicBool>) -> Result<(), Ho
 // ----- scanning -------------------------------------------------------------
 
 /// What one scan reads, and where it puts it.
-pub struct ScanPlan<'a> {
+pub(crate) struct ScanPlan<'a> {
     pub namespace: &'a str,
     /// The name of the declaration, which is the name of the source.
     pub name: &'a str,
@@ -122,11 +123,6 @@ pub struct ScanPlan<'a> {
     /// The declaration, as the manifest of the program has it.
     pub declaration: &'a Json,
     pub visibility: &'a str,
-    /// The directory to read: absolute and normalised.
-    pub root: &'a Path,
-    /// The granted directory the root is opened from: the root itself, or a
-    /// directory above it.
-    pub base: &'a Path,
     pub filter: &'a Filter,
     pub max_file_bytes: u64,
     /// The extractors of the declaration, each with its version.
@@ -134,23 +130,26 @@ pub struct ScanPlan<'a> {
     pub run_id: &'a str,
 }
 
-impl ScanPlan<'_> {
-    fn location(&self) -> Cow<'_, str> {
-        self.root.to_string_lossy()
-    }
+type Visit<'a> = dyn FnMut(&str, u64, &str, Entry) -> Next + 'a;
+type Acquire<'a> = dyn FnOnce(&mut Visit<'_>) -> Result<IndexScan, HostError> + 'a;
+
+pub(crate) enum ScanInput<'a> {
+    FileSystem {
+        root: &'a Path,
+        base: &'a Path,
+    },
+    GitHub {
+        owner: &'a str,
+        acquire: Box<Acquire<'a>>,
+    },
 }
 
-/// What went wrong in a scan.
-enum ScanFailure {
-    Database(postgres::Error),
-    Cancelled,
-    /// The root could not be opened.
-    Root(String),
-}
-
-impl From<postgres::Error> for ScanFailure {
-    fn from(error: postgres::Error) -> ScanFailure {
-        ScanFailure::Database(error)
+impl ScanInput<'_> {
+    fn identity(&self) -> (&'static str, Cow<'_, str>) {
+        match self {
+            Self::FileSystem { root, .. } => ("fs", root.to_string_lossy()),
+            Self::GitHub { owner, .. } => ("github", Cow::Borrowed(owner)),
+        }
     }
 }
 
@@ -158,11 +157,12 @@ const TRY_LOCK: &str = "select pg_try_advisory_lock($1)";
 const UNLOCK: &str = "select pg_advisory_unlock($1)";
 const UPSERT_SOURCE: &str = "insert into prio_index.sources \
      (namespace, name, kind, location, visibility, declared_in, declaration) \
-     values ($1, $2, 'fs', $3, $4, $5, $6) \
-     on conflict (namespace, name) do update set kind = excluded.kind, location = excluded.location, \
-     visibility = excluded.visibility, declaration = excluded.declaration \
+     values ($1, $2, $3, $4, $5, $6, $7) \
+     on conflict (namespace, name) do update set name = excluded.name \
      where prio_index.sources.declared_in = excluded.declared_in \
      returning id";
+const PUBLISH_SOURCE: &str = "update prio_index.sources set kind = $2, location = $3, \
+     visibility = $4, declaration = $5 where id = $1";
 const DECLARED_IN: &str =
     "select declared_in from prio_index.sources where namespace = $1 and name = $2";
 // With the lock of the source held, a scan of it that is still `running`
@@ -170,45 +170,49 @@ const DECLARED_IN: &str =
 const ABANDONED: &str = "update prio_index.scans set status = 'failed', ended_at = clock_timestamp(), \
      reason = 'the scan did not finish: the host that ran it stopped before it could record an outcome' \
      where source = $1 and status = 'running'";
-const START: &str =
-    "insert into prio_index.scans (source, run_id, status) values ($1, $2, 'running') returning id";
+const START: &str = "insert into prio_index.scans (source, run_id, status, configuration) \
+     values ($1, $2, 'running', $3) returning id";
 const FINISH: &str = "update prio_index.scans set status = $2, complete = $3, ended_at = clock_timestamp(), \
      seen = $4, added = $5, changed = $6, unchanged = $7, deleted = $8, unreadable = $9, \
-     unconfirmed = $10, problems = $11 where id = $1";
+     unconfirmed = $10, problems = $11, coverage = $12 where id = $1";
 const FAIL: &str = "update prio_index.scans set status = 'failed', complete = null, \
      ended_at = clock_timestamp(), reason = $2 where id = $1 and status = 'running'";
-const KNOWN: &str = "select d.id, d.path, d.state = 'present', d.status = 'read', d.sha256, \
+const KNOWN: &str = "select d.id, d.path, d.state = 'present', d.sha256, \
      coalesce((select jsonb_object_agg(x.extractor, x.version) from prio_index.extracts x \
-     where x.document = d.id), '{}'::jsonb) \
+     where x.document = d.id), '{}'::jsonb), d.scope \
      from prio_index.documents d where d.source = $1";
 const INSERT_READ: &str = "insert into prio_index.documents \
-     (source, path, state, status, bytes, sha256, \"binary\", text, retrieved_at, first_seen, last_seen) \
-     values ($1, $2, 'present', 'read', $3, $4, $5, $6, clock_timestamp(), $7, $7) returning id";
+     (source, path, state, status, bytes, sha256, \"binary\", text, retrieved_at, first_seen, last_seen, \
+      verified_by, scope, revision, visibility, search) \
+     values ($1, $2, 'present', 'read', $3, $4, $5, $6, clock_timestamp(), $7, $7, \
+      $7, $8, $9, $10, prio_index.search_vector($6)) returning id";
 const INSERT_UNREAD: &str = "insert into prio_index.documents \
-     (source, path, state, status, reason, bytes, first_seen, last_seen) \
-     values ($1, $2, 'present', $3, $4, $5, $6, $6)";
+     (source, path, state, status, reason, bytes, first_seen, last_seen, scope, visibility) \
+     values ($1, $2, 'present', $3, $4, $5, $6, $6, $7, $8)";
 // New content for a document: one that changed, or one that is seen again
 // after it was deleted, which starts anew.
 const UPDATE_CONTENT: &str = "update prio_index.documents set \
      first_seen = case when state = 'deleted' then $6 else first_seen end, \
      state = 'present', deleted_by = null, status = 'read', reason = null, bytes = $2, \
-     sha256 = $3, \"binary\" = $4, text = $5, retrieved_at = clock_timestamp(), last_seen = $6 \
+     sha256 = $3, \"binary\" = $4, text = $5, retrieved_at = clock_timestamp(), last_seen = $6, \
+     verified_by = $6, scope = $7, revision = $8, visibility = $9, search = prio_index.search_vector($5) \
      where id = $1";
-// The stored content, read again after a scan that could not read it.
+// The same bytes establish a new verification without repeating extraction.
 const UPDATE_STATUS: &str = "update prio_index.documents set status = 'read', reason = null, \
-     bytes = $2, last_seen = $3 where id = $1";
+     bytes = $2, last_seen = $3, verified_by = $3, revision = $4, visibility = $5 \
+     where id = $1";
 // Not read this time: what was read before stays.
 const UPDATE_UNREAD: &str = "update prio_index.documents set status = $2, reason = $3, \
-     bytes = coalesce($4, bytes), last_seen = $5 where id = $1";
+     bytes = coalesce($4, bytes), last_seen = $5, visibility = $6 where id = $1";
 // Seen again after it was deleted, and not read: it starts anew, without
 // content.
 const RENEW_UNREAD: &str = "update prio_index.documents set state = 'present', deleted_by = null, \
      first_seen = $5, last_seen = $5, status = $2, reason = $3, bytes = $4, sha256 = null, \
-     \"binary\" = null, text = null, retrieved_at = null where id = $1";
-const TOUCH: &str = "update prio_index.documents set last_seen = $1 where id = any($2)";
+     \"binary\" = null, text = null, retrieved_at = null, verified_by = null, \
+     scope = $6, revision = null, visibility = $7, search = null where id = $1";
 // A deleted document keeps what says that it was there, not its content.
 const MARK_DELETED: &str = "update prio_index.documents set state = 'deleted', deleted_by = $1, \
-     text = null where id = any($2)";
+     text = null, search = null where id = any($2)";
 const DELETE_EXTRACTS: &str = "delete from prio_index.extracts where document = $1";
 const DELETE_EXTRACTS_OF: &str = "delete from prio_index.extracts where document = any($1)";
 const INSERT_EXTRACT: &str = "insert into prio_index.extracts \
@@ -223,7 +227,6 @@ struct Statements {
     update_status: Statement,
     update_unread: Statement,
     renew_unread: Statement,
-    touch: Statement,
     mark_deleted: Statement,
     delete_extracts: Statement,
     delete_extracts_of: Statement,
@@ -239,7 +242,6 @@ impl Statements {
             update_status: client.prepare(UPDATE_STATUS)?,
             update_unread: client.prepare(UPDATE_UNREAD)?,
             renew_unread: client.prepare(RENEW_UNREAD)?,
-            touch: client.prepare(TOUCH)?,
             mark_deleted: client.prepare(MARK_DELETED)?,
             delete_extracts: client.prepare(DELETE_EXTRACTS)?,
             delete_extracts_of: client.prepare(DELETE_EXTRACTS_OF)?,
@@ -252,8 +254,8 @@ impl Statements {
 struct Known {
     id: i64,
     present: bool,
-    /// Its content was read by the latest scan that saw it.
-    read: bool,
+    /// The indexed tree in which this path was last seen.
+    scope: String,
     /// The hash of the stored content.
     sha256: Option<String>,
     /// The extracts stored for it: extractor and version.
@@ -266,20 +268,22 @@ fn known_documents(
 ) -> Result<HashMap<String, Known>, postgres::Error> {
     let mut known = HashMap::new();
     for row in client.query(KNOWN, &[&source])? {
-        let extractors: Json = row.try_get(5)?;
+        let extractors: Json = row.try_get(4)?;
         let extractors = extractors
             .as_object()
             .into_iter()
             .flatten()
-            .filter_map(|(name, version)| Some((name.clone(), i32::try_from(version.as_i64()?).ok()?)))
+            .filter_map(|(name, version)| {
+                Some((name.clone(), i32::try_from(version.as_i64()?).ok()?))
+            })
             .collect();
         known.insert(
             row.try_get::<_, String>(1)?,
             Known {
                 id: row.try_get(0)?,
                 present: row.try_get(2)?,
-                read: row.try_get(3)?,
-                sha256: row.try_get(4)?,
+                sha256: row.try_get(3)?,
+                scope: row.try_get(5)?,
                 extractors,
             },
         );
@@ -343,7 +347,7 @@ fn insert_extract(
     extract: &Extract,
     scan: Option<i64>,
     run_id: &str,
-) -> Result<(), postgres::Error> {
+) -> Result<u64, postgres::Error> {
     let (status, note, elements) = outcome_columns(&extract.outcome);
     let version = i32::try_from(extract.version).unwrap_or(i32::MAX);
     client.execute(
@@ -358,8 +362,7 @@ fn insert_extract(
             &scan,
             &run_id,
         ],
-    )?;
-    Ok(())
+    )
 }
 
 /// Takes the entries of one walk into the index.
@@ -371,17 +374,20 @@ struct Recorder<'a, 'p> {
     scan: i64,
     known: HashMap<String, Known>,
     counts: Counts,
-    /// Unchanged documents, to be marked as seen together.
-    touched: Vec<i64>,
 }
 
 impl Recorder<'_, '_> {
-    fn record(&mut self, entry: Entry) -> Result<(), postgres::Error> {
+    fn record(
+        &mut self,
+        entry: Entry,
+        scope: &str,
+        revision: Option<&str>,
+    ) -> Result<(), postgres::Error> {
         self.counts.seen += 1;
         let previous = self.known.remove(&entry.path);
         match entry.content {
-            Ok(bytes) => self.read(&entry.path, bytes, previous),
-            Err(unread) => self.unread(&entry.path, entry.bytes, &unread, previous),
+            Ok(bytes) => self.read(&entry.path, bytes, previous, scope, revision),
+            Err(unread) => self.unread(&entry.path, entry.bytes, &unread, previous, scope),
         }
     }
 
@@ -393,7 +399,12 @@ impl Recorder<'_, '_> {
         self.plan
             .extractors
             .iter()
-            .map(|(name, version)| (name.to_string(), i32::try_from(*version).unwrap_or(i32::MAX)))
+            .map(|(name, version)| {
+                (
+                    name.to_string(),
+                    i32::try_from(*version).unwrap_or(i32::MAX),
+                )
+            })
             .collect()
     }
 
@@ -402,6 +413,8 @@ impl Recorder<'_, '_> {
         path: &str,
         bytes: Vec<u8>,
         previous: Option<Known>,
+        scope: &str,
+        revision: Option<&str>,
     ) -> Result<(), postgres::Error> {
         let size = bytes.len() as i64;
         let sha256 = sha256_hex(&bytes);
@@ -412,15 +425,18 @@ impl Recorder<'_, '_> {
         };
         let binary = text.is_none();
         let statements = self.statements;
+        let visibility = self.plan.visibility;
         match previous {
-            Some(known) if known.present && known.sha256.as_deref() == Some(sha256.as_str()) => {
+            Some(known)
+                if known.present
+                    && known.scope == scope
+                    && known.sha256.as_deref() == Some(sha256.as_str()) =>
+            {
                 self.counts.unchanged += 1;
-                if known.read {
-                    self.touched.push(known.id);
-                } else {
-                    self.client
-                        .execute(&statements.update_status, &[&known.id, &size, &self.scan])?;
-                }
+                self.client.execute(
+                    &statements.update_status,
+                    &[&known.id, &size, &self.scan, &revision, &visibility],
+                )?;
                 // The content is in hand: extracts that are not the ones the
                 // declaration asks for now are made again from it.
                 if known.extractors != self.expected(text.is_some()) {
@@ -435,7 +451,17 @@ impl Recorder<'_, '_> {
                 }
                 self.client.execute(
                     &statements.update_content,
-                    &[&known.id, &size, &sha256, &binary, &text, &self.scan],
+                    &[
+                        &known.id,
+                        &size,
+                        &sha256,
+                        &binary,
+                        &text,
+                        &self.scan,
+                        &scope,
+                        &revision,
+                        &visibility,
+                    ],
                 )?;
                 self.extract(known.id, path, text, false)?;
             }
@@ -453,6 +479,9 @@ impl Recorder<'_, '_> {
                             &binary,
                             &text,
                             &self.scan,
+                            &scope,
+                            &revision,
+                            &visibility,
                         ],
                     )?
                     .try_get(0)?;
@@ -468,6 +497,7 @@ impl Recorder<'_, '_> {
         size: u64,
         unread: &Unread,
         previous: Option<Known>,
+        scope: &str,
     ) -> Result<(), postgres::Error> {
         self.counts.unreadable += 1;
         let status = unread.status();
@@ -476,18 +506,40 @@ impl Recorder<'_, '_> {
         // Only a file that is too large has a size that was looked at.
         let size: Option<i64> = matches!(unread, Unread::TooLarge).then_some(size as i64);
         let statements = self.statements;
+        let visibility = self.plan.visibility;
         match previous {
-            Some(known) if known.present => self.client.execute(
+            Some(known) if known.present && known.scope == scope => self.client.execute(
                 &statements.update_unread,
-                &[&known.id, &status, &reason, &size, &self.scan],
+                &[&known.id, &status, &reason, &size, &self.scan, &visibility],
             )?,
-            Some(known) => self.client.execute(
-                &statements.renew_unread,
-                &[&known.id, &status, &reason, &size, &self.scan],
-            )?,
+            Some(known) => {
+                self.client
+                    .execute(&statements.delete_extracts, &[&known.id])?;
+                self.client.execute(
+                    &statements.renew_unread,
+                    &[
+                        &known.id,
+                        &status,
+                        &reason,
+                        &size,
+                        &self.scan,
+                        &scope,
+                        &visibility,
+                    ],
+                )?
+            }
             None => self.client.execute(
                 &statements.insert_unread,
-                &[&self.source, &path, &status, &reason, &size, &self.scan],
+                &[
+                    &self.source,
+                    &path,
+                    &status,
+                    &reason,
+                    &size,
+                    &self.scan,
+                    &scope,
+                    &visibility,
+                ],
             )?,
         };
         Ok(())
@@ -530,10 +582,11 @@ impl Recorder<'_, '_> {
 /// Only one scan of a source runs at a time; another one fails with
 /// `index.busy`. A scan that fails changes nothing but its own row, which
 /// says why.
-pub fn scan(
+pub(crate) fn scan(
     session: &mut Session,
     config: &ConnectionConfig,
     plan: &ScanPlan<'_>,
+    input: ScanInput<'_>,
     cancel: &Arc<AtomicBool>,
 ) -> Result<Json, HostError> {
     if cancel.load(Ordering::SeqCst) {
@@ -559,7 +612,7 @@ pub fn scan(
         }
         Err(error) => return Err(stored(session.failure(&error, cancel))),
     }
-    let outcome = scan_locked(session, config, plan, cancel);
+    let outcome = scan_locked(session, config, plan, input, cancel);
     if !session.is_lost() {
         let _ = session.client().query_one(UNLOCK, &[&key]);
     }
@@ -570,27 +623,28 @@ fn scan_locked(
     session: &mut Session,
     config: &ConnectionConfig,
     plan: &ScanPlan<'_>,
+    input: ScanInput<'_>,
     cancel: &Arc<AtomicBool>,
 ) -> Result<Json, HostError> {
-    let (source, scan) = match begin_scan(session.client(), plan) {
+    let (kind, location) = input.identity();
+    let location = location.into_owned();
+    let configuration = json!({
+        "kind": kind, "location": location, "declaration": plan.declaration,
+    });
+    let (source, scan) = match session.run(cancel, |client| {
+        begin_scan(client, plan, kind, &location, &configuration)
+    }) {
         Ok(started) => started,
-        Err(failure) => {
-            let error = match failure {
-                Failure::Server(error) => stored(session.failure(&error, cancel)),
-                Failure::Host(error) => error,
-            };
+        Err(error) => {
             session.end_transaction();
-            return Err(error);
+            return Err(stored(error));
         }
     };
-    let error = match walk_into(session.client(), plan, source, scan, cancel) {
+    let error = match session.run(cancel, |client| {
+        walk_into(client, plan, input, source, scan, cancel)
+    }) {
         Ok(result) => return Ok(result),
-        Err(ScanFailure::Database(error)) => stored(session.failure(&error, cancel)),
-        Err(ScanFailure::Cancelled) => cancelled(),
-        Err(ScanFailure::Root(problem)) => HostError::new(
-            "index.scan_failed",
-            format!("the scan of '{}' failed: {problem}", plan.name),
-        ),
+        Err(error) => stored(error),
     };
     // Nothing of the walk stays.
     session.end_transaction();
@@ -606,15 +660,21 @@ fn scan_locked(
 /// Brings the source's row up to date and records the scan as running, in a
 /// transaction of its own. A source of the namespace that another document
 /// declares is not this document's to scan.
-fn begin_scan(client: &mut Client, plan: &ScanPlan<'_>) -> Result<(i64, i64), Failure> {
+fn begin_scan(
+    client: &mut Client,
+    plan: &ScanPlan<'_>,
+    kind: &str,
+    location: &str,
+    configuration: &Json,
+) -> Result<(i64, i64), Failure> {
     client.batch_execute("BEGIN")?;
-    let location = plan.location();
     let row = client.query_opt(
         UPSERT_SOURCE,
         &[
             &plan.namespace,
             &plan.name,
-            &location.as_ref(),
+            &kind,
+            &location,
             &plan.visibility,
             &plan.declared_in,
             plan.declaration,
@@ -640,10 +700,166 @@ fn begin_scan(client: &mut Client, plan: &ScanPlan<'_>) -> Result<(i64, i64), Fa
     let source: i64 = row.try_get(0)?;
     client.execute(ABANDONED, &[&source])?;
     let scan: i64 = client
-        .query_one(START, &[&source, &plan.run_id])?
+        .query_one(START, &[&source, &plan.run_id, configuration])?
         .try_get(0)?;
     client.batch_execute("SELECT 1; COMMIT")?;
     Ok((source, scan))
+}
+
+/// Complete enumeration is evidence only for paths inside the same scope
+/// and still selected by the current declaration.
+struct Coverage {
+    complete: bool,
+    scopes: BTreeSet<String>,
+    problems: Vec<String>,
+    detail: Json,
+}
+
+fn walk_filesystem(
+    recorder: &mut Recorder<'_, '_>,
+    root: &Path,
+    base: &Path,
+    cancel: &AtomicBool,
+) -> Result<Coverage, Failure> {
+    let name = recorder.plan.name;
+    let failed = |problem: String| {
+        HostError::new(
+            "index.scan_failed",
+            format!("the scan of '{name}' failed: {problem}"),
+        )
+    };
+    let directory = scan_fs::open_root(base, root).map_err(&failed)?;
+    let stat = rustix::fs::fstat(&directory).map_err(|error| failed(error.to_string()))?;
+    let scope = format!("fs:{}:{}:{}", root.display(), stat.st_dev, stat.st_ino);
+    let mut failure = None;
+    let walk = scan_fs::walk_open_until(
+        directory,
+        recorder.plan.filter,
+        recorder.plan.max_file_bytes,
+        &|| cancel.load(Ordering::SeqCst),
+        &mut |entry| match recorder.record(entry, &scope, None) {
+            Ok(()) => Next::Continue,
+            Err(error) => {
+                failure = Some(error);
+                Next::Stop
+            }
+        },
+    );
+    if let Some(error) = failure {
+        return Err(error.into());
+    }
+    if cancel.load(Ordering::SeqCst) {
+        return Err(cancelled().into());
+    }
+    let current = scan_fs::open_root(base, root).map_err(&failed)?;
+    let current = rustix::fs::fstat(&current).map_err(|error| failed(error.to_string()))?;
+    if (stat.st_dev, stat.st_ino) != (current.st_dev, current.st_ino) {
+        return Err(failed("the filesystem root was replaced during the scan".to_string()).into());
+    }
+    Ok(Coverage {
+        complete: walk.complete,
+        detail: json!({"root": root, "scope": scope, "complete": walk.complete}),
+        scopes: BTreeSet::from([scope]),
+        problems: walk.problems,
+    })
+}
+
+const OBSERVE: &str = "insert into prio_index.observations \
+     (source, repository_id, kind, remote_key, key, state, remote_version, retrieved_at, scan, data) \
+     values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10) \
+     on conflict (source, repository_id, kind, remote_key) do update set \
+     key = excluded.key, state = excluded.state, remote_version = excluded.remote_version, \
+     retrieved_at = excluded.retrieved_at, scan = excluded.scan, data = excluded.data";
+
+fn walk_github(
+    recorder: &mut Recorder<'_, '_>,
+    acquire: Box<Acquire<'_>>,
+    cancel: &AtomicBool,
+) -> Result<Coverage, Failure> {
+    let mut failure = None;
+    let fetched = acquire(&mut |repository, repository_id, revision, mut entry| {
+        if cancel.load(Ordering::SeqCst) {
+            return Next::Stop;
+        }
+        let scope = format!("github:{repository_id}");
+        entry.path = format!("{repository}/{}", entry.path);
+        match recorder.record(entry, &scope, Some(revision)) {
+            Ok(()) => Next::Continue,
+            Err(error) => {
+                failure = Some(error);
+                Next::Stop
+            }
+        }
+    });
+    if let Some(error) = failure {
+        return Err(error.into());
+    }
+    let scanned = fetched?;
+    let mut coverage = Coverage {
+        complete: scanned.discovery_complete,
+        scopes: BTreeSet::new(),
+        problems: scanned.problems,
+        detail: Json::Null,
+    };
+    let mut repositories = Vec::new();
+    let observe = recorder.client.prepare(OBSERVE)?;
+    for repo in scanned.repos {
+        let repository_id = repo.repository_id.map(|id| id.to_string());
+        coverage.complete &= repo.files_complete;
+        if repo.files_complete
+            && let Some(id) = repo.repository_id
+        {
+            coverage.scopes.insert(format!("github:{id}"));
+        }
+        coverage.problems.extend(repo.problems);
+        let mut work_coverage = BTreeMap::new();
+        for work in repo.work {
+            coverage.complete &= work.complete;
+            work_coverage.insert(work.kind, work.complete);
+            coverage.problems.extend(work.problems);
+            for item in work.observations {
+                if cancel.load(Ordering::SeqCst) {
+                    return Err(cancelled().into());
+                }
+                let id = repository_id.as_deref().ok_or_else(|| {
+                    HostError::new(
+                        "index.scan_failed",
+                        "a GitHub work observation has no repository identity",
+                    )
+                })?;
+                let remote_key = item.key.splitn(3, '/').nth(2).ok_or_else(|| {
+                    HostError::new(
+                        "index.scan_failed",
+                        "a GitHub work observation has no repository-qualified key",
+                    )
+                })?;
+                recorder.client.execute(
+                    &observe,
+                    &[
+                        &recorder.source,
+                        &id,
+                        &work.kind,
+                        &remote_key,
+                        &item.key,
+                        &item.state,
+                        &item.remote_version,
+                        &item.retrieved_at,
+                        &recorder.scan,
+                        &item.data,
+                    ],
+                )?;
+            }
+        }
+        repositories.push(json!({
+            "repository": repo.repository, "repository_id": repo.repository_id, "revision": repo.revision,
+            "files_complete": repo.files_complete, "work": work_coverage,
+        }));
+    }
+    coverage.detail = json!({
+        "discovery_complete": scanned.discovery_complete,
+        "repositories": repositories,
+    });
+    Ok(coverage)
 }
 
 /// The walk, and what it changes, in one transaction that commits only when
@@ -651,11 +867,13 @@ fn begin_scan(client: &mut Client, plan: &ScanPlan<'_>) -> Result<(i64, i64), Fa
 fn walk_into(
     client: &mut Client,
     plan: &ScanPlan<'_>,
+    input: ScanInput<'_>,
     source: i64,
     scan: i64,
     cancel: &AtomicBool,
-) -> Result<Json, ScanFailure> {
-    let directory = scan_fs::open_root(plan.base, plan.root).map_err(ScanFailure::Root)?;
+) -> Result<Json, Failure> {
+    let (kind, location) = input.identity();
+    let location = location.into_owned();
     client.batch_execute("BEGIN")?;
     let statements = Statements::prepare(client)?;
     let known = known_documents(client, source)?;
@@ -667,63 +885,65 @@ fn walk_into(
         scan,
         known,
         counts: Counts::default(),
-        touched: Vec::new(),
     };
-    let mut failure = None;
-    let walk = scan_fs::walk_open(directory, plan.filter, plan.max_file_bytes, &mut |entry| {
-        if cancel.load(Ordering::SeqCst) {
-            failure = Some(ScanFailure::Cancelled);
-            return Next::Stop;
-        }
-        match recorder.record(entry) {
-            Ok(()) => Next::Continue,
-            Err(error) => {
-                failure = Some(ScanFailure::Database(error));
-                Next::Stop
-            }
-        }
-    });
-    if let Some(failure) = failure {
-        return Err(failure);
+    let coverage = match input {
+        ScanInput::FileSystem { root, base } => walk_filesystem(&mut recorder, root, base, cancel)?,
+        ScanInput::GitHub { acquire, .. } => walk_github(&mut recorder, acquire, cancel)?,
+    };
+    if cancel.load(Ordering::SeqCst) {
+        return Err(cancelled().into());
     }
     let Recorder {
         client,
         known,
         mut counts,
-        touched,
         ..
     } = recorder;
-    for chunk in touched.chunks(BATCH) {
-        client.execute(&statements.touch, &[&scan, &chunk])?;
-    }
-    // What the walk did not see.
-    let missing: Vec<i64> = known
-        .values()
-        .filter(|known| known.present)
-        .map(|known| known.id)
-        .collect();
-    if walk.complete {
-        // The whole tree was read: what is not in it is gone.
-        for chunk in missing.chunks(BATCH) {
-            client.execute(&statements.delete_extracts_of, &[&chunk])?;
-            counts.deleted += client.execute(&statements.mark_deleted, &[&scan, &chunk])? as i64;
+    let mut deleted = Vec::new();
+    for (path, prior) in known.into_iter().filter(|(_, known)| known.present) {
+        let relative = match kind {
+            "github" => path.splitn(3, '/').nth(2).unwrap_or(&path),
+            _ => &path,
+        };
+        if coverage.complete
+            && coverage.scopes.contains(&prior.scope)
+            && plan.filter.selects(relative)
+        {
+            deleted.push(prior.id);
+        } else {
+            counts.unconfirmed += 1;
         }
-    } else {
-        // It may be in what was not read. Nothing is concluded about it.
-        counts.unconfirmed = missing.len() as i64;
     }
-    let status = if walk.complete { "complete" } else { "partial" };
-    let problems: Vec<String> = walk
+    for chunk in deleted.chunks(BATCH) {
+        client.execute(&statements.delete_extracts_of, &[&chunk])?;
+        counts.deleted += client.execute(&statements.mark_deleted, &[&scan, &chunk])? as i64;
+    }
+    let status = if coverage.complete {
+        "complete"
+    } else {
+        "partial"
+    };
+    let problems: Vec<String> = coverage
         .problems
         .iter()
         .map(|problem| without_nul(problem).into_owned())
         .collect();
     client.execute(
+        PUBLISH_SOURCE,
+        &[
+            &source,
+            &kind,
+            &location,
+            &plan.visibility,
+            plan.declaration,
+        ],
+    )?;
+    client.execute(
         FINISH,
         &[
             &scan,
             &status,
-            &walk.complete,
+            &coverage.complete,
             &counts.seen,
             &counts.added,
             &counts.changed,
@@ -732,10 +952,11 @@ fn walk_into(
             &counts.unreadable,
             &counts.unconfirmed,
             &problems,
+            &coverage.detail,
         ],
     )?;
     if cancel.load(Ordering::SeqCst) {
-        return Err(ScanFailure::Cancelled);
+        return Err(cancelled().into());
     }
     // A statement in front of the COMMIT keeps a failed transaction from
     // being taken for a committed one.
@@ -744,7 +965,7 @@ fn walk_into(
         "scan": scan,
         "source": plan.name,
         "status": status,
-        "complete": walk.complete,
+        "complete": coverage.complete,
         "seen": counts.seen,
         "added": counts.added,
         "changed": counts.changed,
@@ -797,6 +1018,28 @@ const UPSERT_RECORD: &str = "insert into prio_index.records (namespace, id, sche
 // a namespace it no longer has.
 const REMOVE_UNDECLARED: &str = "delete from prio_index.records where declared_in = $1 \
      and not (namespace = $2 and id = any($3))";
+const SCHEMA_CONFLICTS: &str = "select name, declared_in from prio_index.schemas \
+     where namespace = $1 and name = any($2) and declared_in <> $3 order by name";
+const UPSERT_SCHEMA: &str = "insert into prio_index.schemas \
+     (namespace, name, data, declared_in, source_revision, run_id) values ($1, $2, $3, $4, $5, $6) \
+     on conflict (namespace, name) do update set data = excluded.data, \
+     source_revision = excluded.source_revision, run_id = excluded.run_id \
+     where prio_index.schemas.declared_in = excluded.declared_in and \
+     (prio_index.schemas.data::text is distinct from excluded.data::text or \
+      prio_index.schemas.source_revision is distinct from excluded.source_revision)";
+const REMOVE_SCHEMAS: &str = "delete from prio_index.schemas where declared_in = $1 \
+     and not (namespace = $2 and name = any($3))";
+const STAMP_RECORDS: &str = "update prio_index.records set source_revision = $3, run_id = $4 \
+     where namespace = $1 and declared_in = $2 and source_revision is distinct from $3";
+
+pub struct Application<'a> {
+    pub namespace: &'a str,
+    pub document: &'a str,
+    pub records: &'a [Declared<'a>],
+    pub schemas: Option<&'a Map<String, Json>>,
+    pub source_revision: Option<&'a str>,
+    pub run_id: &'a str,
+}
 
 /// Stores the records a document declares, as it declares them now: what
 /// is new or different is written, what it no longer declares is removed.
@@ -804,11 +1047,16 @@ const REMOVE_UNDECLARED: &str = "delete from prio_index.records where declared_i
 pub fn apply(
     session: &mut Session,
     cancel: &Arc<AtomicBool>,
-    namespace: &str,
-    document: &str,
-    records: &[Declared<'_>],
-    run_id: &str,
+    application: Application<'_>,
 ) -> Result<Json, HostError> {
+    let Application {
+        namespace,
+        document,
+        records,
+        schemas,
+        source_revision,
+        run_id,
+    } = application;
     for record in records {
         if let Err(problem) = db::check_data(record.data) {
             return Err(HostError::new(
@@ -819,6 +1067,11 @@ pub fn apply(
         }
     }
     let ids: Vec<&str> = records.iter().map(|record| record.id).collect();
+    let names: Vec<&str> = schemas
+        .into_iter()
+        .flatten()
+        .map(|(name, _)| name.as_str())
+        .collect();
     let outcome = session.run(cancel, |client| {
         client.batch_execute("BEGIN")?;
         // Runs that apply documents of one namespace, or one document, do so
@@ -846,6 +1099,23 @@ pub fn apply(
             .with("conflicts", listed)
             .into());
         }
+        if let Some(row) = client.query(SCHEMA_CONFLICTS, &[&namespace, &names, &document])?.first() {
+            let name: &str = row.try_get(0)?;
+            let owner: &str = row.try_get(1)?;
+            return Err(HostError::new(
+                "index.conflict",
+                format!("the schema '{name}' of namespace '{namespace}' is declared by another document, {owner}"),
+            )
+            .with("namespace", namespace)
+            .with("schema", name)
+            .with("declared_in", owner)
+            .into());
+        }
+        let schema = client.prepare(UPSERT_SCHEMA)?;
+        for (name, data) in schemas.into_iter().flatten() {
+            client.execute(&schema, &[&namespace, name, data, &document, &source_revision, &run_id])?;
+        }
+        client.execute(REMOVE_SCHEMAS, &[&document, &namespace, &names])?;
         let upsert = client.prepare(UPSERT_RECORD)?;
         let mut changed = 0u64;
         for record in records {
@@ -862,6 +1132,10 @@ pub fn apply(
             )?;
         }
         let removed = client.execute(REMOVE_UNDECLARED, &[&document, &namespace, &ids])?;
+        client.execute(STAMP_RECORDS, &[&namespace, &document, &source_revision, &run_id])?;
+        if cancel.load(Ordering::SeqCst) {
+            return Err(cancelled().into());
+        }
         client.batch_execute("SELECT 1; COMMIT")?;
         Ok(json!({ "records": records.len(), "changed": changed, "removed": removed }))
     });
@@ -873,21 +1147,27 @@ pub fn apply(
 
 // ----- rebuilding -------------------------------------------------------------
 
-const OUT_OF_DATE: &str = "select x.document, x.extractor, x.version, d.path \
-     from prio_index.extracts x \
-     join prio_index.documents d on d.id = x.document \
-     join prio_index.sources s on s.id = d.source \
-     where s.namespace = $1 and ($2::text is null or s.name = $2) \
-     and d.state = 'present' and d.text is not null \
-     order by d.id, x.extractor";
+const REBUILD_SOURCES: &str = "select id, name from prio_index.sources \
+     where namespace = $1 and ($2::text is null or name = $2) order by name collate \"C\"";
+const REBUILD_DOCUMENTS: &str = "select d.id, d.path, scan.configuration #> '{declaration,extract}' \
+     from prio_index.documents d join prio_index.scans scan on scan.id = d.verified_by \
+     where d.source = any($1) and d.state = 'present' and d.text is not null order by d.id";
 const STORED_TEXT: &str = "select text from prio_index.documents where id = $1";
-const REMADE: &str = "update prio_index.extracts set version = $3, status = $4, note = $5, \
-     elements = $6, scan = null, run_id = $7, made_at = clock_timestamp() \
-     where document = $1 and extractor = $2";
+const REMADE: &str = "insert into prio_index.extracts \
+     (document, extractor, version, status, note, elements, scan, run_id) \
+     values ($1, $2, $3, $4, $5, $6, $7, $8) \
+     on conflict (document, extractor) do update set version = excluded.version, \
+     status = excluded.status, note = excluded.note, elements = excluded.elements, \
+     scan = null, run_id = excluded.run_id, made_at = clock_timestamp() \
+     where (prio_index.extracts.version, prio_index.extracts.status, prio_index.extracts.note, prio_index.extracts.elements) \
+       is distinct from (excluded.version, excluded.status, excluded.note, excluded.elements)";
+const REMOVE_EXTRACTS: &str = "delete from prio_index.extracts \
+     where document = $1 and not (extractor = any($2))";
+const REBUILD_SEARCH: &str = "update prio_index.documents set search = prio_index.search_vector(text) \
+     where source = any($1) and state = 'present' and text is not null";
 
-/// Makes again, from the stored text, every extract of the namespace's
-/// sources (or of the one named) that another version of its extractor
-/// made. Nothing is read from a source. Returns `{documents, rebuilt}`.
+/// Reconstructs extracts and full-text search from stored text.
+/// The same source locks serialize derived and scan writes.
 pub fn rebuild(
     session: &mut Session,
     cancel: &Arc<AtomicBool>,
@@ -897,51 +1177,49 @@ pub fn rebuild(
 ) -> Result<Json, HostError> {
     let outcome = session.run(cancel, |client| {
         client.batch_execute("BEGIN")?;
-        let mut stale: Vec<(i64, String, String)> = Vec::new();
-        for row in client.query(OUT_OF_DATE, &[&namespace, &source])? {
-            let extractor: String = row.try_get(1)?;
-            let version: i32 = row.try_get(2)?;
-            // An extractor this host does not have cannot make it again.
-            let current = extract::version_of(&extractor)
-                .and_then(|(_, current)| i32::try_from(current).ok());
-            if current.is_some_and(|current| current != version) {
-                stale.push((row.try_get(0)?, extractor, row.try_get(3)?));
-            }
+        let mut sources: Vec<i64> = Vec::new();
+        for row in client.query(REBUILD_SOURCES, &[&namespace, &source])? {
+            let name: &str = row.try_get(1)?;
+            client.execute(LOCK, &[&lock_key(&format!("source/{namespace}/{name}"))])?;
+            sources.push(row.try_get(0)?);
         }
         let remade = client.prepare(REMADE)?;
         let mut documents = 0u64;
-        let mut text: Option<(i64, String)> = None;
-        for (document, extractor, path) in &stale {
+        let mut rebuilt = 0u64;
+        for row in client.query(REBUILD_DOCUMENTS, &[&sources])? {
             if cancel.load(Ordering::SeqCst) {
                 return Err(cancelled().into());
             }
-            // One document's text at a time.
-            if text.as_ref().map(|(id, _)| *id) != Some(*document) {
-                let stored: String = client.query_one(STORED_TEXT, &[document])?.try_get(0)?;
-                text = Some((*document, stored));
-                documents += 1;
+            let document: i64 = row.try_get(0)?;
+            let path: &str = row.try_get(1)?;
+            let configured: Option<Json> = row.try_get(2)?;
+            let configured = configured.as_ref().and_then(Json::as_array);
+            let mut expected = BTreeSet::new();
+            if configured.is_none_or(Vec::is_empty) {
+                expected.insert("text");
+            } else {
+                for name in configured.into_iter().flatten().filter_map(Json::as_str) {
+                    expected.extend(extract::version_of(name).map(|(name, _)| name));
+                }
             }
-            let Some((_, body)) = &text else { continue };
-            let Some(extract) = extract::extract(extractor, path, body) else {
-                continue;
-            };
-            let (status, note, elements) = outcome_columns(&extract.outcome);
-            let version = i32::try_from(extract.version).unwrap_or(i32::MAX);
-            client.execute(
-                &remade,
-                &[
-                    document,
-                    extractor,
-                    &version,
-                    &status,
-                    &note.as_deref(),
-                    &elements,
-                    &run_id,
-                ],
-            )?;
+            let expected: Vec<_> = expected.into_iter().collect();
+            let removed = client.execute(REMOVE_EXTRACTS, &[&document, &expected])?;
+            let body: String = client.query_one(STORED_TEXT, &[&document])?.try_get(0)?;
+            let mut updated = 0;
+            for name in expected {
+                if let Some(extract) = extract::extract(name, path, &body) {
+                    updated += insert_extract(client, &remade, document, &extract, None, run_id)?;
+                }
+            }
+            documents += u64::from(removed > 0 || updated > 0);
+            rebuilt += updated;
+        }
+        client.execute(REBUILD_SEARCH, &[&sources])?;
+        if cancel.load(Ordering::SeqCst) {
+            return Err(cancelled().into());
         }
         client.batch_execute("SELECT 1; COMMIT")?;
-        Ok(json!({ "documents": documents, "rebuilt": stale.len() }))
+        Ok(json!({ "documents": documents, "rebuilt": rebuilt }))
     });
     if outcome.is_err() {
         session.end_transaction();
@@ -994,10 +1272,11 @@ fn take(row: &mut Map<String, Json>, keys: &[&str]) -> Map<String, Json> {
 
 const SOURCES: &str = "select s.name as source, s.kind, s.location, s.visibility, s.declared_in, \
      c.id as scan, c.run_id, c.status, c.complete, c.started_at, c.ended_at, c.seen, c.added, \
-     c.changed, c.unchanged, c.deleted, c.unreadable, c.unconfirmed, c.problems, c.reason \
+     c.changed, c.unchanged, c.deleted, c.unreadable, c.unconfirmed, c.problems, c.reason, \
+     c.configuration, c.coverage \
      from prio_index.sources s \
      left join lateral (select * from prio_index.scans where source = s.id order by id desc limit 1) c on true \
-     where s.namespace = $1 order by s.name";
+     where s.namespace = $1 order by s.name collate \"C\"";
 
 /// The sources of a namespace, each with its latest scan.
 pub fn sources(
@@ -1022,17 +1301,15 @@ pub fn sources(
     ))
 }
 
-/// The columns of a document, and the latest scans that finished.
-const DOCUMENT: &str = "with latest as (select source, max(id) as scan from prio_index.scans \
-     where status in ('complete', 'partial') group by source) \
-     select s.name as source, d.path, d.state, d.sha256 as hash, d.revision, d.retrieved_at, \
+/// The columns of a document, including the freshness of its stored content.
+const DOCUMENT: &str = "select s.name as source, d.path, d.state, d.sha256 as hash, d.revision, d.retrieved_at, \
+     d.visibility, d.stale, \
      d.status, d.reason, d.bytes, d.\"binary\", \
      coalesce((select jsonb_object_agg(x.extractor, jsonb_strip_nulls(jsonb_build_object(\
      'status', x.status, 'version', x.version, 'note', x.note))) \
      from prio_index.extracts x where x.document = d.id), '{}'::jsonb) as extractors";
-const DOCUMENTS_FROM: &str = " from prio_index.documents d \
+const DOCUMENTS_FROM: &str = " from prio_index.document_state d \
      join prio_index.sources s on s.id = d.source \
-     left join latest l on l.source = d.source \
      where s.namespace = $1";
 
 /// A document as the host interface gives it: what says where it is and what
@@ -1047,6 +1324,8 @@ fn document(mut row: Map<String, Json>) -> Json {
             "hash",
             "revision",
             "retrieved_at",
+            "visibility",
+            "stale",
         ],
     );
     let extraction = take(
@@ -1065,8 +1344,7 @@ fn document(mut row: Map<String, Json>) -> Json {
 pub struct DocumentFilter<'a> {
     pub source: Option<&'a str>,
     pub state: Option<&'a str>,
-    /// Present, and not seen by the latest scan of their source that
-    /// finished.
+    /// Present, with content that the source's latest terminal scan did not verify.
     pub stale: Option<bool>,
 }
 
@@ -1079,8 +1357,8 @@ pub fn documents(
     let sql = format!(
         "{DOCUMENT}{DOCUMENTS_FROM} and ($2::text is null or s.name = $2) \
          and ($3::text is null or d.state = $3) \
-         and ($4::boolean is null or (d.state = 'present' and d.last_seen is distinct from l.scan) = $4) \
-         order by s.name, d.path"
+         and ($4::boolean is null or d.stale = $4) \
+         order by s.name collate \"C\", d.path collate \"C\""
     );
     let rows = rows(
         session,
@@ -1108,14 +1386,14 @@ pub fn read(
 // The text extractor's contribution is the searchable text: a document
 // whose declaration does not ask for it is not searched.
 const SEARCH: &str = "select s.name as source, d.path, ts_rank(d.search, q)::double precision as rank \
-     from prio_index.documents d \
+     from prio_index.document_state d \
      join prio_index.sources s on s.id = d.source \
      cross join websearch_to_tsquery('simple', $2) q \
      where s.namespace = $1 and ($3::text is null or s.name = $3) \
-     and d.state = 'present' and d.search @@ q \
+     and d.state = 'present' and not d.stale and d.search @@ q \
      and exists (select 1 from prio_index.extracts x where x.document = d.id \
-     and x.extractor = 'text' and x.status = 'ok') \
-     order by rank desc, s.name, d.path limit $4";
+     and x.extractor = 'text' and x.status = 'ok' and x.version = $5) \
+     order by rank desc, s.name collate \"C\", d.path collate \"C\" limit $4";
 
 /// Full-text matches, the best first.
 pub fn search(
@@ -1127,11 +1405,15 @@ pub fn search(
     limit: i64,
 ) -> Result<Json, HostError> {
     let query = without_nul(query);
+    let version = extract::version_of("text")
+        .map(|(_, version)| version)
+        .unwrap_or_default();
+    let version = i32::try_from(version).unwrap_or(i32::MAX);
     let rows = rows(
         session,
         cancel,
         SEARCH,
-        &[&namespace, &query.as_ref(), &source, &limit],
+        &[&namespace, &query.as_ref(), &source, &limit, &version],
     )?;
     Ok(Json::Array(rows.into_iter().map(Json::Object).collect()))
 }
@@ -1147,13 +1429,14 @@ pub struct ExtractFilter<'a> {
 const EXTRACTS: &str = "select s.name as source, d.path, e.value ->> 'kind' as kind, \
      e.value ->> 'name' as name, (e.value ->> 'line')::integer as line, e.value -> 'data' as data \
      from prio_index.extracts x \
-     join prio_index.documents d on d.id = x.document \
+     join prio_index.document_state d on d.id = x.document \
      join prio_index.sources s on s.id = d.source \
      cross join lateral jsonb_array_elements(x.elements) with ordinality as e(value, n) \
-     where s.namespace = $1 and d.state = 'present' \
+     where s.namespace = $1 and d.state = 'present' and not d.stale \
+     and x.version = ($5::jsonb ->> x.extractor)::integer \
      and ($2::text is null or s.name = $2) and ($3::text is null or d.path = $3) \
      and ($4::text is null or e.value ->> 'kind' = $4) \
-     order by s.name, d.path, x.extractor, e.n";
+     order by s.name collate \"C\", d.path collate \"C\", x.extractor collate \"C\", e.n";
 
 /// The elements the extractors found in present documents.
 pub fn extracts(
@@ -1162,11 +1445,22 @@ pub fn extracts(
     namespace: &str,
     filter: &ExtractFilter<'_>,
 ) -> Result<Json, HostError> {
+    let versions: Json = extract::EXTRACTORS
+        .iter()
+        .map(|(name, version)| (name.to_string(), Json::from(*version)))
+        .collect::<Map<String, Json>>()
+        .into();
     let rows = rows(
         session,
         cancel,
         EXTRACTS,
-        &[&namespace, &filter.source, &filter.path, &filter.kind],
+        &[
+            &namespace,
+            &filter.source,
+            &filter.path,
+            &filter.kind,
+            &versions,
+        ],
     )?;
     Ok(Json::Array(rows.into_iter().map(Json::Object).collect()))
 }
@@ -1186,7 +1480,7 @@ const OBSERVATIONS: &str = "select s.name as source, o.kind, o.key, o.state, o.r
      where s.namespace = $1 and ($2::text is null or s.name = $2) \
      and ($3::text is null or o.kind = $3) and ($4::text is null or o.key = $4) \
      and ($5::text is null or o.state = $5) \
-     order by s.name, o.kind, o.key";
+     order by s.name collate \"C\", o.kind collate \"C\", o.key collate \"C\", o.repository_id collate \"C\"";
 
 pub fn observations(
     session: &mut Session,
@@ -1219,7 +1513,7 @@ pub struct RecordFilter<'a> {
 
 const RECORDS: &str = "select namespace, id, schema, data, declared_in from prio_index.records \
      where ($1::text is null or namespace = $1) and ($2::text is null or schema = $2) \
-     and ($3::text is null or id = $3) order by namespace, id";
+     and ($3::text is null or id = $3) order by namespace collate \"C\", id collate \"C\"";
 
 /// The records documents declared, of every namespace.
 pub fn records(
@@ -1270,7 +1564,10 @@ mod tests {
         assert_eq!(elements, json!([]));
         let failed = Outcome::Failed("line 1: \0".to_string());
         let (status, note, _) = outcome_columns(&failed);
-        assert_eq!((status, note.as_deref()), ("failed", Some("line 1: \\u{0}")));
+        assert_eq!(
+            (status, note.as_deref()),
+            ("failed", Some("line 1: \\u{0}"))
+        );
     }
 
     #[test]

@@ -451,6 +451,7 @@ mod tests {
             out_dir: None,
             open_transactions: &mut open,
             cancel: &cancel,
+            document: None,
         };
         let args = args.as_array().cloned().unwrap_or_default();
         agent

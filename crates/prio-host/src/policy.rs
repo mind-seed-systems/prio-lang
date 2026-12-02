@@ -255,7 +255,10 @@ mod tests {
             resolve_directory("fs.read:../shared/./a", base),
             "fs.read:/srv/agents/shared/a"
         );
-        assert_eq!(resolve_directory("fs.read:", base), "fs.read:/srv/agents/notes");
+        assert_eq!(
+            resolve_directory("fs.read:", base),
+            "fs.read:/srv/agents/notes"
+        );
         // An absolute directory, and every other capability, stay as they are.
         for unchanged in ["fs.read:/srv/x/../y", "db:main", "clock", "github.read:a/*"] {
             assert_eq!(resolve_directory(unchanged, base), unchanged);

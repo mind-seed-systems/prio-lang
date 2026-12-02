@@ -58,6 +58,8 @@ create table prio_index.scans (
     id bigint generated always as identity primary key,
     source bigint not null references prio_index.sources (id) on delete cascade,
     run_id text not null,
+    configuration jsonb not null default '{}',
+    coverage jsonb,
     started_at timestamptz not null default clock_timestamp(),
     ended_at timestamptz,
     status text not null check (status in ('running', 'complete', 'partial', 'failed')),
@@ -98,14 +100,14 @@ create table prio_index.documents (
     "binary" boolean,
     text text,
     revision text,
+    scope text not null,
+    visibility text not null check (visibility in ('private', 'public')),
     retrieved_at timestamptz,
     first_seen bigint not null references prio_index.scans (id),
     last_seen bigint not null references prio_index.scans (id),
+    verified_by bigint references prio_index.scans (id),
     deleted_by bigint references prio_index.scans (id),
-    search tsvector generated always as (
-        to_tsvector('simple'::regconfig,
-            case when octet_length(text) <= 196608 then text else left(text, 49152) end)
-    ) stored,
+    search tsvector,
     unique (source, path),
     check ((state = 'deleted') = (deleted_by is not null)),
     check ((status = 'read') = (reason is null)),
@@ -113,6 +115,19 @@ create table prio_index.documents (
     check (text is null or not "binary")
 );
 create index documents_search on prio_index.documents using gin (search);
+create view prio_index.document_state as
+    select d.*, (d.state = 'present' and
+        (d.verified_by is null or d.verified_by is distinct from latest.id)) as stale
+    from prio_index.documents d
+    left join lateral (
+        select id from prio_index.scans
+        where source = d.source and status <> 'running' order by id desc limit 1
+    ) latest on true;
+create function prio_index.search_vector(text) returns tsvector
+language sql immutable strict as $$
+    select to_tsvector('simple'::regconfig,
+        case when octet_length($1) <= 196608 then $1 else left($1, 49152) end)
+$$;
 
 -- What each extractor found in each document.
 create table prio_index.extracts (
@@ -141,22 +156,37 @@ create table prio_index.records (
     declared_in text not null,
     -- The run that stored it as it is.
     run_id text not null,
+    source_revision text,
     applied_at timestamptz not null default clock_timestamp(),
     primary key (namespace, id)
 );
 create index records_of_document on prio_index.records (declared_in);
 
+create table prio_index.schemas (
+    namespace text not null,
+    name text not null,
+    data json not null,
+    declared_in text not null,
+    source_revision text,
+    run_id text not null,
+    primary key (namespace, name)
+);
+create index schemas_of_document on prio_index.schemas (declared_in);
+
 -- The state of something outside a source, when it was looked at.
 create table prio_index.observations (
     id bigint generated always as identity primary key,
     source bigint not null references prio_index.sources (id) on delete cascade,
+    repository_id text not null,
     kind text not null,
+    remote_key text not null,
     key text not null,
     state text,
     remote_version text,
     retrieved_at timestamptz not null,
-    data jsonb not null default '{}',
-    unique (source, kind, key)
+    scan bigint not null references prio_index.scans (id),
+    data json not null default '{}',
+    unique (source, repository_id, kind, remote_key)
 );
 "#;
 
@@ -187,7 +217,7 @@ mod tests {
     #[test]
     fn the_search_bound_is_the_one_the_table_uses() {
         let bound = format!(
-            "case when octet_length(text) <= {SEARCHED_BYTES} then text else left(text, {SEARCHED_CHARACTERS}) end"
+            "case when octet_length($1) <= {SEARCHED_BYTES} then $1 else left($1, {SEARCHED_CHARACTERS}) end"
         );
         assert!(TABLES.contains(&bound), "{bound}");
     }

@@ -268,8 +268,9 @@ each contract, and a record of every run it starts.
 records, schemas, and checks ([spec/document.md](spec/document.md#records)).
 
 ### 6.2 Kinds of information
-**Status: accepted.** The index keeps text, structure, observations,
-declarations and inferences apart ([indexing.md](indexing.md)).
+**Status: implemented.** The index stores text, structure, observations and
+checked declarations with their provenance. Programs own the inferences they
+draw from that data ([indexing.md](indexing.md)).
 
 ### 6.3 Relationships
 **Status: proposed.** Typed relationships between records as a schema type,
@@ -282,8 +283,9 @@ A conclusion keeps the observations it rests on, so that it can be reported
 as stale when they change.
 
 ### 6.5 Full-text retrieval
-**Status: accepted.** `index.search` is specified; it is built on PostgreSQL
-full-text search with the index store.
+**Status: implemented.** `index.search` returns bounded, ranked results from
+PostgreSQL full-text search over current indexed text
+([host interface](spec/host-interface.md#the-index)).
 
 ### 6.6 Semantic retrieval
 **Status: proposed, as experimental when built.** Similarity search over
@@ -441,8 +443,8 @@ with the pinned compiler, and signed releases, **proposed**.
 
 | Revision | Content |
 | --- | --- |
-| 0.1 | The first working language: everything marked implemented above |
-| 0.2 | The data layer finished and used: the index store and scans, recovery (4.6), events (5.4), more extractors (7.2), `prio index` and `prio test` |
+| Document format 0.1, through milestone v0.0.3 | The working language, including the persistent index and source scans |
+| 0.2 | Recovery (4.6), events (5.4), more extractors (7.2), `prio index` and `prio test` |
 | 0.3 | Imports and packages (3.1, 3.2), varargs and `utf8` (1.2, 1.3), exact numbers and time (2.7), inferred types (2.2), the language server (11.4), replay (4.7) |
 | 1.0 | A stable document format and host interface with a compatibility promise; Orin integration (8.3, 8.4) when there is an interface to integrate with |
 

@@ -826,8 +826,7 @@ capabilities = ["db:main", "clock", "github.read:example/*", "db:main"]
             ["main"]
         );
         // Without an index, every connection is a program's.
-        let plain =
-            HostConfig::parse("[connections.main]\nurl = \"host=/run/example\"\n").unwrap();
+        let plain = HostConfig::parse("[connections.main]\nurl = \"host=/run/example\"\n").unwrap();
         assert_eq!(plain.index, None);
         assert_eq!(plain.index_connection(), None);
         assert_eq!(plain.program_connections().len(), 1);

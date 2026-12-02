@@ -1,7 +1,9 @@
 //! The commands of `prio`.
 
+use std::cell::RefCell;
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 
@@ -310,7 +312,7 @@ fn agent_module(options: &Options) -> Result<Box<dyn Module>, String> {
     }
 }
 
-fn github_module(options: &Options) -> Result<Option<Box<dyn Module>>, String> {
+fn github_module(options: &Options) -> Result<Option<Rc<RefCell<GitHub>>>, String> {
     let ledger = options.value("ledger");
     match options.value("github").unwrap_or("off") {
         "off" => match ledger {
@@ -332,10 +334,10 @@ fn github_module(options: &Options) -> Result<Option<Box<dyn Module>>, String> {
             )?;
             let ledger = FileLedger::open(path)
                 .map_err(|error| format!("the ledger {}: {}", printable(path), error.message))?;
-            Ok(Some(Box::new(GitHub::new(
+            Ok(Some(Rc::new(RefCell::new(GitHub::new(
                 Box::new(transport),
                 Box::new(ledger),
-            ))))
+            )))))
         }
         other => Err(format!(
             "unknown --github '{}'; expected gh or off",
@@ -475,8 +477,8 @@ pub fn run_cancellable(
     })?;
     let document_directory = document.parent().unwrap_or(Path::new("/")).to_path_buf();
     // A directory given on the command line is relative to where it was given.
-    let working = std::env::current_dir()
-        .map_err(|e| format!("cannot tell the working directory: {e}"))?;
+    let working =
+        std::env::current_dir().map_err(|e| format!("cannot tell the working directory: {e}"))?;
     let mut granted: Vec<String> = options
         .all("grant")
         .into_iter()
@@ -529,10 +531,17 @@ pub fn run_cancellable(
         Box::new(Core { fixed_time: None }),
         Box::new(Db::new(config.program_connections())),
     ];
+    let github = github_module(&options)?;
     if let Some(connection) = config.index_connection() {
-        modules.push(Box::new(Index::new(connection.clone())));
+        let mut index = Index::new(connection.clone());
+        if let Some(github) = &github {
+            index = index.with_github(Rc::clone(github));
+        }
+        modules.push(Box::new(index));
     }
-    modules.extend(github_module(&options)?);
+    if let Some(github) = github {
+        modules.push(Box::new(github));
+    }
     modules.push(agent_module(&options)?);
     let mut host = Host::new(modules);
     let report = host.run(&output.executable, &output.manifest, &run_options, out);
