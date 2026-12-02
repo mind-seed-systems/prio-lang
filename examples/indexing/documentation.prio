@@ -1,6 +1,6 @@
 # Documentation index declaration
 
-prio: 0.1
+prio: 0.3
 namespace: example.indexing.documentation
 description: Select Markdown documents while excluding drafts and generated files.
 

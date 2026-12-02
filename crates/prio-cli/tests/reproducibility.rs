@@ -95,9 +95,11 @@ fn the_manifest_records_what_the_build_was_made_from() {
     );
     assert_eq!(m["source"]["modules"], serde_json::json!([]));
     assert_eq!(text("/language/version"), "0.1");
+    assert_eq!(text("/language/compiler"), "0.3.0");
     assert_eq!(text("/toolchain/release"), text("/toolchain/pinned"));
     assert!(text("/toolchain/rustc").starts_with("rustc "));
     assert_eq!(text("/dependencies/program_crates/0/name"), "prio-rt");
+    assert_eq!(text("/dependencies/program_crates/0/version"), "0.3.0");
     assert_eq!(text("/dependencies/program_crates/0/sha256").len(), 64);
     assert_eq!(text("/dependencies/lockfile/sha256").len(), 64);
     assert_eq!(text("/target/linkage"), "static");
@@ -133,4 +135,17 @@ fn the_manifest_records_what_the_build_was_made_from() {
         assembly.contains(".text") && assembly.contains("p_main"),
         "no program code in the assembly"
     );
+}
+
+#[test]
+fn current_documents_are_labelled_with_their_own_version() {
+    let dir = common::scratch("current-manifest");
+    let program = common::program(PROGRAM).replacen("prio: 0.1", "prio: 0.3", 1);
+    let output = common::build_file(
+        &common::write_document(&dir, "program.prio", &program),
+        &dir.join("out"),
+    )
+    .unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!(output.manifest["language"]["version"], "0.3");
+    assert_eq!(output.manifest["language"]["compiler"], "0.3.0");
 }

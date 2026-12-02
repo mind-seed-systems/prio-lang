@@ -9,8 +9,11 @@ use crate::diag::Diagnostic;
 use crate::source::{SourceFile, Span};
 use crate::types::{Type, parse_type};
 
-/// The version of the document format and language this toolchain reads.
-pub const LANGUAGE_VERSION: &str = "0.1";
+/// The current version of the document format and language.
+pub const LANGUAGE_VERSION: &str = "0.3";
+
+/// The previous heading-based format, with the same grammar and semantics.
+pub const LEGACY_LANGUAGE_VERSION: &str = "0.1";
 
 /// What a section declares.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -196,6 +199,28 @@ pub struct Document {
 impl Document {
     pub fn field(&self, key: &str) -> Option<&Field> {
         self.fields.iter().find(|field| field.key.text == key)
+    }
+
+    /// Validates the version before a reader interprets or rewrites the document.
+    pub fn language_version(&self) -> Result<&'static str, Diagnostic> {
+        let Some(field) = self.field("prio") else {
+            return Err(Diagnostic::error(
+                "P0020",
+                self.title_span,
+                format!(
+                    "the document does not state its language version; add 'prio: {LANGUAGE_VERSION}'"
+                ),
+            ));
+        };
+        let message = match field.value.as_text() {
+            Some(LANGUAGE_VERSION) => return Ok(LANGUAGE_VERSION),
+            Some(LEGACY_LANGUAGE_VERSION) => return Ok(LEGACY_LANGUAGE_VERSION),
+            Some(other) => format!(
+                "unsupported language version '{other}'; this toolchain reads {LANGUAGE_VERSION} and {LEGACY_LANGUAGE_VERSION}"
+            ),
+            None => format!("'prio' must be the language version, for example {LANGUAGE_VERSION}"),
+        };
+        Err(Diagnostic::error("P0020", field.value.span, message))
     }
 
     pub fn namespace(&self) -> Option<&str> {

@@ -1791,13 +1791,17 @@ fn unsupported_prio_formats_are_text_without_checked_structure() {
                   entry: main\ncapabilities: [index.write]\n\
                   \n## script main\n```lua\nfunction main()\n  return index.apply()\nend\n```\n";
     let future = legacy.replace("prio: 0.1", "prio: 9.9");
+    let current = legacy.replace("prio: 0.1", "prio: 0.3");
+    let pnbs_version = legacy.replace("prio: 0.1", "prio: 0.2");
     let mixed = format!("@document \"Native envelope\"\n{legacy}@end document\n");
     let unsupported = [
         ("native.prio", native),
         ("future.prio", future.as_str()),
+        ("reserved.prio", pnbs_version.as_str()),
         ("mixed.prio", mixed.as_str()),
     ];
     write(&tree, "legacy.prio", legacy);
+    write(&tree, "current.prio", &current);
     for (path, text) in unsupported {
         write(&tree, path, text);
     }
@@ -1811,7 +1815,7 @@ fn unsupported_prio_formats_are_text_without_checked_structure() {
         &fixture.grants("tree"),
     );
     let scan = run.ok("index.scan", json!(["tree"]));
-    assert_eq!(counts(&scan), [4, 4, 0, 0, 0, 0, 0]);
+    assert_eq!(counts(&scan), [6, 6, 0, 0, 0, 0, 0]);
     for (path, text) in unsupported {
         let stored = run.ok("index.read", json!(["tree", path]));
         assert_eq!(stored["text"], text);
@@ -1821,17 +1825,40 @@ fn unsupported_prio_formats_are_text_without_checked_structure() {
         assert_eq!(prio["status"], "failed");
         let note = prio["note"].as_str().unwrap();
         assert!(!note.is_empty(), "{path}: {prio}");
-        if path == "future.prio" {
+        if matches!(path, "future.prio" | "reserved.prio") {
             assert!(note.contains("P0020"), "{note}");
         }
         assert_eq!(run.ok("index.extracts", json!([{"path": path}])), json!([]));
     }
     let records = run.ok("index.extracts", json!([{"kind": "prio.record"}]));
-    assert_eq!(paths(&records), ["legacy.prio"]);
+    assert_eq!(paths(&records), ["current.prio", "legacy.prio"]);
     assert_eq!(records[0]["name"], "note.one");
     assert_eq!(
         paths(&run.ok("index.extracts", json!([{"kind": "prio.script"}]))),
-        ["legacy.prio"]
+        ["current.prio", "legacy.prio"]
     );
+    let documents = run.ok("index.extracts", json!([{"kind": "prio.document"}]));
+    assert_eq!(paths(&documents), ["current.prio", "legacy.prio"]);
+    assert_eq!(documents[0]["data"]["language"], "0.3");
+    assert_eq!(documents[1]["data"]["language"], "0.1");
+
+    // An older extractor stored these bytes without understanding the header.
+    let old_outcome = "update prio_index.extracts x set version = 1, status = 'failed', \
+                       note = 'P0020: unsupported language version', elements = '[]' \
+                       from prio_index.documents d where x.document = d.id \
+                       and d.path = 'current.prio' and x.extractor = 'prio'";
+    let filter = json!([{"path": "current.prio", "kind": "prio.document"}]);
+    let expected = json!([documents[0]]);
+    fixture.sql(old_outcome);
+    assert_eq!(run.ok("index.extracts", filter.clone()), json!([]));
+    run.ok("index.scan", json!(["tree"]));
+    assert_eq!(run.ok("index.extracts", filter.clone()), expected);
+
+    fixture.sql(old_outcome);
+    set_mode(&tree, 0o000);
+    let rebuilt = run.call("index.rebuild", json!([]));
+    set_mode(&tree, 0o755);
+    assert_eq!(rebuilt.unwrap(), json!({"documents": 1, "rebuilt": 1}));
+    assert_eq!(run.ok("index.extracts", filter), expected);
     assert_eq!(run.ok("index.records", json!([])), json!([]));
 }

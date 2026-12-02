@@ -153,6 +153,48 @@ fn fmt_rewrites_only_what_reads_cleanly() {
 }
 
 #[test]
+fn check_format_and_inspect_preserve_supported_document_versions() {
+    let dir = common::scratch("document-versions");
+    let file = dir.join("knowledge.prio");
+    let path = file.to_str().unwrap();
+    for version in ["0.3", "0.1"] {
+        std::fs::write(&file, format!("# T\nprio:   {version}\nnamespace: a.b\n")).unwrap();
+        let (mut out, mut err) = (Vec::new(), Vec::new());
+        assert_eq!(
+            commands::check(std::slice::from_ref(&file), &mut out, &mut err).unwrap(),
+            0,
+            "{}",
+            String::from_utf8_lossy(&err)
+        );
+        let (code, _, err) = run(commands::fmt, &[path]);
+        assert_eq!(code, 0, "{err}");
+        assert_eq!(
+            std::fs::read_to_string(&file).unwrap(),
+            format!("# T\n\nprio: {version}\nnamespace: a.b\n")
+        );
+        let (code, out, err) = run(commands::inspect, &["--json", path]);
+        assert_eq!(code, 0, "{err}");
+        let description: Json = serde_json::from_str(&out).unwrap();
+        assert_eq!(description["language"], version);
+    }
+
+    for version in ["0.2", "0.4", "0.30", "0.3.0"] {
+        let original = format!("# T\nprio:   {version}\nnamespace: a.b\n");
+        std::fs::write(&file, &original).unwrap();
+        let (code, _, err) = run(commands::inspect, &["--json", path]);
+        assert_eq!(code, 1);
+        assert!(
+            err.contains("P0020") && err.contains("0.3 and 0.1"),
+            "{err}"
+        );
+        let (code, _, err) = run(commands::fmt, &[path]);
+        assert_eq!(code, 1, "{err}");
+        assert!(err.contains("P0020"), "{err}");
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), original);
+    }
+}
+
+#[test]
 fn inspect_describes_a_document() {
     let example = common::workspace().join("examples/greeting.prio");
     let (code, out, _) = run(commands::inspect, &["--json", example.to_str().unwrap()]);

@@ -2,12 +2,12 @@
 
 Fixture-first design for a future document grammar; see
 [decision 0004](../../../docs/decisions/0004-native-block-syntax.md).
-The existing 0.1 parser does not accept these documents. This is not a
+The current compiler does not accept these documents. This is not a
 normative language specification or evidence of implemented PNBS support.
 
 ## Corpus
 
-The source files end in `.prio.fixture` deliberately: existing 0.1
+The source files end in `.prio.fixture` deliberately: existing
 formatting tests discover all `.prio` files in `tests/`. These fixtures
 must not enter that discovery until the version-aware parser exists.
 

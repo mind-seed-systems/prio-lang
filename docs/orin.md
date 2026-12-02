@@ -70,8 +70,8 @@ Errors of `agent.*`: `agent.unavailable` (no adapter), `agent.not_found` (the
 adapter knows no such subagent), `schema.mismatch` (the input is not what the
 callee takes; nothing was sent), `agent.bad_output` (the answer is not the
 callee's output), `agent.unknown_outcome` (no answer came back), and the
-callee's own error kinds. In 0.1 an invocation has no idempotency key: one
-whose outcome is unknown is not repeated by the host, and a program must find
+callee's own error kinds. An invocation has no idempotency key. The host
+does not repeat an invocation whose outcome is unknown. A program must find
 out what happened before it asks again.
 
 An adapter for Orin can be added when there is an interface to adapt to. It
@@ -81,8 +81,8 @@ and re-checked, and how an uncertain outcome is reconciled.
 
 ## Model-specific functionality
 
-There is none in 0.1. The core — parsing, checking, compiling, running,
-indexing — uses no model and no hosted service. If a host function backed by a
+The core — parsing, checking, compiling, running, indexing — uses no model
+and no hosted service. If a host function backed by a
 model is added later, it goes behind an adapter of the same kind, its output
 is validated against a schema, and what it says is recorded as an inference
 with its evidence, not as an observation.

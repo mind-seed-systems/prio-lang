@@ -23,7 +23,7 @@ pub const EXTRACTORS: &[(&str, u32)] = &[
     ("markdown", 1),
     ("structured", 1),
     ("rust", 1),
-    ("prio", 1),
+    ("prio", 2),
 ];
 
 /// The most elements one extractor records for one document. A document
@@ -862,7 +862,7 @@ fn prio(path: &str, text: &str) -> Outcome {
         kind: "prio.document".to_string(),
         name: Some(checked.namespace.clone()),
         line: line(checked.document.title_span),
-        data: json!({ "title": checked.title, "language": prio_lang::doc::LANGUAGE_VERSION }),
+        data: json!({ "title": checked.title, "language": checked.language_version }),
     }];
     for section in &checked.document.sections {
         let kind = section.kind.as_str();

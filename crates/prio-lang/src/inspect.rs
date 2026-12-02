@@ -3,7 +3,7 @@
 use crate::check::Checked;
 use crate::data::Data;
 use crate::diag::printable;
-use crate::doc::{LANGUAGE_VERSION, SectionKind};
+use crate::doc::SectionKind;
 use crate::hir::{ROOT, VarKind};
 use crate::source::SourceFile;
 
@@ -48,7 +48,7 @@ pub fn describe(file: &SourceFile, checked: &Checked) -> Data {
     Data::record(vec![
         ("file", Data::str(&file.name)),
         ("title", Data::str(&checked.title)),
-        ("language", Data::str(LANGUAGE_VERSION)),
+        ("language", Data::str(checked.language_version)),
         ("namespace", Data::str(&checked.namespace)),
         ("records", checked.records_data()),
         ("schemas", checked.schemas_data()),

@@ -1,6 +1,8 @@
 # The Prio document format
 
-Version 0.1. This document is normative: it says what a `.prio` file means.
+Version 0.3. This document specifies the grammar and semantics of both
+`prio: 0.3` and `prio: 0.1`. Use `prio: 0.3` for new files. Existing
+documents can keep their original headers.
 The implementation is `crates/prio-lang/src/doc.rs` (reading) and
 `crates/prio-lang/src/check/` (checking).
 
@@ -34,7 +36,7 @@ comment   := ">" text
 > Comments start with ">". They are kept by the formatter and ignored otherwise.
 # Title of the document
 
-prio: 0.1
+prio: 0.3
 namespace: example.docs
 
 ## record decision.one
@@ -53,11 +55,19 @@ title: A first decision
 
 | Field | Required | Meaning |
 | --- | --- | --- |
-| `prio` | yes | The language version the document is written in. This toolchain reads `0.1`. Any other value is an error: an unsupported version is never read on a best-effort basis. |
+| `prio` | yes | The language version the document is written in. This toolchain reads `0.3` and `0.1`. Other headers, including the proposed PNBS fixture target `0.2`, produce P0020. |
 | `namespace` | yes | A dotted name. Together with a section's kind and name it forms the section's identity. |
 | `description` | no | A string. |
 
 Any other header field is an error, unless its key starts with `x-`.
+
+`prio fmt` retains the header version. Inspection, build manifests and
+index extraction report the input document's version. Changing a supported
+`prio: 0.1` header to `prio: 0.3` requires no other source changes and
+preserves declaration identities and script behavior. An edited header
+changes the source hash and build key, so a grant pinned to the original
+hash needs to be updated separately. The version in a subagent declaration
+identifies that subagent.
 
 ### Section kinds
 
@@ -69,8 +79,8 @@ Any other header field is an error, unless its key starts with `x-`.
 | `subagent` | The contract of an executable subagent | [Subagent contracts](#subagent-contracts) |
 | `script` | Executable code | [Scripts](#scripts) |
 
-An unknown kind is an error. There is no import mechanism in 0.1: a program is
-one document (see the [roadmap](../future-language.md#3-modules-packages-and-versions)).
+An unknown kind is an error. A program is one document. Imports are proposed
+in the [roadmap](../future-language.md#3-modules-packages-and-versions).
 
 ### Names and identity
 

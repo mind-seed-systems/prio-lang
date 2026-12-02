@@ -1,6 +1,6 @@
 # Subagent invocation
 
-prio: 0.1
+prio: 0.3
 namespace: example.integrations.agent_invocation
 description: Invoke one explicitly named synthetic worker through the host adapter.
 

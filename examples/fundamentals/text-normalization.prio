@@ -1,6 +1,6 @@
 # Text normalization
 
-prio: 0.1
+prio: 0.3
 namespace: example.fundamentals.text_normalization
 description: Normalize ASCII tags and count matches using Lua patterns.
 

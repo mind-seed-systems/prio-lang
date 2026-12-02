@@ -1,6 +1,6 @@
 # Conformance: a failure whose error is a record
 
-prio: 0.1
+prio: 0.3
 namespace: conformance.prio
 
 > A failed host call raises a record, and a program can raise one too. When

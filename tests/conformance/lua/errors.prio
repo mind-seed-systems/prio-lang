@@ -1,6 +1,6 @@
 # Conformance: errors
 
-prio: 0.1
+prio: 0.3
 namespace: conformance.lua
 
 ## subagent errors

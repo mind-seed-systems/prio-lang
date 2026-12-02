@@ -101,7 +101,7 @@ following Markdown fence info strings for embedded Prio:
 | --- | --- |
 | `prio example=examples/PATH.prio` | A complete copy of a runnable corpus file. The docs test checks the copy, and the example suites run the source. |
 | `prio check` | A complete data-only document checked by the current frontend. |
-| `prio fragment` | A partial 0.1 syntax example in the reference. |
+| `prio fragment` | A partial syntax example in the reference. |
 | `prio pnbs` | A future-format illustration. Keep full parser fixtures in the [PNBS corpus](../tests/fixtures/pnbs/README.md). |
 
 A machine shared with other work: run one heavy build at a time.

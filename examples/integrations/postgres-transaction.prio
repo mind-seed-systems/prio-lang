@@ -1,6 +1,6 @@
 # PostgreSQL transaction
 
-prio: 0.1
+prio: 0.3
 namespace: example.integrations.postgres_transaction
 description: Demonstrate transaction and parameter binding with a temporary table.
 
