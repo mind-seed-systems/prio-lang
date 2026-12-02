@@ -9,6 +9,7 @@
 ## Reference and architecture
 
 - [Document format](spec/document.md) and [scripting language](spec/script.md) define the supported syntax and semantics.
+- [TextMate grammar](../syntaxes/prio.tmLanguage.json) provides scope `source.prio` for the supported `.prio` formats. It embeds `source.lua` in script fences and treats fenced field values as literal text. [Issue #30](https://github.com/trioseed/prio-lang/issues/30) tracks GitHub Linguist adoption.
 - [Command-line reference](cli.md) covers commands, options, output and exit statuses.
 - [Diagnostics](diagnostics.md) lists compiler codes and index runtime errors.
 - [Architecture](architecture.md) explains the compilation pipeline, artifacts, host boundary and verification.
