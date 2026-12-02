@@ -2,9 +2,9 @@
 
 What Prio reads from documents and sources, and what it records about them.
 
-Indexing never executes what it reads. A script in an indexed document is
-text; an instruction in an indexed document is text. Nothing found in content
-tells the indexer what to do.
+Indexing treats scripts and instructions in a document as text. It uses
+the same checked document representation as the compiler and never invokes
+the execution pipeline for indexed content.
 
 ## Status of this revision
 
@@ -13,11 +13,15 @@ tells the indexer what to do.
 | Index declarations in documents | Implemented: [document format](spec/document.md#index-declarations) |
 | Reading a directory tree, selecting files | Implemented: `crates/prio-host/src/index/scan_fs.rs`, `glob.rs` |
 | Classifying content, extractors | Implemented: `crates/prio-host/src/index/extract.rs`, `structured.rs` |
-| Storing documents, scans, extracts and records in PostgreSQL | Not implemented yet |
-| The `index.*` host functions | Specified in the [host interface](spec/host-interface.md#the-index); not implemented yet |
+| PostgreSQL store, filesystem and GitHub scans, declaration application, rebuild | Implemented through a [host-owned connection](host-configuration.md#the-index) |
+| The `index.*` host functions | Implemented and specified in the [host interface](spec/host-interface.md#the-index) |
 
-Until the store exists, a program that calls an `index.*` function fails with
-`host.unavailable`.
+The index is milestone **v0.0.3**. The package version is `0.1.0`, the
+document format is `0.1`, the host interface is `0.2`, and the wire protocol
+is `1`. The `prio_index` PostgreSQL migration set starts at step `1` and is
+versioned independently. See the [runnable example](../examples/README.md#persistent-index)
+for the host configuration and separate runs that populate, query and rebuild
+the same store.
 
 ## Kinds of information
 
@@ -31,23 +35,48 @@ The index keeps apart things that are easy to blur:
 | **Declaration** | What a `.prio` document states as a record | The author of the document |
 | **Inference** | A conclusion a program drew, with the evidence it rests on | A program; it is the program's data, not the index's |
 
-Prio 0.1 does no semantic analysis: no embeddings, no classification by a
-model. Text is matched as text, structure is what a parser sees. An index
-says so for every document, so that "not analysed" is never read as "nothing
-there".
+Prio matches text with PostgreSQL full-text search. Extraction records what
+each parser found and the outcome of running it. Semantic retrieval is a
+[separate proposal](future-language.md#66-semantic-retrieval).
 
 ## Sources
 
 An index declaration names a source:
 
 - `fs`: a directory. The files under `root`.
-- `github`: the repositories of an owner. The files of each repository at the
-  head of its default branch, and the work-management evidence the
-  declaration lists (`work`).
+- `github`: named repositories or the repositories visible to the host
+  under an owner, plus the work-management evidence the declaration lists
+  (`work`). Each repository's default branch resolves to one commit for
+  that scan. The host reads that commit's tree and the blobs the tree names.
+  It records symbolic links and submodules as unsupported entries.
 
-A declaration reads nothing by being written. The host reads a source when a
-program asks it to scan the declaration, and only within the capabilities the
-run was granted.
+A declaration is inert until a program passes its name to `index.scan`. The
+host resolves the declaration from the calling program's checked document.
+A filesystem root is relative to that document. A GitHub scan needs a read
+grant for each repository, and wildcard discovery also needs the owner-wide
+grant. See [the host interface](spec/host-interface.md#the-index).
+
+A source is identified by its namespace and declaration name and owned by
+the declaring document. A second document claiming that source is a conflict.
+The store keeps each scan attempt and the configuration and coverage used
+for it. Documents are identified by source and relative path. A GitHub path
+also includes the lowercase repository, as `owner/repo/path`, and the
+document's revision is its verified commit SHA. A locally scanned document
+has a content hash and retrieval time.
+
+GitHub work observations have singular kinds `issue`, `pull`, `branch`,
+`run`, `release` and `milestone`. The store keys an observation by source,
+immutable repository ID, kind and provider item. The displayed key uses
+`owner/repo/<item>`. The item is an Issue, pull request or milestone
+number, a branch name, or a run or release ID. `remote_version` uses the
+branch tip SHA, the item's update time, or a `sha256:` fingerprint of the
+indexed fields when there is no provider version. `state` holds the recorded
+provider state or workflow status. For releases it is `draft` or `published`.
+Branches have no `state`. Observation data includes the repository name
+and numeric ID. `retrieved_at` dates acquisition separately from scan
+publication and file revision. An omitted work item retains its last recorded
+observation. Check the retrieval time and scan coverage when using these
+rows as evidence of current provider state.
 
 ## Which files
 
@@ -94,20 +123,58 @@ Every selected file is reported, also when it has no content to give:
 | `unreadable` | The operating system refused; the reason is recorded. |
 
 A walk is **complete** when every directory under the root was listed to its
-end. It is not complete when a directory could not be listed, when an entry
-has a name that is not UTF-8, when directories nest more than 256 deep, or
-when the walk was stopped. A file that could not be read does not make a walk
-incomplete: it was seen, so it exists.
+end and checked for changes during the walk. An inaccessible or changed
+directory, an unclassified directory entry, a name that is not UTF-8,
+more than 256 directory levels, or a stopped walk makes coverage incomplete.
+A seen file can have an unreadable outcome in a complete walk.
 
-Completeness is what a deletion rests on. A file that an earlier scan saw and
-a complete scan does not see is gone. A file that an incomplete scan does not
-see may be anywhere in what was not read, and nothing is concluded about it.
+## Scan publication and freshness
+
+Each attempt has an identifier and a state. `running` identifies an open
+attempt. `complete` and `partial` identify committed results, with counts and
+the problems that limited coverage. `failed` records an unsuccessful attempt
+and a reason. The scan publishes its document changes, work observations,
+derived data, counts and terminal state together. A failed or cancelled scan
+rolls back its content changes. If a host is lost while an attempt is running,
+the next scan of that source can mark the attempt failed once it acquires
+the source lock and establishes that no writer holds it.
+
+Deletion requires a successful listing over comparable coverage. For the
+filesystem, the opened root must match the earlier document's scope and the
+current filters must still select that path. Changing or replacing a root
+or excluding a path leaves the prior path unconfirmed. For GitHub, the
+stored repository ID must match and the repository and path must be covered.
+An explicitly empty Git repository counts as covered. A truncated tree,
+missing listing page or failed enumeration leaves the scan partial. A
+partial scan can publish what it read and leaves previously present unseen
+paths unconfirmed.
+The host rechecks filesystem root identity and GitHub repository identity
+before publication. If it cannot confirm the same identity, the attempt fails.
+
+Presence and content freshness are separate. A file that a scan saw but
+could not read is `present`, with the reason under `extraction`. It may have
+text, a hash and a retrieval time from an earlier read. Rereading the same
+bytes verifies them again and retains the time when those bytes were stored.
+A present path whose content the latest terminal scan failed to verify is
+`stale`, including a path that has never been read successfully. Search and
+element queries only use current content. Reading the path directly exposes
+the freshness flag along with any retained text. Confirmed deletions leave
+a `deleted` row with metadata and no text.
+
+Repeated scans use the content hash to avoid re-extracting unchanged text
+when its requested extractors and versions still match. Source mutations
+are serialized against rebuilds. A rebuild uses retained text of present
+documents to regenerate search data and reconstruct the requested extracts.
+It only replaces extract rows whose version, outcome or content changed.
+Rebuild preserves retrieval and freshness evidence and needs no source read.
 
 ## What content is
 
 Content is **text** when it is valid UTF-8 and holds no zero byte. Anything
-else is **binary**: the index records that it exists, its size and its hash,
-and that nothing was read from it.
+else is **binary**: the index stores the byte count and hash. Text is stored
+for reads and rebuilds. Search covers all text through 192 KiB; the search
+vector for a longer document uses its first 49,152 characters. This bound
+keeps large documents within PostgreSQL's vector size limit.
 
 ## Extractors
 
@@ -140,7 +207,19 @@ A function in a comment or a string is not found, because those are not
 tokens; a function that only a macro call would produce is not seen; and the
 extractor does not decide whether the file is valid Rust. It names an `impl`
 by its trait and type without their generic arguments. The `prio` extractor
-checks a document the way `prio check` does and runs nothing.
+uses the `prio check` frontend. Unsupported versions and unrecognized
+document syntax, including the proposed [PNBS](decisions/0004-native-block-syntax.md)
+format, produce a `failed` extraction with a diagnostic note.
+
+## Declared records
+
+`index.apply()` stores the checked records and schemas of the calling
+document with their declaration path and source SHA-256. It reconciles that
+document's previous declarations atomically. An unchanged apply reports no
+changes. Removing a declaration only removes a row belonging to that
+document. A conflicting `namespace/kind/name` identity fails the whole
+operation. The `prio` extractor produces structure for `index.extracts`.
+Applying a declaration is a separate, capability-checked call.
 
 ### Limits
 

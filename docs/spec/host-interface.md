@@ -19,7 +19,7 @@ the host does not hand it.
 | `db.*` | Implemented for PostgreSQL. Connections are not encrypted: TLS is not supported in 0.1. |
 | `github.*`, `effects.*` | Implemented, and verified against scripted, synthetic responses only: nothing here has been exercised against GitHub itself. A host provides them only when it is started with them (see [Access](#access)). |
 | `agent.*` | Implemented with two adapters: `disabled` (the default; every call fails with `agent.unavailable`) and a recorded `fixture` for tests. There is no adapter for a live system: see [Orin integration](../orin.md). |
-| `index.*` | Specified below; not implemented yet. A call fails with `host.unavailable`. |
+| `index.*` | Implemented when the host configures a PostgreSQL index. GitHub index scans use the GitHub transport. |
 
 ## Protocol
 
@@ -85,7 +85,7 @@ declaring it.
 | --- | --- | --- |
 | `db:<connection>` | Using a database connection the host has configured | The connection's name; `*` matches any run of characters |
 | `index.read` | Reading the index | — |
-| `index.write` | Scanning sources and storing declarations | — |
+| `index.write` | Scanning sources, storing declarations and rebuilding derived data | — |
 | `fs.read:<directory>` | Indexing files under a directory | A path; covers everything inside it |
 | `github.read:<owner>/<repo>` | Reading a repository and its work-management state | `owner/*` covers an owner's repositories |
 | `github.issues:<owner>/<repo>` | Creating and updating Issues and their comments | as above |
@@ -444,22 +444,83 @@ else is `db.error`.
 
 ### The index
 
-Capabilities `index.read` and `index.write`. The index lives in a PostgreSQL
-database the host configures; it is not a connection the program can query
-with SQL. [Indexing](../indexing.md) describes what it stores.
+The host owns the [PostgreSQL index connection](../host-configuration.md#the-index).
+Source queries and rebuilds use the namespace of the calling document.
+`index.apply` and `index.scan` use that document's checked declarations.
+`index.records` can read declarations from any namespace in the store, so
+grant `index.read` accordingly. `visibility` is source metadata. Use separate
+stores for data that must be isolated from different index readers.
+
+[Indexing](../indexing.md) defines coverage, freshness and provenance.
 
 | Function | Capability | Result |
 | --- | --- | --- |
-| `index.apply()` | `index.write` | Stores the records the document declares. `{records, changed, removed}` |
-| `index.scan(name)` | `index.write`, and `fs.read` or `github.read` for what the declaration names | Runs an index declaration of the document. `{scan, source, status, complete, seen, added, changed, unchanged, deleted, unreadable}` |
-| `index.rebuild([{source = …}])` | `index.write` | Rebuilds extracts and search data from stored content |
-| `index.sources()` | `index.read` | The indexed sources with their last scans |
-| `index.documents([filter])` | `index.read` | Documents: `{source, path, state, hash, revision, retrieved_at, extraction}` |
-| `index.read(source, path)` | `index.read` | A document with its text, or `nil` |
-| `index.search(query [, {source, limit}])` | `index.read` | Full-text matches: `{source, path, rank}` |
-| `index.extracts([filter])` | `index.read` | Structure found in documents: `{source, path, kind, line, data}` |
-| `index.observations([filter])` | `index.read` | Work-management evidence: `{source, kind, key, state, remote_version, retrieved_at, data}` |
-| `index.records([filter])` | `index.read` | Declared records: `{namespace, id, schema, data, declared_in}` |
+| `index.apply()` | `index.write` | Reconciles the calling document's records and schemas. `{records, changed, removed}` counts the records declared, inserted or updated, and removed. |
+| `index.scan(name)` | `index.write` and the relevant `fs.read` or `github.read` grants | Scans a named declaration. `{scan, source, status, complete, seen, added, changed, unchanged, deleted, unreadable, unconfirmed}`. |
+| `index.rebuild([filter])` | `index.write` | Rebuilds derived data from stored text. `{documents, rebuilt}` counts documents whose extraction changed and the extracts rebuilt. |
+| `index.sources()` | `index.read` | Sources with their last scan attempts, ordered by source name. |
+| `index.documents([filter])` | `index.read` | Document metadata. `{source, path, state, stale, visibility, hash, revision, retrieved_at, extraction}`, ordered by source and path. |
+| `index.read(source, path)` | `index.read` | The same metadata with `text` when available. Returns `nil` for an unknown path or source. |
+| `index.search(query [, filter])` | `index.read` | Full-text matches. `{source, path, rank}`, ordered by descending rank, then source and path. |
+| `index.extracts([filter])` | `index.read` | Extracted elements. `{source, path, kind, name, line, data}`, ordered by source, path, extractor, then the extractor's element order. |
+| `index.observations([filter])` | `index.read` | Work-management evidence. `{source, kind, key, state, remote_version, retrieved_at, data}`, ordered by source, kind and key. |
+| `index.records([filter])` | `index.read` | Applied records. `{namespace, id, schema, data, declared_in}`, ordered by namespace and ID. |
+
+`seen` counts selected files, including entries whose contents could not be
+read. Its categories are `added`, `changed`, `unchanged` and `unreadable`.
+`deleted` and `unconfirmed` describe earlier paths the scan did not see.
+Each query that returns a collection returns an empty list when nothing
+matches. A missing value such as `text`, `schema`, a provider version or an
+element's line is absent. `index.documents` includes present and deleted
+paths by default. `extraction` holds `status`, any `reason`, the byte count
+and binary flag when available, and an `extractors` map keyed by extractor
+name. Each entry gives its outcome `status`, `version` and any `note`.
+`index.sources` returns `source`, `kind`, `location`, `visibility`,
+`declared_in` and `last_scan`. For an existing source, the source metadata
+describes the last published scan. `last_scan` describes the latest attempt,
+including `scan`, `run_id`, `status`, `started_at`, `ended_at`, `complete`,
+the scan counters, `configuration`, `coverage`, `problems` and any failure
+`reason`. `configuration` records `kind`, `location` and the `declaration`
+used for that attempt. Filesystem coverage gives `root`, the opened root's
+`scope` identity and `complete`. GitHub coverage gives `discovery_complete`
+and `repositories`. Each repository entry holds `repository`,
+`repository_id`, `revision`, `files_complete` and `work`, a map from
+observation kind to listing completeness.
+
+`name`, `source`, `path` and `query` are strings. Filters are optional
+records. An omitted or `nil` field leaves that condition unrestricted.
+String filters match exactly. Unknown keys, invalid types and values outside
+the allowed choices raise `host.bad_argument`.
+
+| Function | Filter fields |
+| --- | --- |
+| `index.documents` | `source`, `state` (`present` or `deleted`), `stale` (boolean) |
+| `index.search` | `source`, `limit` (integer from `1` to `200`, default `20`) |
+| `index.extracts` | `source`, `path`, `kind` |
+| `index.observations` | `source`, `kind`, `key`, `state` |
+| `index.records` | `namespace`, `schema`, `id` |
+| `index.rebuild` | `source` |
+
+`index.search` uses PostgreSQL `websearch_to_tsquery` with the `simple`
+configuration and `ts_rank`. A query with no searchable terms returns no
+matches. Rank ties use PostgreSQL's `C` collation for source and path.
+Only current present documents with a successful `text` extract
+from the current extractor version can match. Large texts have
+[bounded search coverage](../indexing.md#what-content-is). `index.extracts`
+likewise uses current present documents and current extractor versions.
+`index.read` supports direct inspection of stale metadata and retained text.
+A confirmed deletion is readable as a metadata row with `state = "deleted"`,
+`stale = false` and no `text`.
+
+A scan asks for `fs.read` covering the filesystem root or `github.read` for
+the repositories it reads. Wildcard discovery also needs `github.read` for
+the owner's wildcard. Rebuild regenerates search data for the selected
+stored text and needs no source grant. It preserves any stale status.
+Capability refusals, unavailable connectors, a missing index configuration,
+database errors and failed scans are reported as errors. A committed partial
+scan returns `status = "partial"` and `complete = false`. See
+[index runtime errors](../diagnostics.md#index-runtime-errors) for the error
+kinds and how to inspect a scan attempt.
 
 ### GitHub
 
@@ -724,7 +785,7 @@ cannot be read as a ledger).
 
 | Option | Meaning |
 | --- | --- |
-| `--github off` | The default. Every `github.*` and `effects.*` function fails with `host.unavailable`, whatever was granted. |
+| `--github off` | The default. `github.*` and `effects.*` are unavailable, and the index cannot scan GitHub sources. |
 | `--github gh` | The host reaches GitHub by running the GitHub command-line program, `gh api`. `gh` holds the credential: the host never reads or handles a token, and none reaches the program. |
 | `--ledger <path>` | The file that is the ledger. Required with `--github gh`, and refused without it. |
 

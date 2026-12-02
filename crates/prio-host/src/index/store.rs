@@ -1,0 +1,1585 @@
+//! Storing what the reading layer produces, and reading it back.
+//!
+//! The index is the host's own database. Everything here runs on a
+//! [`Session`] of the index's connection, never on a connection of the
+//! program, and every statement is fixed text: what was read from a source
+//! reaches the database as parameters only.
+//!
+//! A scan is incremental. It compares each file it meets with what is
+//! stored: unchanged content is only marked as seen, new and changed content
+//! is stored and extracted again. It concludes that a document was deleted
+//! only from a walk that read the whole tree; a walk that did not deletes
+//! nothing, and says how many documents it could not confirm.
+
+use std::borrow::Cow;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::path::Path;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+use postgres::{Client, Statement};
+use serde_json::{Map, Value as Json, json};
+use sha2::{Digest, Sha256};
+
+use super::extract::{self, Body, Element, Extract, Outcome};
+use super::glob::Filter;
+use super::scan_fs::{self, Entry, Next, Unread};
+use super::schema;
+use crate::config::ConnectionConfig;
+use crate::error::HostError;
+use crate::modules::core::sha256_hex;
+use crate::modules::db::{self, Failure, Session};
+use crate::modules::github::IndexScan;
+
+/// How many documents one statement marks as seen or deleted.
+const BATCH: usize = 1_000;
+
+fn cancelled() -> HostError {
+    HostError::new("cancelled", "the run was cancelled")
+}
+
+/// An error of the index's database as a program sees it: the index is not
+/// a connection of the program's, so its failures are the index's.
+fn stored(mut error: HostError) -> HostError {
+    match error.kind.as_str() {
+        "db.unavailable" => {
+            error.kind = "index.unavailable".to_string();
+            error.retryable = true;
+            error.message = format!("the index cannot be reached: {}", error.message);
+        }
+        kind if kind.starts_with("db.") => {
+            error.kind = "index.error".to_string();
+            error.message = format!("the index's database: {}", error.message);
+        }
+        _ => {}
+    }
+    error
+}
+
+/// A lock that one session of the index holds at a time, named by a text.
+fn lock_key(name: &str) -> i64 {
+    let digest = Sha256::digest(format!("prio.index/{name}").as_bytes());
+    let mut key = [0u8; 8];
+    key.copy_from_slice(&digest[..8]);
+    i64::from_be_bytes(key)
+}
+
+/// Text from content that is stored as a message: PostgreSQL text holds no
+/// zero character, so one is written as a visible escape.
+fn without_nul(text: &str) -> Cow<'_, str> {
+    if text.contains('\0') {
+        Cow::Owned(text.replace('\0', "\\u{0}"))
+    } else {
+        Cow::Borrowed(text)
+    }
+}
+
+/// Whether a value holds the zero character anywhere, which `jsonb` cannot.
+fn holds_nul(value: &Json) -> bool {
+    match value {
+        Json::String(text) => text.contains('\0'),
+        Json::Array(items) => items.iter().any(holds_nul),
+        Json::Object(fields) => fields
+            .iter()
+            .any(|(key, value)| key.contains('\0') || holds_nul(value)),
+        _ => false,
+    }
+}
+
+// ----- the tables ----------------------------------------------------------
+
+/// Creates the tables of the index, or brings them up to date. An index that
+/// a newer host set up is not used: its tables may be other than this host
+/// knows.
+pub fn migrate(session: &mut Session, cancel: &Arc<AtomicBool>) -> Result<(), HostError> {
+    let steps = schema::steps();
+    let steps = db::read_steps(&steps)?;
+    let report = session
+        .migrate(cancel, schema::SET, &steps)
+        .map_err(stored)?;
+    let current = report["current"].as_i64().unwrap_or(0);
+    if current > steps.len() as i64 {
+        return Err(HostError::new(
+            "index.unavailable",
+            format!(
+                "the index was set up by a newer host: its tables are at version {current} of '{}', and this host knows {} of them",
+                schema::SET,
+                steps.len()
+            ),
+        ));
+    }
+    Ok(())
+}
+
+// ----- scanning -------------------------------------------------------------
+
+/// What one scan reads, and where it puts it.
+pub(crate) struct ScanPlan<'a> {
+    pub namespace: &'a str,
+    /// The name of the declaration, which is the name of the source.
+    pub name: &'a str,
+    /// The document that declares the source.
+    pub declared_in: &'a str,
+    /// The declaration, as the manifest of the program has it.
+    pub declaration: &'a Json,
+    pub visibility: &'a str,
+    pub filter: &'a Filter,
+    pub max_file_bytes: u64,
+    /// The extractors of the declaration, each with its version.
+    pub extractors: &'a [(&'static str, u32)],
+    pub run_id: &'a str,
+}
+
+type Visit<'a> = dyn FnMut(&str, u64, &str, Entry) -> Next + 'a;
+type Acquire<'a> = dyn FnOnce(&mut Visit<'_>) -> Result<IndexScan, HostError> + 'a;
+
+pub(crate) enum ScanInput<'a> {
+    FileSystem {
+        root: &'a Path,
+        base: &'a Path,
+    },
+    GitHub {
+        owner: &'a str,
+        acquire: Box<Acquire<'a>>,
+    },
+}
+
+impl ScanInput<'_> {
+    fn identity(&self) -> (&'static str, Cow<'_, str>) {
+        match self {
+            Self::FileSystem { root, .. } => ("fs", root.to_string_lossy()),
+            Self::GitHub { owner, .. } => ("github", Cow::Borrowed(owner)),
+        }
+    }
+}
+
+const TRY_LOCK: &str = "select pg_try_advisory_lock($1)";
+const UNLOCK: &str = "select pg_advisory_unlock($1)";
+const UPSERT_SOURCE: &str = "insert into prio_index.sources \
+     (namespace, name, kind, location, visibility, declared_in, declaration) \
+     values ($1, $2, $3, $4, $5, $6, $7) \
+     on conflict (namespace, name) do update set name = excluded.name \
+     where prio_index.sources.declared_in = excluded.declared_in \
+     returning id";
+const PUBLISH_SOURCE: &str = "update prio_index.sources set kind = $2, location = $3, \
+     visibility = $4, declaration = $5 where id = $1";
+const DECLARED_IN: &str =
+    "select declared_in from prio_index.sources where namespace = $1 and name = $2";
+// With the lock of the source held, a scan of it that is still `running`
+// belongs to a host that stopped before it could finish.
+const ABANDONED: &str = "update prio_index.scans set status = 'failed', ended_at = clock_timestamp(), \
+     reason = 'the scan did not finish: the host that ran it stopped before it could record an outcome' \
+     where source = $1 and status = 'running'";
+const START: &str = "insert into prio_index.scans (source, run_id, status, configuration) \
+     values ($1, $2, 'running', $3) returning id";
+const FINISH: &str = "update prio_index.scans set status = $2, complete = $3, ended_at = clock_timestamp(), \
+     seen = $4, added = $5, changed = $6, unchanged = $7, deleted = $8, unreadable = $9, \
+     unconfirmed = $10, problems = $11, coverage = $12 where id = $1";
+const FAIL: &str = "update prio_index.scans set status = 'failed', complete = null, \
+     ended_at = clock_timestamp(), reason = $2 where id = $1 and status = 'running'";
+const KNOWN: &str = "select d.id, d.path, d.state = 'present', d.sha256, \
+     coalesce((select jsonb_object_agg(x.extractor, x.version) from prio_index.extracts x \
+     where x.document = d.id), '{}'::jsonb), d.scope \
+     from prio_index.documents d where d.source = $1";
+const INSERT_READ: &str = "insert into prio_index.documents \
+     (source, path, state, status, bytes, sha256, \"binary\", text, retrieved_at, first_seen, last_seen, \
+      verified_by, scope, revision, visibility, search) \
+     values ($1, $2, 'present', 'read', $3, $4, $5, $6, clock_timestamp(), $7, $7, \
+      $7, $8, $9, $10, prio_index.search_vector($6)) returning id";
+const INSERT_UNREAD: &str = "insert into prio_index.documents \
+     (source, path, state, status, reason, bytes, first_seen, last_seen, scope, visibility) \
+     values ($1, $2, 'present', $3, $4, $5, $6, $6, $7, $8)";
+// New content for a document: one that changed, or one that is seen again
+// after it was deleted, which starts anew.
+const UPDATE_CONTENT: &str = "update prio_index.documents set \
+     first_seen = case when state = 'deleted' then $6 else first_seen end, \
+     state = 'present', deleted_by = null, status = 'read', reason = null, bytes = $2, \
+     sha256 = $3, \"binary\" = $4, text = $5, retrieved_at = clock_timestamp(), last_seen = $6, \
+     verified_by = $6, scope = $7, revision = $8, visibility = $9, search = prio_index.search_vector($5) \
+     where id = $1";
+// The same bytes establish a new verification without repeating extraction.
+const UPDATE_STATUS: &str = "update prio_index.documents set status = 'read', reason = null, \
+     bytes = $2, last_seen = $3, verified_by = $3, revision = $4, visibility = $5 \
+     where id = $1";
+// Not read this time: what was read before stays.
+const UPDATE_UNREAD: &str = "update prio_index.documents set status = $2, reason = $3, \
+     bytes = coalesce($4, bytes), last_seen = $5, visibility = $6 where id = $1";
+// Seen again after it was deleted, and not read: it starts anew, without
+// content.
+const RENEW_UNREAD: &str = "update prio_index.documents set state = 'present', deleted_by = null, \
+     first_seen = $5, last_seen = $5, status = $2, reason = $3, bytes = $4, sha256 = null, \
+     \"binary\" = null, text = null, retrieved_at = null, verified_by = null, \
+     scope = $6, revision = null, visibility = $7, search = null where id = $1";
+// A deleted document keeps what says that it was there, not its content.
+const MARK_DELETED: &str = "update prio_index.documents set state = 'deleted', deleted_by = $1, \
+     text = null, search = null where id = any($2)";
+const DELETE_EXTRACTS: &str = "delete from prio_index.extracts where document = $1";
+const DELETE_EXTRACTS_OF: &str = "delete from prio_index.extracts where document = any($1)";
+const INSERT_EXTRACT: &str = "insert into prio_index.extracts \
+     (document, extractor, version, status, note, elements, scan, run_id) \
+     values ($1, $2, $3, $4, $5, $6, $7, $8)";
+
+/// The statements of a scan, prepared once for it.
+struct Statements {
+    insert_read: Statement,
+    insert_unread: Statement,
+    update_content: Statement,
+    update_status: Statement,
+    update_unread: Statement,
+    renew_unread: Statement,
+    mark_deleted: Statement,
+    delete_extracts: Statement,
+    delete_extracts_of: Statement,
+    insert_extract: Statement,
+}
+
+impl Statements {
+    fn prepare(client: &mut Client) -> Result<Statements, postgres::Error> {
+        Ok(Statements {
+            insert_read: client.prepare(INSERT_READ)?,
+            insert_unread: client.prepare(INSERT_UNREAD)?,
+            update_content: client.prepare(UPDATE_CONTENT)?,
+            update_status: client.prepare(UPDATE_STATUS)?,
+            update_unread: client.prepare(UPDATE_UNREAD)?,
+            renew_unread: client.prepare(RENEW_UNREAD)?,
+            mark_deleted: client.prepare(MARK_DELETED)?,
+            delete_extracts: client.prepare(DELETE_EXTRACTS)?,
+            delete_extracts_of: client.prepare(DELETE_EXTRACTS_OF)?,
+            insert_extract: client.prepare(INSERT_EXTRACT)?,
+        })
+    }
+}
+
+/// A document of the source as the index has it before the scan.
+struct Known {
+    id: i64,
+    present: bool,
+    /// The indexed tree in which this path was last seen.
+    scope: String,
+    /// The hash of the stored content.
+    sha256: Option<String>,
+    /// The extracts stored for it: extractor and version.
+    extractors: BTreeMap<String, i32>,
+}
+
+fn known_documents(
+    client: &mut Client,
+    source: i64,
+) -> Result<HashMap<String, Known>, postgres::Error> {
+    let mut known = HashMap::new();
+    for row in client.query(KNOWN, &[&source])? {
+        let extractors: Json = row.try_get(4)?;
+        let extractors = extractors
+            .as_object()
+            .into_iter()
+            .flatten()
+            .filter_map(|(name, version)| {
+                Some((name.clone(), i32::try_from(version.as_i64()?).ok()?))
+            })
+            .collect();
+        known.insert(
+            row.try_get::<_, String>(1)?,
+            Known {
+                id: row.try_get(0)?,
+                present: row.try_get(2)?,
+                sha256: row.try_get(3)?,
+                scope: row.try_get(5)?,
+                extractors,
+            },
+        );
+    }
+    Ok(known)
+}
+
+/// How the entries of a walk were taken. Every entry seen is exactly one of
+/// added, changed, unchanged or unreadable.
+#[derive(Default)]
+struct Counts {
+    seen: i64,
+    added: i64,
+    changed: i64,
+    unchanged: i64,
+    deleted: i64,
+    unreadable: i64,
+    unconfirmed: i64,
+}
+
+/// The columns of an extract's outcome: its note, and its elements. An
+/// extract whose elements hold a character the database cannot store is
+/// recorded as failed, with the reason.
+fn outcome_columns(outcome: &Outcome) -> (&'static str, Option<Cow<'_, str>>, Json) {
+    match outcome {
+        Outcome::Ok { elements, note } => {
+            let elements = Json::Array(elements.iter().map(element_json).collect());
+            if holds_nul(&elements) {
+                return (
+                    "failed",
+                    Some(Cow::Borrowed(
+                        "a name or a value it found holds the character U+0000, which the index cannot store",
+                    )),
+                    Json::Array(Vec::new()),
+                );
+            }
+            ("ok", note.as_deref().map(without_nul), elements)
+        }
+        Outcome::NotApplicable => ("not-applicable", None, Json::Array(Vec::new())),
+        Outcome::Failed(reason) => ("failed", Some(without_nul(reason)), Json::Array(Vec::new())),
+    }
+}
+
+fn element_json(element: &Element) -> Json {
+    let mut object = Map::new();
+    object.insert("kind".to_string(), Json::String(element.kind.clone()));
+    if let Some(name) = &element.name {
+        object.insert("name".to_string(), Json::String(name.clone()));
+    }
+    if let Some(line) = element.line {
+        object.insert("line".to_string(), Json::from(line));
+    }
+    object.insert("data".to_string(), element.data.clone());
+    Json::Object(object)
+}
+
+fn insert_extract(
+    client: &mut Client,
+    statement: &Statement,
+    document: i64,
+    extract: &Extract,
+    scan: Option<i64>,
+    run_id: &str,
+) -> Result<u64, postgres::Error> {
+    let (status, note, elements) = outcome_columns(&extract.outcome);
+    let version = i32::try_from(extract.version).unwrap_or(i32::MAX);
+    client.execute(
+        statement,
+        &[
+            &document,
+            &extract.extractor,
+            &version,
+            &status,
+            &note.as_deref(),
+            &elements,
+            &scan,
+            &run_id,
+        ],
+    )
+}
+
+/// Takes the entries of one walk into the index.
+struct Recorder<'a, 'p> {
+    client: &'a mut Client,
+    statements: &'a Statements,
+    plan: &'a ScanPlan<'p>,
+    source: i64,
+    scan: i64,
+    known: HashMap<String, Known>,
+    counts: Counts,
+}
+
+impl Recorder<'_, '_> {
+    fn record(
+        &mut self,
+        entry: Entry,
+        scope: &str,
+        revision: Option<&str>,
+    ) -> Result<(), postgres::Error> {
+        self.counts.seen += 1;
+        let previous = self.known.remove(&entry.path);
+        match entry.content {
+            Ok(bytes) => self.read(&entry.path, bytes, previous, scope, revision),
+            Err(unread) => self.unread(&entry.path, entry.bytes, &unread, previous, scope),
+        }
+    }
+
+    /// The extractors a document with this content is to have extracts of.
+    fn expected(&self, text: bool) -> BTreeMap<String, i32> {
+        if !text {
+            return BTreeMap::new();
+        }
+        self.plan
+            .extractors
+            .iter()
+            .map(|(name, version)| {
+                (
+                    name.to_string(),
+                    i32::try_from(*version).unwrap_or(i32::MAX),
+                )
+            })
+            .collect()
+    }
+
+    fn read(
+        &mut self,
+        path: &str,
+        bytes: Vec<u8>,
+        previous: Option<Known>,
+        scope: &str,
+        revision: Option<&str>,
+    ) -> Result<(), postgres::Error> {
+        let size = bytes.len() as i64;
+        let sha256 = sha256_hex(&bytes);
+        let body = extract::body(bytes);
+        let text = match &body {
+            Body::Text(text) => Some(text.as_str()),
+            Body::Binary => None,
+        };
+        let binary = text.is_none();
+        let statements = self.statements;
+        let visibility = self.plan.visibility;
+        match previous {
+            Some(known)
+                if known.present
+                    && known.scope == scope
+                    && known.sha256.as_deref() == Some(sha256.as_str()) =>
+            {
+                self.counts.unchanged += 1;
+                self.client.execute(
+                    &statements.update_status,
+                    &[&known.id, &size, &self.scan, &revision, &visibility],
+                )?;
+                // The content is in hand: extracts that are not the ones the
+                // declaration asks for now are made again from it.
+                if known.extractors != self.expected(text.is_some()) {
+                    self.extract(known.id, path, text, false)?;
+                }
+            }
+            Some(known) => {
+                if known.present {
+                    self.counts.changed += 1;
+                } else {
+                    self.counts.added += 1;
+                }
+                self.client.execute(
+                    &statements.update_content,
+                    &[
+                        &known.id,
+                        &size,
+                        &sha256,
+                        &binary,
+                        &text,
+                        &self.scan,
+                        &scope,
+                        &revision,
+                        &visibility,
+                    ],
+                )?;
+                self.extract(known.id, path, text, false)?;
+            }
+            None => {
+                self.counts.added += 1;
+                let id: i64 = self
+                    .client
+                    .query_one(
+                        &statements.insert_read,
+                        &[
+                            &self.source,
+                            &path,
+                            &size,
+                            &sha256,
+                            &binary,
+                            &text,
+                            &self.scan,
+                            &scope,
+                            &revision,
+                            &visibility,
+                        ],
+                    )?
+                    .try_get(0)?;
+                self.extract(id, path, text, true)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn unread(
+        &mut self,
+        path: &str,
+        size: u64,
+        unread: &Unread,
+        previous: Option<Known>,
+        scope: &str,
+    ) -> Result<(), postgres::Error> {
+        self.counts.unreadable += 1;
+        let status = unread.status();
+        let reason = unread.detail();
+        let reason = without_nul(&reason);
+        // Only a file that is too large has a size that was looked at.
+        let size: Option<i64> = matches!(unread, Unread::TooLarge).then_some(size as i64);
+        let statements = self.statements;
+        let visibility = self.plan.visibility;
+        match previous {
+            Some(known) if known.present && known.scope == scope => self.client.execute(
+                &statements.update_unread,
+                &[&known.id, &status, &reason, &size, &self.scan, &visibility],
+            )?,
+            Some(known) => {
+                self.client
+                    .execute(&statements.delete_extracts, &[&known.id])?;
+                self.client.execute(
+                    &statements.renew_unread,
+                    &[
+                        &known.id,
+                        &status,
+                        &reason,
+                        &size,
+                        &self.scan,
+                        &scope,
+                        &visibility,
+                    ],
+                )?
+            }
+            None => self.client.execute(
+                &statements.insert_unread,
+                &[
+                    &self.source,
+                    &path,
+                    &status,
+                    &reason,
+                    &size,
+                    &self.scan,
+                    &scope,
+                    &visibility,
+                ],
+            )?,
+        };
+        Ok(())
+    }
+
+    /// Replaces the extracts of a document with what the declaration's
+    /// extractors find in its text. Binary content has none.
+    fn extract(
+        &mut self,
+        document: i64,
+        path: &str,
+        text: Option<&str>,
+        fresh: bool,
+    ) -> Result<(), postgres::Error> {
+        if !fresh {
+            self.client
+                .execute(&self.statements.delete_extracts, &[&document])?;
+        }
+        let Some(text) = text else {
+            return Ok(());
+        };
+        for (name, _) in self.plan.extractors {
+            if let Some(extract) = extract::extract(name, path, text) {
+                insert_extract(
+                    self.client,
+                    &self.statements.insert_extract,
+                    document,
+                    &extract,
+                    Some(self.scan),
+                    self.plan.run_id,
+                )?;
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Scans a source: walks it and stores what changed, in one transaction.
+///
+/// Only one scan of a source runs at a time; another one fails with
+/// `index.busy`. A scan that fails changes nothing but its own row, which
+/// says why.
+pub(crate) fn scan(
+    session: &mut Session,
+    config: &ConnectionConfig,
+    plan: &ScanPlan<'_>,
+    input: ScanInput<'_>,
+    cancel: &Arc<AtomicBool>,
+) -> Result<Json, HostError> {
+    if cancel.load(Ordering::SeqCst) {
+        return Err(cancelled());
+    }
+    let key = lock_key(&format!("source/{}/{}", plan.namespace, plan.name));
+    let locked = session
+        .client()
+        .query_one(TRY_LOCK, &[&key])
+        .and_then(|row| row.try_get::<_, bool>(0));
+    match locked {
+        Ok(true) => {}
+        Ok(false) => {
+            return Err(HostError::new(
+                "index.busy",
+                format!(
+                    "another scan of '{}' is in progress; a source is scanned by one run at a time",
+                    plan.name
+                ),
+            )
+            .retryable()
+            .with("source", plan.name));
+        }
+        Err(error) => return Err(stored(session.failure(&error, cancel))),
+    }
+    let outcome = scan_locked(session, config, plan, input, cancel);
+    if !session.is_lost() {
+        let _ = session.client().query_one(UNLOCK, &[&key]);
+    }
+    outcome
+}
+
+fn scan_locked(
+    session: &mut Session,
+    config: &ConnectionConfig,
+    plan: &ScanPlan<'_>,
+    input: ScanInput<'_>,
+    cancel: &Arc<AtomicBool>,
+) -> Result<Json, HostError> {
+    let (kind, location) = input.identity();
+    let location = location.into_owned();
+    let configuration = json!({
+        "kind": kind, "location": location, "declaration": plan.declaration,
+    });
+    let (source, scan) = match session.run(cancel, |client| {
+        begin_scan(client, plan, kind, &location, &configuration)
+    }) {
+        Ok(started) => started,
+        Err(error) => {
+            session.end_transaction();
+            return Err(stored(error));
+        }
+    };
+    let error = match session.run(cancel, |client| {
+        walk_into(client, plan, input, source, scan, cancel)
+    }) {
+        Ok(result) => return Ok(result),
+        Err(error) => stored(error),
+    };
+    // Nothing of the walk stays.
+    session.end_transaction();
+    let reason = if error.kind == "cancelled" {
+        "the run was cancelled".to_string()
+    } else {
+        error.message.clone()
+    };
+    record_failure(session, config, scan, &reason);
+    Err(error.with("scan", scan).with("source", plan.name))
+}
+
+/// Brings the source's row up to date and records the scan as running, in a
+/// transaction of its own. A source of the namespace that another document
+/// declares is not this document's to scan.
+fn begin_scan(
+    client: &mut Client,
+    plan: &ScanPlan<'_>,
+    kind: &str,
+    location: &str,
+    configuration: &Json,
+) -> Result<(i64, i64), Failure> {
+    client.batch_execute("BEGIN")?;
+    let row = client.query_opt(
+        UPSERT_SOURCE,
+        &[
+            &plan.namespace,
+            &plan.name,
+            &kind,
+            &location,
+            &plan.visibility,
+            &plan.declared_in,
+            plan.declaration,
+        ],
+    )?;
+    let Some(row) = row else {
+        let other: String = client
+            .query_one(DECLARED_IN, &[&plan.namespace, &plan.name])?
+            .try_get(0)?;
+        return Err(HostError::new(
+            "index.conflict",
+            format!(
+                "the source '{}' of namespace '{}' is declared by another document, {other}; \
+                 a name is declared once in a namespace",
+                plan.name, plan.namespace
+            ),
+        )
+        .with("namespace", plan.namespace)
+        .with("source", plan.name)
+        .with("declared_in", other)
+        .into());
+    };
+    let source: i64 = row.try_get(0)?;
+    client.execute(ABANDONED, &[&source])?;
+    let scan: i64 = client
+        .query_one(START, &[&source, &plan.run_id, configuration])?
+        .try_get(0)?;
+    client.batch_execute("SELECT 1; COMMIT")?;
+    Ok((source, scan))
+}
+
+/// Complete enumeration is evidence only for paths inside the same scope
+/// and still selected by the current declaration.
+struct Coverage {
+    complete: bool,
+    scopes: BTreeSet<String>,
+    problems: Vec<String>,
+    detail: Json,
+}
+
+fn walk_filesystem(
+    recorder: &mut Recorder<'_, '_>,
+    root: &Path,
+    base: &Path,
+    cancel: &AtomicBool,
+) -> Result<Coverage, Failure> {
+    let name = recorder.plan.name;
+    let failed = |problem: String| {
+        HostError::new(
+            "index.scan_failed",
+            format!("the scan of '{name}' failed: {problem}"),
+        )
+    };
+    let directory = scan_fs::open_root(base, root).map_err(&failed)?;
+    let stat = rustix::fs::fstat(&directory).map_err(|error| failed(error.to_string()))?;
+    let scope = format!("fs:{}:{}:{}", root.display(), stat.st_dev, stat.st_ino);
+    let mut failure = None;
+    let walk = scan_fs::walk_open_until(
+        directory,
+        recorder.plan.filter,
+        recorder.plan.max_file_bytes,
+        &|| cancel.load(Ordering::SeqCst),
+        &mut |entry| match recorder.record(entry, &scope, None) {
+            Ok(()) => Next::Continue,
+            Err(error) => {
+                failure = Some(error);
+                Next::Stop
+            }
+        },
+    );
+    if let Some(error) = failure {
+        return Err(error.into());
+    }
+    if cancel.load(Ordering::SeqCst) {
+        return Err(cancelled().into());
+    }
+    let current = scan_fs::open_root(base, root).map_err(&failed)?;
+    let current = rustix::fs::fstat(&current).map_err(|error| failed(error.to_string()))?;
+    if (stat.st_dev, stat.st_ino) != (current.st_dev, current.st_ino) {
+        return Err(failed("the filesystem root was replaced during the scan".to_string()).into());
+    }
+    Ok(Coverage {
+        complete: walk.complete,
+        detail: json!({"root": root, "scope": scope, "complete": walk.complete}),
+        scopes: BTreeSet::from([scope]),
+        problems: walk.problems,
+    })
+}
+
+const OBSERVE: &str = "insert into prio_index.observations \
+     (source, repository_id, kind, remote_key, key, state, remote_version, retrieved_at, scan, data) \
+     values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10) \
+     on conflict (source, repository_id, kind, remote_key) do update set \
+     key = excluded.key, state = excluded.state, remote_version = excluded.remote_version, \
+     retrieved_at = excluded.retrieved_at, scan = excluded.scan, data = excluded.data";
+
+fn walk_github(
+    recorder: &mut Recorder<'_, '_>,
+    acquire: Box<Acquire<'_>>,
+    cancel: &AtomicBool,
+) -> Result<Coverage, Failure> {
+    let mut failure = None;
+    let fetched = acquire(&mut |repository, repository_id, revision, mut entry| {
+        if cancel.load(Ordering::SeqCst) {
+            return Next::Stop;
+        }
+        let scope = format!("github:{repository_id}");
+        entry.path = format!("{repository}/{}", entry.path);
+        match recorder.record(entry, &scope, Some(revision)) {
+            Ok(()) => Next::Continue,
+            Err(error) => {
+                failure = Some(error);
+                Next::Stop
+            }
+        }
+    });
+    if let Some(error) = failure {
+        return Err(error.into());
+    }
+    let scanned = fetched?;
+    let mut coverage = Coverage {
+        complete: scanned.discovery_complete,
+        scopes: BTreeSet::new(),
+        problems: scanned.problems,
+        detail: Json::Null,
+    };
+    let mut repositories = Vec::new();
+    let observe = recorder.client.prepare(OBSERVE)?;
+    for repo in scanned.repos {
+        let repository_id = repo.repository_id.map(|id| id.to_string());
+        coverage.complete &= repo.files_complete;
+        if repo.files_complete
+            && let Some(id) = repo.repository_id
+        {
+            coverage.scopes.insert(format!("github:{id}"));
+        }
+        coverage.problems.extend(repo.problems);
+        let mut work_coverage = BTreeMap::new();
+        for work in repo.work {
+            coverage.complete &= work.complete;
+            work_coverage.insert(work.kind, work.complete);
+            coverage.problems.extend(work.problems);
+            for item in work.observations {
+                if cancel.load(Ordering::SeqCst) {
+                    return Err(cancelled().into());
+                }
+                let id = repository_id.as_deref().ok_or_else(|| {
+                    HostError::new(
+                        "index.scan_failed",
+                        "a GitHub work observation has no repository identity",
+                    )
+                })?;
+                let remote_key = item.key.splitn(3, '/').nth(2).ok_or_else(|| {
+                    HostError::new(
+                        "index.scan_failed",
+                        "a GitHub work observation has no repository-qualified key",
+                    )
+                })?;
+                recorder.client.execute(
+                    &observe,
+                    &[
+                        &recorder.source,
+                        &id,
+                        &work.kind,
+                        &remote_key,
+                        &item.key,
+                        &item.state,
+                        &item.remote_version,
+                        &item.retrieved_at,
+                        &recorder.scan,
+                        &item.data,
+                    ],
+                )?;
+            }
+        }
+        repositories.push(json!({
+            "repository": repo.repository, "repository_id": repo.repository_id, "revision": repo.revision,
+            "files_complete": repo.files_complete, "work": work_coverage,
+        }));
+    }
+    coverage.detail = json!({
+        "discovery_complete": scanned.discovery_complete,
+        "repositories": repositories,
+    });
+    Ok(coverage)
+}
+
+/// The walk, and what it changes, in one transaction that commits only when
+/// everything was recorded.
+fn walk_into(
+    client: &mut Client,
+    plan: &ScanPlan<'_>,
+    input: ScanInput<'_>,
+    source: i64,
+    scan: i64,
+    cancel: &AtomicBool,
+) -> Result<Json, Failure> {
+    let (kind, location) = input.identity();
+    let location = location.into_owned();
+    client.batch_execute("BEGIN")?;
+    let statements = Statements::prepare(client)?;
+    let known = known_documents(client, source)?;
+    let mut recorder = Recorder {
+        client,
+        statements: &statements,
+        plan,
+        source,
+        scan,
+        known,
+        counts: Counts::default(),
+    };
+    let coverage = match input {
+        ScanInput::FileSystem { root, base } => walk_filesystem(&mut recorder, root, base, cancel)?,
+        ScanInput::GitHub { acquire, .. } => walk_github(&mut recorder, acquire, cancel)?,
+    };
+    if cancel.load(Ordering::SeqCst) {
+        return Err(cancelled().into());
+    }
+    let Recorder {
+        client,
+        known,
+        mut counts,
+        ..
+    } = recorder;
+    let mut deleted = Vec::new();
+    for (path, prior) in known.into_iter().filter(|(_, known)| known.present) {
+        let relative = match kind {
+            "github" => path.splitn(3, '/').nth(2).unwrap_or(&path),
+            _ => &path,
+        };
+        if coverage.complete
+            && coverage.scopes.contains(&prior.scope)
+            && plan.filter.selects(relative)
+        {
+            deleted.push(prior.id);
+        } else {
+            counts.unconfirmed += 1;
+        }
+    }
+    for chunk in deleted.chunks(BATCH) {
+        client.execute(&statements.delete_extracts_of, &[&chunk])?;
+        counts.deleted += client.execute(&statements.mark_deleted, &[&scan, &chunk])? as i64;
+    }
+    let status = if coverage.complete {
+        "complete"
+    } else {
+        "partial"
+    };
+    let problems: Vec<String> = coverage
+        .problems
+        .iter()
+        .map(|problem| without_nul(problem).into_owned())
+        .collect();
+    client.execute(
+        PUBLISH_SOURCE,
+        &[
+            &source,
+            &kind,
+            &location,
+            &plan.visibility,
+            plan.declaration,
+        ],
+    )?;
+    client.execute(
+        FINISH,
+        &[
+            &scan,
+            &status,
+            &coverage.complete,
+            &counts.seen,
+            &counts.added,
+            &counts.changed,
+            &counts.unchanged,
+            &counts.deleted,
+            &counts.unreadable,
+            &counts.unconfirmed,
+            &problems,
+            &coverage.detail,
+        ],
+    )?;
+    if cancel.load(Ordering::SeqCst) {
+        return Err(cancelled().into());
+    }
+    // A statement in front of the COMMIT keeps a failed transaction from
+    // being taken for a committed one.
+    client.batch_execute("SELECT 1; COMMIT")?;
+    Ok(json!({
+        "scan": scan,
+        "source": plan.name,
+        "status": status,
+        "complete": coverage.complete,
+        "seen": counts.seen,
+        "added": counts.added,
+        "changed": counts.changed,
+        "unchanged": counts.unchanged,
+        "deleted": counts.deleted,
+        "unreadable": counts.unreadable,
+        "unconfirmed": counts.unconfirmed,
+    }))
+}
+
+/// Records that a scan failed, in a transaction of its own. When the
+/// session is gone, a new one is opened for it. If that cannot be done
+/// either, the scan stays `running` until the next scan of its source finds
+/// it abandoned.
+fn record_failure(session: &mut Session, config: &ConnectionConfig, scan: i64, reason: &str) {
+    let reason = without_nul(reason);
+    if !session.is_lost() {
+        match session.client().execute(FAIL, &[&scan, &reason.as_ref()]) {
+            Ok(_) => return,
+            Err(error) => {
+                session.failure(&error, &AtomicBool::new(false));
+            }
+        }
+    }
+    if let Ok(mut client) = db::open_client(config) {
+        let _ = client.execute(FAIL, &[&scan, &reason.as_ref()]);
+    }
+}
+
+// ----- declared records -----------------------------------------------------
+
+/// A record a document declares.
+pub struct Declared<'a> {
+    pub id: &'a str,
+    pub schema: Option<&'a str>,
+    pub data: &'a Json,
+}
+
+const LOCK: &str = "select pg_advisory_xact_lock($1)";
+const CONFLICTS: &str = "select id, declared_in from prio_index.records \
+     where namespace = $1 and id = any($2) and declared_in <> $3 order by id";
+const UPSERT_RECORD: &str = "insert into prio_index.records (namespace, id, schema, data, declared_in, run_id) \
+     values ($1, $2, $3, $4, $5, $6) \
+     on conflict (namespace, id) do update set schema = excluded.schema, data = excluded.data, \
+     run_id = excluded.run_id, applied_at = clock_timestamp() \
+     where prio_index.records.declared_in = excluded.declared_in \
+     and (prio_index.records.schema is distinct from excluded.schema \
+     or prio_index.records.data::text is distinct from excluded.data::text)";
+// Whatever the document no longer declares: records it took out, and all of
+// a namespace it no longer has.
+const REMOVE_UNDECLARED: &str = "delete from prio_index.records where declared_in = $1 \
+     and not (namespace = $2 and id = any($3))";
+const SCHEMA_CONFLICTS: &str = "select name, declared_in from prio_index.schemas \
+     where namespace = $1 and name = any($2) and declared_in <> $3 order by name";
+const UPSERT_SCHEMA: &str = "insert into prio_index.schemas \
+     (namespace, name, data, declared_in, source_revision, run_id) values ($1, $2, $3, $4, $5, $6) \
+     on conflict (namespace, name) do update set data = excluded.data, \
+     source_revision = excluded.source_revision, run_id = excluded.run_id \
+     where prio_index.schemas.declared_in = excluded.declared_in and \
+     (prio_index.schemas.data::text is distinct from excluded.data::text or \
+      prio_index.schemas.source_revision is distinct from excluded.source_revision)";
+const REMOVE_SCHEMAS: &str = "delete from prio_index.schemas where declared_in = $1 \
+     and not (namespace = $2 and name = any($3))";
+const STAMP_RECORDS: &str = "update prio_index.records set source_revision = $3, run_id = $4 \
+     where namespace = $1 and declared_in = $2 and source_revision is distinct from $3";
+
+pub struct Application<'a> {
+    pub namespace: &'a str,
+    pub document: &'a str,
+    pub records: &'a [Declared<'a>],
+    pub schemas: Option<&'a Map<String, Json>>,
+    pub source_revision: Option<&'a str>,
+    pub run_id: &'a str,
+}
+
+/// Stores the records a document declares, as it declares them now: what
+/// is new or different is written, what it no longer declares is removed.
+/// Returns `{records, changed, removed}`.
+pub fn apply(
+    session: &mut Session,
+    cancel: &Arc<AtomicBool>,
+    application: Application<'_>,
+) -> Result<Json, HostError> {
+    let Application {
+        namespace,
+        document,
+        records,
+        schemas,
+        source_revision,
+        run_id,
+    } = application;
+    for record in records {
+        if let Err(problem) = db::check_data(record.data) {
+            return Err(HostError::new(
+                "index.bad_record",
+                format!("the record '{}' cannot be stored: {problem}", record.id),
+            )
+            .with("id", record.id));
+        }
+    }
+    let ids: Vec<&str> = records.iter().map(|record| record.id).collect();
+    let names: Vec<&str> = schemas
+        .into_iter()
+        .flatten()
+        .map(|(name, _)| name.as_str())
+        .collect();
+    let outcome = session.run(cancel, |client| {
+        client.batch_execute("BEGIN")?;
+        // Runs that apply documents of one namespace, or one document, do so
+        // one after the other.
+        client.execute(LOCK, &[&lock_key(&format!("records/{namespace}"))])?;
+        client.execute(LOCK, &[&lock_key(&format!("document/{document}"))])?;
+        let conflicts: Vec<(String, String)> = client
+            .query(CONFLICTS, &[&namespace, &ids, &document])?
+            .iter()
+            .map(|row| Ok((row.try_get(0)?, row.try_get(1)?)))
+            .collect::<Result<_, postgres::Error>>()?;
+        if let Some((id, other)) = conflicts.first() {
+            let listed: Vec<Json> = conflicts
+                .iter()
+                .map(|(id, other)| json!({ "id": id, "declared_in": other }))
+                .collect();
+            return Err(HostError::new(
+                "index.conflict",
+                format!(
+                    "the record '{id}' of namespace '{namespace}' is declared by another document, {other}; \
+                     an identity is declared once in a namespace"
+                ),
+            )
+            .with("namespace", namespace)
+            .with("conflicts", listed)
+            .into());
+        }
+        if let Some(row) = client.query(SCHEMA_CONFLICTS, &[&namespace, &names, &document])?.first() {
+            let name: &str = row.try_get(0)?;
+            let owner: &str = row.try_get(1)?;
+            return Err(HostError::new(
+                "index.conflict",
+                format!("the schema '{name}' of namespace '{namespace}' is declared by another document, {owner}"),
+            )
+            .with("namespace", namespace)
+            .with("schema", name)
+            .with("declared_in", owner)
+            .into());
+        }
+        let schema = client.prepare(UPSERT_SCHEMA)?;
+        for (name, data) in schemas.into_iter().flatten() {
+            client.execute(&schema, &[&namespace, name, data, &document, &source_revision, &run_id])?;
+        }
+        client.execute(REMOVE_SCHEMAS, &[&document, &namespace, &names])?;
+        let upsert = client.prepare(UPSERT_RECORD)?;
+        let mut changed = 0u64;
+        for record in records {
+            changed += client.execute(
+                &upsert,
+                &[
+                    &namespace,
+                    &record.id,
+                    &record.schema,
+                    record.data,
+                    &document,
+                    &run_id,
+                ],
+            )?;
+        }
+        let removed = client.execute(REMOVE_UNDECLARED, &[&document, &namespace, &ids])?;
+        client.execute(STAMP_RECORDS, &[&namespace, &document, &source_revision, &run_id])?;
+        if cancel.load(Ordering::SeqCst) {
+            return Err(cancelled().into());
+        }
+        client.batch_execute("SELECT 1; COMMIT")?;
+        Ok(json!({ "records": records.len(), "changed": changed, "removed": removed }))
+    });
+    if outcome.is_err() {
+        session.end_transaction();
+    }
+    outcome.map_err(stored)
+}
+
+// ----- rebuilding -------------------------------------------------------------
+
+const REBUILD_SOURCES: &str = "select id, name from prio_index.sources \
+     where namespace = $1 and ($2::text is null or name = $2) order by name collate \"C\"";
+const REBUILD_DOCUMENTS: &str = "select d.id, d.path, scan.configuration #> '{declaration,extract}' \
+     from prio_index.documents d join prio_index.scans scan on scan.id = d.verified_by \
+     where d.source = any($1) and d.state = 'present' and d.text is not null order by d.id";
+const STORED_TEXT: &str = "select text from prio_index.documents where id = $1";
+const REMADE: &str = "insert into prio_index.extracts \
+     (document, extractor, version, status, note, elements, scan, run_id) \
+     values ($1, $2, $3, $4, $5, $6, $7, $8) \
+     on conflict (document, extractor) do update set version = excluded.version, \
+     status = excluded.status, note = excluded.note, elements = excluded.elements, \
+     scan = null, run_id = excluded.run_id, made_at = clock_timestamp() \
+     where (prio_index.extracts.version, prio_index.extracts.status, prio_index.extracts.note, prio_index.extracts.elements) \
+       is distinct from (excluded.version, excluded.status, excluded.note, excluded.elements)";
+const REMOVE_EXTRACTS: &str = "delete from prio_index.extracts \
+     where document = $1 and not (extractor = any($2))";
+const REBUILD_SEARCH: &str = "update prio_index.documents set search = prio_index.search_vector(text) \
+     where source = any($1) and state = 'present' and text is not null";
+
+/// Reconstructs extracts and full-text search from stored text.
+/// The same source locks serialize derived and scan writes.
+pub fn rebuild(
+    session: &mut Session,
+    cancel: &Arc<AtomicBool>,
+    namespace: &str,
+    source: Option<&str>,
+    run_id: &str,
+) -> Result<Json, HostError> {
+    let outcome = session.run(cancel, |client| {
+        client.batch_execute("BEGIN")?;
+        let mut sources: Vec<i64> = Vec::new();
+        for row in client.query(REBUILD_SOURCES, &[&namespace, &source])? {
+            let name: &str = row.try_get(1)?;
+            client.execute(LOCK, &[&lock_key(&format!("source/{namespace}/{name}"))])?;
+            sources.push(row.try_get(0)?);
+        }
+        let remade = client.prepare(REMADE)?;
+        let mut documents = 0u64;
+        let mut rebuilt = 0u64;
+        for row in client.query(REBUILD_DOCUMENTS, &[&sources])? {
+            if cancel.load(Ordering::SeqCst) {
+                return Err(cancelled().into());
+            }
+            let document: i64 = row.try_get(0)?;
+            let path: &str = row.try_get(1)?;
+            let configured: Option<Json> = row.try_get(2)?;
+            let configured = configured.as_ref().and_then(Json::as_array);
+            let mut expected = BTreeSet::new();
+            if configured.is_none_or(Vec::is_empty) {
+                expected.insert("text");
+            } else {
+                for name in configured.into_iter().flatten().filter_map(Json::as_str) {
+                    expected.extend(extract::version_of(name).map(|(name, _)| name));
+                }
+            }
+            let expected: Vec<_> = expected.into_iter().collect();
+            let removed = client.execute(REMOVE_EXTRACTS, &[&document, &expected])?;
+            let body: String = client.query_one(STORED_TEXT, &[&document])?.try_get(0)?;
+            let mut updated = 0;
+            for name in expected {
+                if let Some(extract) = extract::extract(name, path, &body) {
+                    updated += insert_extract(client, &remade, document, &extract, None, run_id)?;
+                }
+            }
+            documents += u64::from(removed > 0 || updated > 0);
+            rebuilt += updated;
+        }
+        client.execute(REBUILD_SEARCH, &[&sources])?;
+        if cancel.load(Ordering::SeqCst) {
+            return Err(cancelled().into());
+        }
+        client.batch_execute("SELECT 1; COMMIT")?;
+        Ok(json!({ "documents": documents, "rebuilt": rebuilt }))
+    });
+    if outcome.is_err() {
+        session.end_transaction();
+    }
+    outcome.map_err(stored)
+}
+
+// ----- reading ----------------------------------------------------------------
+
+/// Runs a fixed query and gives its rows as the host interface gives rows:
+/// records keyed by column name, without the columns that are `NULL`.
+fn rows(
+    session: &mut Session,
+    cancel: &Arc<AtomicBool>,
+    sql: &str,
+    params: &[&(dyn postgres::types::ToSql + Sync)],
+) -> Result<Vec<Map<String, Json>>, HostError> {
+    let result = session
+        .run(cancel, |client| {
+            let statement = client.prepare(sql)?;
+            let rows = client.query(&statement, params)?;
+            Ok(db::rows_to_json(statement.columns(), &rows)?)
+        })
+        .map_err(stored)?;
+    Ok(match result {
+        Json::Object(mut result) => match result.remove("rows") {
+            Some(Json::Array(rows)) => rows
+                .into_iter()
+                .filter_map(|row| match row {
+                    Json::Object(row) => Some(row),
+                    _ => None,
+                })
+                .collect(),
+            _ => Vec::new(),
+        },
+        _ => Vec::new(),
+    })
+}
+
+/// Moves the fields named from one record into a new one.
+fn take(row: &mut Map<String, Json>, keys: &[&str]) -> Map<String, Json> {
+    let mut taken = Map::new();
+    for key in keys {
+        if let Some(value) = row.remove(*key) {
+            taken.insert(key.to_string(), value);
+        }
+    }
+    taken
+}
+
+const SOURCES: &str = "select s.name as source, s.kind, s.location, s.visibility, s.declared_in, \
+     c.id as scan, c.run_id, c.status, c.complete, c.started_at, c.ended_at, c.seen, c.added, \
+     c.changed, c.unchanged, c.deleted, c.unreadable, c.unconfirmed, c.problems, c.reason, \
+     c.configuration, c.coverage \
+     from prio_index.sources s \
+     left join lateral (select * from prio_index.scans where source = s.id order by id desc limit 1) c on true \
+     where s.namespace = $1 order by s.name collate \"C\"";
+
+/// The sources of a namespace, each with its latest scan.
+pub fn sources(
+    session: &mut Session,
+    cancel: &Arc<AtomicBool>,
+    namespace: &str,
+) -> Result<Json, HostError> {
+    let rows = rows(session, cancel, SOURCES, &[&namespace])?;
+    Ok(Json::Array(
+        rows.into_iter()
+            .map(|mut row| {
+                let mut source = take(
+                    &mut row,
+                    &["source", "kind", "location", "visibility", "declared_in"],
+                );
+                if row.contains_key("scan") {
+                    source.insert("last_scan".to_string(), Json::Object(row));
+                }
+                Json::Object(source)
+            })
+            .collect(),
+    ))
+}
+
+/// The columns of a document, including the freshness of its stored content.
+const DOCUMENT: &str = "select s.name as source, d.path, d.state, d.sha256 as hash, d.revision, d.retrieved_at, \
+     d.visibility, d.stale, \
+     d.status, d.reason, d.bytes, d.\"binary\", \
+     coalesce((select jsonb_object_agg(x.extractor, jsonb_strip_nulls(jsonb_build_object(\
+     'status', x.status, 'version', x.version, 'note', x.note))) \
+     from prio_index.extracts x where x.document = d.id), '{}'::jsonb) as extractors";
+const DOCUMENTS_FROM: &str = " from prio_index.document_state d \
+     join prio_index.sources s on s.id = d.source \
+     where s.namespace = $1";
+
+/// A document as the host interface gives it: what says where it is and what
+/// its content is, and in `extraction` what was made of it.
+fn document(mut row: Map<String, Json>) -> Json {
+    let mut document = take(
+        &mut row,
+        &[
+            "source",
+            "path",
+            "state",
+            "hash",
+            "revision",
+            "retrieved_at",
+            "visibility",
+            "stale",
+        ],
+    );
+    let extraction = take(
+        &mut row,
+        &["status", "reason", "bytes", "binary", "extractors"],
+    );
+    document.insert("extraction".to_string(), Json::Object(extraction));
+    if let Some(text) = row.remove("text") {
+        document.insert("text".to_string(), text);
+    }
+    Json::Object(document)
+}
+
+/// Which documents `index.documents` lists.
+#[derive(Default)]
+pub struct DocumentFilter<'a> {
+    pub source: Option<&'a str>,
+    pub state: Option<&'a str>,
+    /// Present, with content that the source's latest terminal scan did not verify.
+    pub stale: Option<bool>,
+}
+
+pub fn documents(
+    session: &mut Session,
+    cancel: &Arc<AtomicBool>,
+    namespace: &str,
+    filter: &DocumentFilter<'_>,
+) -> Result<Json, HostError> {
+    let sql = format!(
+        "{DOCUMENT}{DOCUMENTS_FROM} and ($2::text is null or s.name = $2) \
+         and ($3::text is null or d.state = $3) \
+         and ($4::boolean is null or d.stale = $4) \
+         order by s.name collate \"C\", d.path collate \"C\""
+    );
+    let rows = rows(
+        session,
+        cancel,
+        &sql,
+        &[&namespace, &filter.source, &filter.state, &filter.stale],
+    )?;
+    Ok(Json::Array(rows.into_iter().map(document).collect()))
+}
+
+/// A document with its text, or `null` when the index has no document at
+/// that path.
+pub fn read(
+    session: &mut Session,
+    cancel: &Arc<AtomicBool>,
+    namespace: &str,
+    source: &str,
+    path: &str,
+) -> Result<Json, HostError> {
+    let sql = format!("{DOCUMENT}, d.text{DOCUMENTS_FROM} and s.name = $2 and d.path = $3");
+    let rows = rows(session, cancel, &sql, &[&namespace, &source, &path])?;
+    Ok(rows.into_iter().next().map(document).unwrap_or(Json::Null))
+}
+
+// The text extractor's contribution is the searchable text: a document
+// whose declaration does not ask for it is not searched.
+const SEARCH: &str = "select s.name as source, d.path, ts_rank(d.search, q)::double precision as rank \
+     from prio_index.document_state d \
+     join prio_index.sources s on s.id = d.source \
+     cross join websearch_to_tsquery('simple', $2) q \
+     where s.namespace = $1 and ($3::text is null or s.name = $3) \
+     and d.state = 'present' and not d.stale and d.search @@ q \
+     and exists (select 1 from prio_index.extracts x where x.document = d.id \
+     and x.extractor = 'text' and x.status = 'ok' and x.version = $5) \
+     order by rank desc, s.name collate \"C\", d.path collate \"C\" limit $4";
+
+/// Full-text matches, the best first.
+pub fn search(
+    session: &mut Session,
+    cancel: &Arc<AtomicBool>,
+    namespace: &str,
+    query: &str,
+    source: Option<&str>,
+    limit: i64,
+) -> Result<Json, HostError> {
+    let query = without_nul(query);
+    let version = extract::version_of("text")
+        .map(|(_, version)| version)
+        .unwrap_or_default();
+    let version = i32::try_from(version).unwrap_or(i32::MAX);
+    let rows = rows(
+        session,
+        cancel,
+        SEARCH,
+        &[&namespace, &query.as_ref(), &source, &limit, &version],
+    )?;
+    Ok(Json::Array(rows.into_iter().map(Json::Object).collect()))
+}
+
+/// Which elements `index.extracts` lists.
+#[derive(Default)]
+pub struct ExtractFilter<'a> {
+    pub source: Option<&'a str>,
+    pub path: Option<&'a str>,
+    pub kind: Option<&'a str>,
+}
+
+const EXTRACTS: &str = "select s.name as source, d.path, e.value ->> 'kind' as kind, \
+     e.value ->> 'name' as name, (e.value ->> 'line')::integer as line, e.value -> 'data' as data \
+     from prio_index.extracts x \
+     join prio_index.document_state d on d.id = x.document \
+     join prio_index.sources s on s.id = d.source \
+     cross join lateral jsonb_array_elements(x.elements) with ordinality as e(value, n) \
+     where s.namespace = $1 and d.state = 'present' and not d.stale \
+     and x.version = ($5::jsonb ->> x.extractor)::integer \
+     and ($2::text is null or s.name = $2) and ($3::text is null or d.path = $3) \
+     and ($4::text is null or e.value ->> 'kind' = $4) \
+     order by s.name collate \"C\", d.path collate \"C\", x.extractor collate \"C\", e.n";
+
+/// The elements the extractors found in present documents.
+pub fn extracts(
+    session: &mut Session,
+    cancel: &Arc<AtomicBool>,
+    namespace: &str,
+    filter: &ExtractFilter<'_>,
+) -> Result<Json, HostError> {
+    let versions: Json = extract::EXTRACTORS
+        .iter()
+        .map(|(name, version)| (name.to_string(), Json::from(*version)))
+        .collect::<Map<String, Json>>()
+        .into();
+    let rows = rows(
+        session,
+        cancel,
+        EXTRACTS,
+        &[
+            &namespace,
+            &filter.source,
+            &filter.path,
+            &filter.kind,
+            &versions,
+        ],
+    )?;
+    Ok(Json::Array(rows.into_iter().map(Json::Object).collect()))
+}
+
+/// Which observations `index.observations` lists.
+#[derive(Default)]
+pub struct ObservationFilter<'a> {
+    pub source: Option<&'a str>,
+    pub kind: Option<&'a str>,
+    pub key: Option<&'a str>,
+    pub state: Option<&'a str>,
+}
+
+const OBSERVATIONS: &str = "select s.name as source, o.kind, o.key, o.state, o.remote_version, \
+     o.retrieved_at, o.data \
+     from prio_index.observations o join prio_index.sources s on s.id = o.source \
+     where s.namespace = $1 and ($2::text is null or s.name = $2) \
+     and ($3::text is null or o.kind = $3) and ($4::text is null or o.key = $4) \
+     and ($5::text is null or o.state = $5) \
+     order by s.name collate \"C\", o.kind collate \"C\", o.key collate \"C\", o.repository_id collate \"C\"";
+
+pub fn observations(
+    session: &mut Session,
+    cancel: &Arc<AtomicBool>,
+    namespace: &str,
+    filter: &ObservationFilter<'_>,
+) -> Result<Json, HostError> {
+    let rows = rows(
+        session,
+        cancel,
+        OBSERVATIONS,
+        &[
+            &namespace,
+            &filter.source,
+            &filter.kind,
+            &filter.key,
+            &filter.state,
+        ],
+    )?;
+    Ok(Json::Array(rows.into_iter().map(Json::Object).collect()))
+}
+
+/// Which records `index.records` lists.
+#[derive(Default)]
+pub struct RecordFilter<'a> {
+    pub namespace: Option<&'a str>,
+    pub schema: Option<&'a str>,
+    pub id: Option<&'a str>,
+}
+
+const RECORDS: &str = "select namespace, id, schema, data, declared_in from prio_index.records \
+     where ($1::text is null or namespace = $1) and ($2::text is null or schema = $2) \
+     and ($3::text is null or id = $3) order by namespace collate \"C\", id collate \"C\"";
+
+/// The records documents declared, of every namespace.
+pub fn records(
+    session: &mut Session,
+    cancel: &Arc<AtomicBool>,
+    filter: &RecordFilter<'_>,
+) -> Result<Json, HostError> {
+    let rows = rows(
+        session,
+        cancel,
+        RECORDS,
+        &[&filter.namespace, &filter.schema, &filter.id],
+    )?;
+    Ok(Json::Array(rows.into_iter().map(Json::Object).collect()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn locks_are_told_apart_by_what_they_name() {
+        assert_eq!(lock_key("source/a/b"), lock_key("source/a/b"));
+        assert_ne!(lock_key("source/a/b"), lock_key("source/a/c"));
+        assert_ne!(lock_key("records/a"), lock_key("document/a"));
+    }
+
+    #[test]
+    fn what_postgresql_cannot_hold_is_not_sent_to_it() {
+        assert_eq!(without_nul("plain"), "plain");
+        assert_eq!(without_nul("a\0b"), "a\\u{0}b");
+        assert!(!holds_nul(&json!({"name": "x", "data": [1, "y", null]})));
+        assert!(holds_nul(&json!([{"data": {"value": "a\u{0}"}}])));
+        assert!(holds_nul(&json!({"a\u{0}": 1})));
+        let elements = vec![Element {
+            kind: "key".to_string(),
+            name: Some("k".to_string()),
+            line: Some(1),
+            data: json!({"value": "zero \u{0} here"}),
+        }];
+        let found = Outcome::Ok {
+            elements,
+            note: None,
+        };
+        let (status, note, elements) = outcome_columns(&found);
+        assert_eq!(status, "failed");
+        assert!(note.unwrap().contains("U+0000"));
+        assert_eq!(elements, json!([]));
+        let failed = Outcome::Failed("line 1: \0".to_string());
+        let (status, note, _) = outcome_columns(&failed);
+        assert_eq!(
+            (status, note.as_deref()),
+            ("failed", Some("line 1: \\u{0}"))
+        );
+    }
+
+    #[test]
+    fn database_errors_become_errors_of_the_index() {
+        let unavailable = stored(HostError::new("db.unavailable", "gone"));
+        assert_eq!(unavailable.kind, "index.unavailable");
+        assert!(unavailable.retryable);
+        assert_eq!(stored(HostError::new("db.syntax", "x")).kind, "index.error");
+        assert_eq!(stored(cancelled()).kind, "cancelled");
+        assert_eq!(
+            stored(HostError::new("index.conflict", "x")).kind,
+            "index.conflict"
+        );
+    }
+}

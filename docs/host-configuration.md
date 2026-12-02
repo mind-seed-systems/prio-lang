@@ -1,10 +1,9 @@
 # Host configuration
 
 The host configuration is a file of the person who runs programs. It says
-which database connections the host offers and which capabilities it grants
-to the subagent of which document without being asked at each run. A program
-never reads it: a program names a connection, and what is behind the name
-stays with the host.
+which database connections the host offers, which connection holds the
+index, and which capabilities it grants to a subagent without being asked at
+each run. Connection details stay with the host.
 
 ```toml
 [connections.main]
@@ -13,6 +12,12 @@ statement_timeout_ms = 30000
 
 [connections.reports]
 url = "host=db.example.com dbname=reports user=reader"
+
+[connections.knowledge]
+url = "postgresql:///knowledge?host=/run/postgresql"
+
+[index]
+connection = "knowledge"
 
 [grants."example.ns/agent-name"]
 source = "/srv/example/agents/agent.prio"
@@ -39,8 +44,9 @@ never apply.
 
 ## Connections
 
-`[connections.<name>]` defines the connection a program opens with
-`db.connect("<name>")`. A name consists of letters, digits, `_`, `-` and `.`.
+`[connections.<name>]` defines a named connection. A name consists of
+letters, digits, `_`, `-` and `.`. A program opens one of the guest
+connections with `db.connect("<name>")`.
 
 | Key | Required | Meaning |
 | --- | --- | --- |
@@ -75,6 +81,27 @@ never apply.
 
 Defining a connection grants nothing. A program can use it when its contract
 requests `db:<name>` and the host grants it.
+
+## The index
+
+`[index]` takes one required key, `connection`, which names a table under
+`[connections]`. A name that is missing or unknown makes the configuration
+invalid. An omitted `[index]` leaves `index.*` unavailable.
+
+On the first authorized call that needs the store, the host opens the
+connection and applies the `prio_index` migrations in the configured
+database. The database must already exist. Give the index role permission to
+create and manage its schema and migration objects. The host reserves the
+connection for `index.*`, including when the run has a `db:*` grant.
+
+Prefer a dedicated database for the index. If a guest SQL connection reaches
+the same database, use a separate PostgreSQL role without access to the
+index schema or migration objects. PostgreSQL privileges enforce isolation
+between connections to the same database. Querying the index requires
+`index.read`. Applying declarations, scanning and rebuilding require
+`index.write`. Scans also require a grant for the source they read. See the
+[index API](spec/host-interface.md#the-index) and the
+[disposable example](../examples/README.md#persistent-index).
 
 ## Grants
 
@@ -143,8 +170,8 @@ host does not know, or an argument where the class takes none. A class that
 takes an argument must have one; `*` matches any run of characters, so
 `db:*` grants every connection.
 
-## What the configuration does not hold
+## Adapter settings
 
-In this revision the two tables above are all there is. Parts of the host
-that are specified and not implemented yet (the index, GitHub, other
-subagents) have no configuration, and any other key is an error.
+GitHub and subagent adapters take their settings at host startup. See
+[GitHub access](spec/host-interface.md#access) and
+[subagent adapters](orin.md).

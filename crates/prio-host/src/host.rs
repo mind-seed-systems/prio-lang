@@ -13,7 +13,7 @@ use serde_json::{Map, Value as Json, json};
 
 use crate::error::HostError;
 use crate::modules::{Context, Module};
-use crate::policy::{Authority, Capabilities};
+use crate::policy::{Authority, Capabilities, resolve_directory};
 use crate::sandbox::{Isolation, Limits, launch};
 use crate::schema::Schemas;
 
@@ -94,6 +94,11 @@ pub struct RunOptions {
     pub out_dir: Option<PathBuf>,
     pub cancel: Arc<AtomicBool>,
     pub cancel_grace: Duration,
+    /// The document the program was built from, when the host knows it: an
+    /// absolute path with every symbolic link resolved. A directory that the
+    /// contract requests with `fs.read` is read relative to the directory of
+    /// this document, and so are the roots of its index declarations.
+    pub document: Option<PathBuf>,
 }
 
 impl Default for RunOptions {
@@ -107,6 +112,7 @@ impl Default for RunOptions {
             out_dir: None,
             cancel: Arc::new(AtomicBool::new(false)),
             cancel_grace: CANCEL_GRACE,
+            document: None,
         }
     }
 }
@@ -221,8 +227,16 @@ impl Host {
         let started = Instant::now();
         let run_id = new_run_id();
         let contract = subagent(manifest);
+        // A contract names directories relative to its document.
+        let mut requested = string_list(contract.get("capabilities"));
+        if let Some(directory) = options.document.as_deref().and_then(Path::parent) {
+            requested = requested
+                .iter()
+                .map(|capability| resolve_directory(capability, directory))
+                .collect();
+        }
         let authority = Authority {
-            requested: Capabilities::parse(&string_list(contract.get("capabilities"))),
+            requested: Capabilities::parse(&requested),
             granted: options.granted.clone(),
         };
         let mut notes = Vec::new();
@@ -506,6 +520,7 @@ impl Host {
                             out_dir: options.out_dir.as_ref(),
                             open_transactions: &mut open_transactions,
                             cancel: &stopping,
+                            document: options.document.as_deref(),
                         };
                         let result = self.dispatch(&function, args, &mut context);
                         // A run whose time ran out during the call is over: the

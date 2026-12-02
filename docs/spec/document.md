@@ -77,8 +77,9 @@ one document (see the roadmap).
 - A **name** is one or more parts joined by dots. The first part is a key;
   later parts may also start with a digit: `decision.2026-11.one`.
 - A section's identity is `namespace/kind/name`. Within a document, a kind and
-  a name may be used once. Across the documents of a namespace they must be
-  unique too; that is checked when documents are indexed.
+  a name may be used once. The index checks ownership across documents when
+  applying records and schemas or scanning a named source. Prio extraction
+  records structure with the path of the indexed document.
 - Two fields of the same section, or of the same inline record, may not have
   the same key. A repeated key is an error; the later one never wins silently.
 

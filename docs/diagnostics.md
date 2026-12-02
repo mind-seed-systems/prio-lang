@@ -133,3 +133,31 @@ unconditional. It ends at run time with a `stack overflow` error.
 
 These are warnings (except P9000). They appear only when a document is built,
 not when it is only checked, because they come from the compiler.
+
+## Index runtime errors
+
+The host reports an error `kind` separately from compiler diagnostic codes.
+The [index API](spec/host-interface.md#the-index) uses these kinds.
+
+| Kind | Meaning |
+| --- | --- |
+| `host.unavailable` | The host has no configured index, lacks the checked document context required by the call, or has no GitHub transport for a GitHub source. |
+| `index.unavailable` | The configured store cannot be reached or its schema was installed by a newer host. |
+| `index.error` | A database operation in the index failed. |
+| `host.bad_argument` | A positional argument, filter key or filter value is invalid. |
+| `capability.denied` | The run lacks a request or grant for the index or source operation. |
+| `index.unknown_declaration` | The calling document has no index declaration with that name. |
+| `index.bad_declaration` | The host cannot use the declaration, for example because a path pattern is malformed. |
+| `index.bad_record` | A checked record cannot be stored in PostgreSQL. |
+| `index.conflict` | Another document owns the same declaration identity. |
+| `index.busy` | A concurrent operation holds the source lock. The error is retryable. |
+| `index.scan_failed` | A source could not be scanned. When an attempt started, the error identifies its source and scan. |
+| `index.repository_changed` | The host could not confirm the same GitHub repository identity after acquisition. The scan publishes no content or work observations from that attempt. |
+| `cancelled` | Cancellation stopped the run. |
+
+Inspect `index.sources()` for the last attempt and its coverage problems or
+failure reason. File read and extraction outcomes appear under
+`extraction` on `index.documents()` and `index.read()`. A Prio extractor
+failure can include the first frontend diagnostic and line. File read
+failures and GitHub listing problems can appear in a committed result.
+A failed operation raises an error instead of returning an empty result.

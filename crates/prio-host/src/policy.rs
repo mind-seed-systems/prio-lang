@@ -57,6 +57,24 @@ pub fn normalize_path(path: &Path) -> PathBuf {
     out
 }
 
+/// A capability with the directory of `fs.read`, when it is relative, read
+/// as relative to `base` and normalised. Every other capability is returned
+/// as it is.
+///
+/// A directory is relative to where it was written: a contract's to its
+/// document, a command line's to the directory it was given in.
+pub fn resolve_directory(capability: &str, base: &Path) -> String {
+    match capability.split_once(':') {
+        Some(("fs.read", directory)) if !Path::new(directory).is_absolute() => {
+            format!(
+                "fs.read:{}",
+                normalize_path(&base.join(directory)).display()
+            )
+        }
+        _ => capability.to_string(),
+    }
+}
+
 impl Capabilities {
     pub fn parse<S: AsRef<str>>(list: &[S]) -> Capabilities {
         Capabilities {
@@ -82,6 +100,22 @@ impl Capabilities {
                 None => class.clone(),
             })
             .collect()
+    }
+
+    /// The directory of the `fs.read` capability that covers `path` most
+    /// closely: the longest one that holds it. `fs.read` without a directory
+    /// covers everything, from `/`.
+    pub fn directory_covering(&self, path: &Path) -> Option<PathBuf> {
+        let path = normalize_path(path);
+        self.items
+            .iter()
+            .filter(|(class, _)| class == "fs.read")
+            .map(|(_, directory)| match directory {
+                Some(directory) => normalize_path(Path::new(directory)),
+                None => PathBuf::from("/"),
+            })
+            .filter(|directory| directory.is_absolute() && path.starts_with(directory))
+            .max_by_key(|directory| directory.components().count())
     }
 
     /// Whether the set covers a use of `class` on `argument`.
@@ -206,5 +240,52 @@ mod tests {
         assert!(!held.covers("fs.read", Some("/srv/docs-private/a.md")));
         assert!(!held.covers("fs.read", Some("/srv/docs/../secret")));
         assert!(!held.covers("fs.read", Some("/etc/passwd")));
+        // A relative directory covers nothing that is absolute.
+        assert!(!Capabilities::parse(&["fs.read:docs"]).covers("fs.read", Some("/srv/docs")));
+    }
+
+    #[test]
+    fn a_relative_directory_is_read_from_where_it_was_written() {
+        let base = Path::new("/srv/agents/notes");
+        assert_eq!(
+            resolve_directory("fs.read:./docs", base),
+            "fs.read:/srv/agents/notes/docs"
+        );
+        assert_eq!(
+            resolve_directory("fs.read:../shared/./a", base),
+            "fs.read:/srv/agents/shared/a"
+        );
+        assert_eq!(
+            resolve_directory("fs.read:", base),
+            "fs.read:/srv/agents/notes"
+        );
+        // An absolute directory, and every other capability, stay as they are.
+        for unchanged in ["fs.read:/srv/x/../y", "db:main", "clock", "github.read:a/*"] {
+            assert_eq!(resolve_directory(unchanged, base), unchanged);
+        }
+    }
+
+    #[test]
+    fn the_closest_directory_that_covers_a_path_is_found() {
+        let held = Capabilities::parse(&[
+            "fs.read:/srv",
+            "fs.read:/srv/docs/",
+            "fs.read:/srv/docs-private",
+            "fs.read:relative",
+            "db:main",
+        ]);
+        let covering = |path: &str| held.directory_covering(Path::new(path));
+        assert_eq!(covering("/srv/docs/a"), Some(PathBuf::from("/srv/docs")));
+        assert_eq!(covering("/srv/docs"), Some(PathBuf::from("/srv/docs")));
+        assert_eq!(covering("/srv/other"), Some(PathBuf::from("/srv")));
+        assert_eq!(covering("/etc"), None);
+        assert_eq!(
+            Capabilities::parse(&["fs.read"]).directory_covering(Path::new("/etc")),
+            Some(PathBuf::from("/"))
+        );
+        assert_eq!(
+            Capabilities::parse(&["clock"]).directory_covering(Path::new("/srv")),
+            None
+        );
     }
 }

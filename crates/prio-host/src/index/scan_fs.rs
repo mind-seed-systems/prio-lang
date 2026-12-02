@@ -10,12 +10,16 @@
 //! is reported as an entry that was not read. This holds also against a tree
 //! that is changed while it is walked: nothing is ever opened by a path from
 //! the root, only by a name inside a directory that is already open.
+//!
+//! The root itself can be opened the same way, from a directory that holds
+//! it ([`open_root`]): that is how a scan stays inside the directory it was
+//! granted, even when what lies between the two is changed.
 
 use std::fs;
 use std::os::fd::OwnedFd;
-use std::path::Path;
+use std::path::{Component, Path};
 
-use rustix::fs::{AtFlags, CWD, Dir, FileType, Mode, OFlags, fstat, openat, statat};
+use rustix::fs::{AtFlags, CWD, Dir, FileType, Mode, OFlags, Stat, fstat, openat, statat};
 use rustix::io::Errno;
 
 use super::glob::Filter;
@@ -31,6 +35,8 @@ pub enum Unread {
     TooLarge,
     /// A symbolic link. Links are not followed.
     SymbolicLink,
+    /// A Git submodule. Its repository is not followed.
+    Submodule,
     /// Neither a file nor a directory: a socket, a device, a pipe.
     Special,
     /// The operating system refused, with its reason.
@@ -42,7 +48,7 @@ impl Unread {
     pub fn status(&self) -> &'static str {
         match self {
             Unread::TooLarge => "too-large",
-            Unread::SymbolicLink | Unread::Special => "unsupported",
+            Unread::SymbolicLink | Unread::Submodule | Unread::Special => "unsupported",
             Unread::Error(_) => "unreadable",
         }
     }
@@ -51,6 +57,7 @@ impl Unread {
         match self {
             Unread::TooLarge => "larger than the limit of the declaration".to_string(),
             Unread::SymbolicLink => "a symbolic link; links are not followed".to_string(),
+            Unread::Submodule => "a Git submodule; submodules are not followed".to_string(),
             Unread::Special => "not a regular file".to_string(),
             Unread::Error(message) => message.clone(),
         }
@@ -95,6 +102,7 @@ pub const MAX_DIRECTORY_DEPTH: usize = 256;
 /// are still to read, in reverse order.
 struct Level {
     directory: OwnedFd,
+    before: Option<Stat>,
     /// Relative to the root; empty for the root.
     path: String,
     pending: Vec<String>,
@@ -134,6 +142,79 @@ pub fn walk(
                 other => format!("cannot read the root: {other}"),
             }
         })?;
+    Ok(walk_open(directory, filter, max_file_bytes, visit))
+}
+
+/// Opens a scan root within its granted absolute directory. Each component
+/// is opened relative to its parent descriptor, starting at /. A link
+/// anywhere in the granted path or below it is refused. Intermediate
+/// directories need only be searchable. The root is opened for reading.
+pub fn open_root(base: &Path, root: &Path) -> Result<OwnedFd, String> {
+    if !base.is_absolute() || !root.starts_with(base) {
+        return Err("the root is not inside the granted directory".to_string());
+    }
+    let mut names = Vec::new();
+    for component in root.components().skip(1) {
+        match component {
+            Component::Normal(name) => names.push(name),
+            _ => return Err("the root is not a normalised path".to_string()),
+        }
+    }
+    let refused = |what: &Path, error: Errno| match error {
+        Errno::NOTDIR | Errno::LOOP => format!(
+            "{}: not a directory; a symbolic link is not followed",
+            what.display()
+        ),
+        other => format!("{}: {other}", what.display()),
+    };
+    let start = Path::new("/");
+    let Some((last, through)) = names.split_last() else {
+        return openat(CWD, start, open_flags() | OFlags::DIRECTORY, Mode::empty())
+            .map_err(|error| refused(start, error));
+    };
+    let searchable = OFlags::PATH | OFlags::DIRECTORY | OFlags::CLOEXEC;
+    let mut directory =
+        openat(CWD, start, searchable, Mode::empty()).map_err(|error| refused(start, error))?;
+    let mut path = start.to_path_buf();
+    for name in through {
+        path.push(name);
+        directory = openat(
+            &directory,
+            *name,
+            searchable | OFlags::NOFOLLOW,
+            Mode::empty(),
+        )
+        .map_err(|error| refused(&path, error))?;
+    }
+    path.push(last);
+    openat(
+        &directory,
+        *last,
+        open_flags() | OFlags::DIRECTORY,
+        Mode::empty(),
+    )
+    .map_err(|error| refused(&path, error))
+}
+
+/// Walks a directory that is open already, the way [`walk`] walks its root.
+pub fn walk_open(
+    directory: OwnedFd,
+    filter: &Filter,
+    max_file_bytes: u64,
+    visit: &mut dyn FnMut(Entry) -> Next,
+) -> Walk {
+    walk_open_until(directory, filter, max_file_bytes, &|| false, visit)
+}
+
+/// The index can stop enumeration even when the current directory has no
+/// selected files to give to the visitor.
+pub(crate) fn walk_open_until(
+    directory: OwnedFd,
+    filter: &Filter,
+    max_file_bytes: u64,
+    cancelled: &dyn Fn() -> bool,
+    visit: &mut dyn FnMut(Entry) -> Next,
+) -> Walk {
     let mut state = Walk {
         seen: 0,
         complete: true,
@@ -142,13 +223,24 @@ pub fn walk(
     let mut levels: Vec<Level> = Vec::new();
     let mut next = Some((directory, String::new()));
     loop {
+        if cancelled() {
+            return stopped(state);
+        }
         // A directory that was just opened: its files now, its directories
         // after them.
         if let Some((directory, path)) = next.take() {
-            let pending = match files(&directory, &path, filter, max_file_bytes, &mut state, visit)
-            {
+            let before = fstat(&directory).ok();
+            let pending = match files(
+                &directory,
+                &path,
+                filter,
+                max_file_bytes,
+                &mut state,
+                cancelled,
+                visit,
+            ) {
                 Ok(Some(directories)) => directories,
-                Ok(None) => return Ok(stopped(state)),
+                Ok(None) => return stopped(state),
                 Err(message) => {
                     state.complete = false;
                     state.problems.push(format!("{}: {message}", shown(&path)));
@@ -157,6 +249,7 @@ pub fn walk(
             };
             levels.push(Level {
                 directory,
+                before,
                 path,
                 pending,
             });
@@ -165,6 +258,21 @@ pub fn walk(
             break;
         };
         let Some(name) = level.pending.pop() else {
+            let stable = level.before.as_ref().is_some_and(|before| {
+                fstat(&level.directory).is_ok_and(|after| {
+                    before.st_mtime == after.st_mtime
+                        && before.st_mtime_nsec == after.st_mtime_nsec
+                        && before.st_ctime == after.st_ctime
+                        && before.st_ctime_nsec == after.st_ctime_nsec
+                })
+            });
+            if !stable {
+                state.complete = false;
+                state.problems.push(format!(
+                    "{}: directory changed or could not be verified during the walk",
+                    shown(&level.path)
+                ));
+            }
             levels.pop();
             continue;
         };
@@ -193,7 +301,7 @@ pub fn walk(
             }
         }
     }
-    Ok(state)
+    state
 }
 
 fn shown(path: &str) -> &str {
@@ -223,11 +331,15 @@ fn files(
     filter: &Filter,
     max_file_bytes: u64,
     state: &mut Walk,
+    cancelled: &dyn Fn() -> bool,
     visit: &mut dyn FnMut(Entry) -> Next,
 ) -> Result<Option<Vec<String>>, String> {
     let mut names = Vec::new();
     let mut unnamed = 0usize;
     for entry in Dir::read_from(directory).map_err(|e| e.to_string())? {
+        if cancelled() {
+            return Ok(None);
+        }
         let entry = entry.map_err(|e| e.to_string())?;
         match entry.file_name().to_str() {
             Ok("." | "..") => {}
@@ -245,6 +357,9 @@ fn files(
     names.sort_unstable_by(|a, b| a.0.cmp(&b.0));
     let mut directories = Vec::new();
     for (name, listed) in names {
+        if cancelled() {
+            return Ok(None);
+        }
         let entry_path = join(path, &name);
         // What the listing says an entry is decides only what is not even
         // opened: a link, a device, a pipe, a socket. What is opened is
@@ -254,6 +369,12 @@ fn files(
                 .map(|stat| FileType::from_raw_mode(stat.st_mode)),
             known => Ok(known),
         };
+        if let Err(error) = &listed {
+            // This entry could be a directory. Its unseen descendants
+            // cannot be treated as absent.
+            state.complete = false;
+            state.problems.push(format!("{entry_path}: {error}"));
+        }
         let content = match listed {
             Ok(FileType::Directory) => {
                 if !SKIPPED_DIRECTORIES.contains(&name.as_str()) {
@@ -574,5 +695,80 @@ mod tests {
         // A link to a directory is not a directory to walk.
         std::os::unix::fs::symlink(&root, root.join("self")).unwrap();
         assert!(walk(&root.join("self"), &filter, 10, &mut ignore).is_err());
+    }
+
+    fn walked(directory: OwnedFd) -> Vec<String> {
+        let mut found = Vec::new();
+        let walk = walk_open(directory, &Filter::default(), 1024, &mut |entry| {
+            found.push(entry.path);
+            Next::Continue
+        });
+        assert!(walk.complete, "{walk:?}");
+        found
+    }
+
+    #[test]
+    fn a_root_is_opened_from_its_base_and_never_through_a_link() {
+        let base = tree("open-root");
+        write(&base, "real/inner/file.txt", "inside");
+        let outside = tree("open-root-outside");
+        write(&outside, "inner/file.txt", "outside");
+        std::os::unix::fs::symlink(&outside, base.join("alias")).unwrap();
+
+        // The base itself, where the link is an entry that is not read, and
+        // a directory inside it.
+        assert_eq!(
+            walked(open_root(&base, &base).unwrap()),
+            ["alias", "real/inner/file.txt"]
+        );
+        assert_eq!(
+            walked(open_root(&base, &base.join("real/inner")).unwrap()),
+            ["file.txt"]
+        );
+        // A link below the base is no way anywhere: not as the root, and not
+        // on the way to it.
+        for root in ["alias", "alias/inner"] {
+            let error = open_root(&base, &base.join(root)).unwrap_err();
+            assert!(error.contains("a symbolic link is not followed"), "{error}");
+        }
+        // Nor is the base itself a link.
+        let error = open_root(&base.join("alias"), &base.join("alias/inner")).unwrap_err();
+        assert!(error.contains("a symbolic link is not followed"), "{error}");
+        // A link in an ancestor of the granted directory is refused too.
+        let above = base.with_file_name("open-root-above");
+        let _ = fs::remove_file(&above);
+        std::os::unix::fs::symlink(&base, &above).unwrap();
+        let error = open_root(&above.join("real"), &above.join("real/inner")).unwrap_err();
+        assert!(error.contains("a symbolic link is not followed"), "{error}");
+        // The directories on the way to the root are only looked through.
+        fs::set_permissions(base.join("real"), fs::Permissions::from_mode(0o111)).unwrap();
+        let through = open_root(&base, &base.join("real/inner")).map(walked);
+        let listed = open_root(&base, &base.join("real"));
+        fs::set_permissions(base.join("real"), fs::Permissions::from_mode(0o755)).unwrap();
+        assert_eq!(through.unwrap(), ["file.txt"]);
+        assert!(listed.is_err());
+        // A root that is not inside the base, or not there, is refused.
+        assert!(open_root(&base.join("real"), &base).is_err());
+        assert!(open_root(&base, &base.join("missing")).is_err());
+        assert!(open_root(&base, &base.join("real/inner/file.txt")).is_err());
+    }
+
+    #[test]
+    fn additions_during_listing_make_coverage_incomplete() {
+        let base = tree("changed-directory");
+        write(&base, "before.txt", "before");
+        let walk = walk(&base, &Filter::default(), 100, &mut |entry| {
+            assert_eq!(entry.path, "before.txt");
+            write(&base, "after.txt", "after");
+            Next::Continue
+        })
+        .unwrap();
+        assert_eq!(walk.seen, 1);
+        assert!(!walk.complete);
+        assert!(
+            walk.problems
+                .iter()
+                .any(|message| message.contains("directory changed"))
+        );
     }
 }

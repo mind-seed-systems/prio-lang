@@ -4,8 +4,9 @@ pub mod agent;
 pub mod core;
 pub mod db;
 pub mod github;
+pub mod index;
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 
@@ -28,6 +29,10 @@ pub struct Context<'a> {
     /// module in the middle of something long gives it up and fails the call
     /// with the kind `cancelled`.
     pub cancel: &'a Arc<AtomicBool>,
+    /// The document the program was built from, when the host knows it: an
+    /// absolute path with every symbolic link resolved. It comes from the
+    /// person who started the run, never from the program.
+    pub document: Option<&'a Path>,
 }
 
 /// The functions of one namespace of the host interface.

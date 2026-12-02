@@ -39,7 +39,8 @@ use serde_json::{Value as Json, json};
 use sha2::{Digest, Sha256};
 
 pub use convert::{
-    Param, check_columns, column_names, row_to_json, rows_to_json, to_param, to_params, type_name,
+    Param, check_columns, check_data, column_names, row_to_json, rows_to_json, to_param, to_params,
+    type_name,
 };
 
 use super::core::sha256_hex;
@@ -279,8 +280,8 @@ fn watch(shared: &(Mutex<Watch>, Condvar), token: &CancelToken) {
     }
 }
 
-/// What went wrong in a piece of work on a connection.
-enum Failure {
+/// What went wrong in a piece of work on a session.
+pub enum Failure {
     /// The client or the server reported it.
     Server(postgres::Error),
     /// The host decided it.
@@ -300,19 +301,20 @@ impl From<HostError> for Failure {
 }
 
 /// One step of a migration set.
-struct Step<'a> {
-    version: i32,
-    name: &'a str,
-    sql: &'a str,
+pub struct MigrationStep<'a> {
+    pub version: i32,
+    pub name: &'a str,
+    pub sql: &'a str,
 }
 
 fn bad_migration(message: String) -> HostError {
     HostError::new("db.bad_migration", message)
 }
 
-/// Reads the steps of `db.migrate`: records `{version, name, sql}` whose
-/// versions count from 1 without gaps.
-fn read_steps(list: &[Json]) -> Result<Vec<Step<'_>>, HostError> {
+/// Reads the steps of a migration set in the form `db.migrate` takes them:
+/// records `{version, name, sql}` whose versions count from 1 without gaps,
+/// none of which opens or ends a transaction.
+pub fn read_steps(list: &[Json]) -> Result<Vec<MigrationStep<'_>>, HostError> {
     let mut steps = Vec::with_capacity(list.len());
     for (index, item) in list.iter().enumerate() {
         let expected = index + 1;
@@ -358,7 +360,7 @@ fn read_steps(list: &[Json]) -> Result<Vec<Step<'_>>, HostError> {
             .with("version", version)
             .with("statement", keyword));
         }
-        steps.push(Step { version, name, sql });
+        steps.push(MigrationStep { version, name, sql });
     }
     Ok(steps)
 }
@@ -463,23 +465,53 @@ fn ensure_migrations_table(client: &mut Client) -> Result<(), Failure> {
     }
 }
 
-/// One open connection of a run.
-struct Connection {
-    /// The name the program connected by.
-    name: String,
+/// A session with a server: a client, and the thread that cancels its
+/// statement when the run is cancelled. Each connection a program opens is
+/// one, and the index, which is the host's own database, has one too.
+pub struct Session {
     client: Client,
     watcher: Watcher,
-    /// A transaction begun with `db.begin` has not ended.
-    in_transaction: bool,
-    /// The connection can no longer be used. Its transaction, if it had
-    /// one, is gone with it.
+    /// The session can no longer be used. Its transaction, if it had one,
+    /// is gone with it.
     lost: bool,
 }
 
-impl Connection {
-    /// What a failed client call means for the connection and for the
-    /// program.
-    fn failure(&mut self, error: &postgres::Error, cancel: &AtomicBool) -> HostError {
+impl Session {
+    /// Opens a session for a configured connection. A failure is
+    /// `db.unavailable`.
+    pub fn open(config: &ConnectionConfig) -> Result<Session, HostError> {
+        let client = open_client(config)?;
+        let watcher = Watcher::start(client.cancel_token()).map_err(|error| {
+            HostError::new(
+                "db.unavailable",
+                format!("cannot watch the connection for cancellation: {error}"),
+            )
+            .retryable()
+        })?;
+        Ok(Session {
+            client,
+            watcher,
+            lost: false,
+        })
+    }
+
+    /// Whether the session can no longer be used: the server ended it, or it
+    /// cannot be talked to any more.
+    pub fn is_lost(&self) -> bool {
+        self.lost
+    }
+
+    /// The client, for work that a cancellation of the run does not
+    /// interrupt. What a failure of that work means is [`Session::failure`]'s
+    /// to say.
+    pub fn client(&mut self) -> &mut Client {
+        &mut self.client
+    }
+
+    /// What a failed client call means for the session and for the caller.
+    /// The session is lost when the failure ended it. A statement that was
+    /// cancelled because the run was is `cancelled`.
+    pub fn failure(&mut self, error: &postgres::Error, cancel: &AtomicBool) -> HostError {
         let fatal = match error.as_db_error() {
             // The server ends the session after an error of these severities.
             Some(server) => match server.parsed_severity() {
@@ -494,16 +526,11 @@ impl Connection {
         if error.code() == Some(&SqlState::QUERY_CANCELED) && cancel.load(Ordering::SeqCst) {
             return cancelled();
         }
-        let mut host = error_from(error);
-        if self.lost {
-            host.message
-                .push_str("; the connection is closed, open a new one with db.connect");
-        }
-        host
+        error_from(error)
     }
 
     /// Does work that a cancellation of the run may interrupt.
-    fn run<T>(
+    pub fn run<T>(
         &mut self,
         cancel: &Arc<AtomicBool>,
         work: impl FnOnce(&mut Client) -> Result<T, Failure>,
@@ -538,115 +565,24 @@ impl Connection {
     }
 
     /// Makes sure no transaction is left open: by rolling back, or, when
-    /// that cannot be done, by giving the connection up. The server ends the
-    /// transaction of a connection that closes.
-    fn end_transaction(&mut self) {
+    /// that cannot be done, by giving the session up. The server ends the
+    /// transaction of a session that closes.
+    pub fn end_transaction(&mut self) {
         if !self.lost && self.rollback().is_err() {
             self.lost = true;
         }
     }
 
-    fn query(
-        &mut self,
-        cancel: &Arc<AtomicBool>,
-        sql: &str,
-        params: &[Json],
-    ) -> Result<Json, HostError> {
-        check_statement(sql)?;
-        self.run(cancel, |client| query_in(client, sql, params))
-    }
-
-    fn exec(
-        &mut self,
-        cancel: &Arc<AtomicBool>,
-        sql: &str,
-        params: &[Json],
-    ) -> Result<u64, HostError> {
-        check_statement(sql)?;
-        self.run(cancel, |client| execute_in(client, sql, params))
-    }
-
-    fn begin(&mut self, cancel: &Arc<AtomicBool>) -> Result<(), HostError> {
-        if self.in_transaction {
-            return Err(HostError::new(
-                "db.transaction_open",
-                "the connection has a transaction open already; a connection has one at a time",
-            ));
-        }
-        // Nothing is begun for a run that is cancelled already.
-        if cancel.load(Ordering::SeqCst) {
-            return Err(cancelled());
-        }
-        match self.run(cancel, |client| Ok(client.batch_execute("BEGIN")?)) {
-            Ok(()) => {
-                self.in_transaction = true;
-                Ok(())
-            }
-            Err(error) => {
-                self.end_transaction();
-                Err(error)
-            }
-        }
-    }
-
-    fn commit(&mut self, cancel: &Arc<AtomicBool>) -> Result<(), HostError> {
-        if !self.in_transaction {
-            return Err(no_transaction());
-        }
-        // A cancelled run commits nothing more. Its transaction stays open
-        // until the program rolls it back or the run ends.
-        if cancel.load(Ordering::SeqCst) {
-            return Err(cancelled());
-        }
-        // PostgreSQL answers COMMIT in a failed transaction by rolling back,
-        // and reports success. A statement in front of the COMMIT fails in
-        // such a transaction and keeps the COMMIT from being reached, so a
-        // commit that could not happen is an error here.
-        let committed = self.run(cancel, |client| {
-            Ok(client.batch_execute("SELECT 1; COMMIT")?)
-        });
-        // Committed or not, the transaction is over.
-        self.in_transaction = false;
-        let Err(mut error) = committed else {
-            return Ok(());
-        };
-        if self.lost {
-            error.retryable = false;
-            error.message.push_str(
-                "; this happened while committing, so it is not known whether the transaction was committed",
-            );
-            return Err(error.with("outcome", "unknown"));
-        }
-        self.end_transaction();
-        Err(error)
-    }
-
-    fn roll_back(&mut self, cancel: &Arc<AtomicBool>) -> Result<(), HostError> {
-        if !self.in_transaction {
-            return Err(no_transaction());
-        }
-        self.in_transaction = false;
-        self.rollback().map_err(|error| {
-            let host = self.failure(&error, cancel);
-            // A connection that cannot roll back is given up; that ends the
-            // transaction too.
-            self.lost = true;
-            host
-        })
-    }
-
-    fn migrate(
+    /// Applies the steps of a migration set that are not applied yet, each
+    /// in a transaction of its own, and returns `{applied, current}`. The
+    /// session must have no transaction open. See `db.migrate` in the host
+    /// interface.
+    pub fn migrate(
         &mut self,
         cancel: &Arc<AtomicBool>,
         set: &str,
-        steps: &[Step<'_>],
+        steps: &[MigrationStep<'_>],
     ) -> Result<Json, HostError> {
-        if self.in_transaction {
-            return Err(HostError::new(
-                "db.transaction_open",
-                "each migration step runs in a transaction of its own; commit or roll back the open transaction first",
-            ));
-        }
         self.run(cancel, ensure_migrations_table)?;
         let mut recorded = self.run(cancel, |client| {
             let mut recorded = BTreeMap::new();
@@ -706,7 +642,7 @@ impl Connection {
         &mut self,
         cancel: &Arc<AtomicBool>,
         set: &str,
-        step: &Step<'_>,
+        step: &MigrationStep<'_>,
         checksum: &str,
     ) -> Result<Option<String>, HostError> {
         check_text(step.sql)?;
@@ -750,11 +686,153 @@ impl Connection {
         }
         outcome
     }
+}
+
+/// One open connection of a run: a session that a program opened by the
+/// name of a configured connection.
+struct Connection {
+    /// The name the program connected by.
+    name: String,
+    session: Session,
+    /// A transaction begun with `db.begin` has not ended.
+    in_transaction: bool,
+}
+
+impl Connection {
+    /// An error as the program sees it: when the connection is gone, the
+    /// message says what to do.
+    fn told(&self, mut error: HostError) -> HostError {
+        if self.session.lost && error.kind != "cancelled" {
+            error
+                .message
+                .push_str("; the connection is closed, open a new one with db.connect");
+        }
+        error
+    }
+
+    /// Does work that a cancellation of the run may interrupt.
+    fn run<T>(
+        &mut self,
+        cancel: &Arc<AtomicBool>,
+        work: impl FnOnce(&mut Client) -> Result<T, Failure>,
+    ) -> Result<T, HostError> {
+        let result = self.session.run(cancel, work);
+        result.map_err(|error| self.told(error))
+    }
+
+    fn query(
+        &mut self,
+        cancel: &Arc<AtomicBool>,
+        sql: &str,
+        params: &[Json],
+    ) -> Result<Json, HostError> {
+        check_statement(sql)?;
+        self.run(cancel, |client| query_in(client, sql, params))
+    }
+
+    fn exec(
+        &mut self,
+        cancel: &Arc<AtomicBool>,
+        sql: &str,
+        params: &[Json],
+    ) -> Result<u64, HostError> {
+        check_statement(sql)?;
+        self.run(cancel, |client| execute_in(client, sql, params))
+    }
+
+    fn begin(&mut self, cancel: &Arc<AtomicBool>) -> Result<(), HostError> {
+        if self.in_transaction {
+            return Err(HostError::new(
+                "db.transaction_open",
+                "the connection has a transaction open already; a connection has one at a time",
+            ));
+        }
+        // Nothing is begun for a run that is cancelled already.
+        if cancel.load(Ordering::SeqCst) {
+            return Err(cancelled());
+        }
+        match self.run(cancel, |client| Ok(client.batch_execute("BEGIN")?)) {
+            Ok(()) => {
+                self.in_transaction = true;
+                Ok(())
+            }
+            Err(error) => {
+                self.session.end_transaction();
+                Err(error)
+            }
+        }
+    }
+
+    fn commit(&mut self, cancel: &Arc<AtomicBool>) -> Result<(), HostError> {
+        if !self.in_transaction {
+            return Err(no_transaction());
+        }
+        // A cancelled run commits nothing more. Its transaction stays open
+        // until the program rolls it back or the run ends.
+        if cancel.load(Ordering::SeqCst) {
+            return Err(cancelled());
+        }
+        // PostgreSQL answers COMMIT in a failed transaction by rolling back,
+        // and reports success. A statement in front of the COMMIT fails in
+        // such a transaction and keeps the COMMIT from being reached, so a
+        // commit that could not happen is an error here.
+        let committed = self.run(cancel, |client| {
+            Ok(client.batch_execute("SELECT 1; COMMIT")?)
+        });
+        // Committed or not, the transaction is over.
+        self.in_transaction = false;
+        let Err(mut error) = committed else {
+            return Ok(());
+        };
+        if self.session.lost {
+            error.retryable = false;
+            error.message.push_str(
+                "; this happened while committing, so it is not known whether the transaction was committed",
+            );
+            return Err(error.with("outcome", "unknown"));
+        }
+        self.session.end_transaction();
+        Err(error)
+    }
+
+    fn roll_back(&mut self, cancel: &Arc<AtomicBool>) -> Result<(), HostError> {
+        if !self.in_transaction {
+            return Err(no_transaction());
+        }
+        self.in_transaction = false;
+        match self.session.rollback() {
+            Ok(()) => Ok(()),
+            Err(error) => {
+                let host = self.session.failure(&error, cancel);
+                let host = self.told(host);
+                // A connection that cannot roll back is given up; that ends
+                // the transaction too.
+                self.session.lost = true;
+                Err(host)
+            }
+        }
+    }
+
+    fn migrate(
+        &mut self,
+        cancel: &Arc<AtomicBool>,
+        set: &str,
+        steps: &[MigrationStep<'_>],
+    ) -> Result<Json, HostError> {
+        if self.in_transaction {
+            return Err(HostError::new(
+                "db.transaction_open",
+                "each migration step runs in a transaction of its own; commit or roll back the open transaction first",
+            ));
+        }
+        let result = self.session.migrate(cancel, set, steps);
+        result.map_err(|error| self.told(error))
+    }
 
     /// Rolls back an open transaction and closes the connection.
     fn close(mut self) {
-        if self.in_transaction && !self.lost {
-            let _ = self.rollback();
+        if self.in_transaction && !self.session.lost {
+            let _ = self.session.rollback();
         }
     }
 }
@@ -824,24 +902,15 @@ impl Db {
         if context.cancel.load(Ordering::SeqCst) {
             return Err(cancelled());
         }
-        let client = open_client(config).map_err(|error| error.with("connection", name))?;
-        let watcher = Watcher::start(client.cancel_token()).map_err(|error| {
-            HostError::new(
-                "db.unavailable",
-                format!("cannot watch the connection for cancellation: {error}"),
-            )
-            .retryable()
-        })?;
+        let session = Session::open(config).map_err(|error| error.with("connection", name))?;
         let id = self.next_handle;
         self.next_handle += 1;
         self.open.insert(
             id,
             Connection {
                 name: name.to_string(),
-                client,
-                watcher,
+                session,
                 in_transaction: false,
-                lost: false,
             },
         );
         Ok(vec![
@@ -898,7 +967,7 @@ impl Db {
             _ => Ok(Vec::new()),
         };
         let closing = function == "db.close";
-        let lost = connection.lost;
+        let lost = connection.session.lost;
         let is_open = connection.in_transaction && !lost && !closing;
         // The count of open transactions follows the connection, whatever
         // ended the transaction: a commit, a rollback, a failed commit, the

@@ -1,0 +1,60 @@
+# Persistent index
+
+prio: 0.1
+namespace: example.indexing.persistent
+
+## schema Request
+action: string
+
+## schema Guide
+title: string
+
+## record guide.lantern : Guide
+title: Lantern care
+
+## index notes
+source: fs
+root: ./sample
+include: [**/*.md]
+extract: [text, markdown]
+
+## subagent library
+version: 0.1.0
+purpose: Apply declarations, scan, query and rebuild a synthetic library.
+entry: main
+input: Request
+capabilities:
+- index.write
+- index.read
+- fs.read:./sample
+
+## script main
+```lua
+function main(input)
+  if input.action == "populate" then
+    local applied = index.apply()
+    local scan = index.scan("notes")
+    return {applied = applied, scan = scan}
+  end
+
+  if input.action == "query" then
+    local matches = index.search("lantern", {source = "notes", limit = 5})
+    local document = nil
+    if matches[1] then
+      document = index.read("notes", matches[1].path)
+    end
+    return {
+      matches = matches,
+      document = document,
+      headings = index.extracts({source = "notes", kind = "heading"}),
+      records = index.records({namespace = "example.indexing.persistent"}),
+    }
+  end
+
+  if input.action == "rebuild" then
+    return index.rebuild({source = "notes"})
+  end
+
+  error("action must be populate, query or rebuild")
+end
+```

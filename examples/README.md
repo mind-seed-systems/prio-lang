@@ -14,7 +14,7 @@ cargo build --locked -p prio-cli
 ./target/debug/prio run examples/fundamentals/arithmetic.prio --input '{"dividend":17,"divisor":5}' --report target/example-report.json
 ```
 
-The returned value is included in a run report when requested; programs need not print it. [cases.json](cases.json) holds typed input and expected first return values for offline examples. CI checks every example recursively and compiles/runs the offline cases without external credentials or grants. Data documents are checked, not executed. CI also runs the host examples with a fixed clock and scratch output, the database examples with a throwaway local PostgreSQL server, and the GitHub and agent examples with recorded synthetic adapters. The prerequisites for running those examples manually are below. No index scanning is implied by a declaration: the store and `index.*` execution are not yet implemented in this revision (see [indexing status](../docs/indexing.md#status-of-this-revision)).
+The returned value is included in a run report when requested; programs need not print it. [cases.json](cases.json) holds typed input and expected first return values for offline examples. CI checks every example recursively and compiles/runs the offline cases without external credentials or grants. Data documents are checked, not executed. CI also runs the host examples with a fixed clock and scratch output, the database examples with a throwaway local PostgreSQL server, and the GitHub and agent examples with recorded synthetic adapters. The prerequisites for running those examples manually are below. The [persistent index example](#persistent-index) scans a synthetic corpus through a compiled program.
 
 Each example uses a distinct namespace; schemas and references are document-local. Examples are not production implementations: bounded synthetic inputs are intentional. See the [document specification](../docs/spec/document.md), [script specification](../docs/spec/script.md) and [host interface](../docs/spec/host-interface.md) for normative semantics.
 
@@ -44,6 +44,7 @@ Each example uses a distinct namespace; schemas and references are document-loca
 | [Structured configuration declaration](indexing/structured-config.prio) | Select JSON, YAML and TOML with a bounded file size. | Data |
 | [Prio corpus declaration](indexing/prio-corpus.prio) | Describe indexing Prio documents without executing their scripts. | Data |
 | [GitHub work declaration](indexing/github-work.prio) | Describe a fictional repository's work evidence without making network calls. | Data |
+| [Persistent index](indexing/persistent.prio) | Apply a checked record, scan Markdown, search and rebuild across separate runs. | Configured disposable PostgreSQL |
 
 ### Fundamentals
 
@@ -123,6 +124,52 @@ Each example uses a distinct namespace; schemas and references are document-loca
 | [GitHub evidence read](integrations/github-read.prio) | Read an explicitly authorized fictional repository's open work without writing. | Scripted GitHub transport only |
 | [Subagent discovery](integrations/agent-discovery.prio) | List known contracts via the host adapter, not an ambient agent registry. | Recorded agent adapter |
 | [Subagent invocation](integrations/agent-invocation.prio) | Invoke one explicitly named synthetic worker through the host adapter. | Recorded agent adapter |
+
+## Persistent index
+
+Run the following from the repository root in `nix develop`, as a regular
+user, after building the CLI as shown above. The temporary server listens
+on a local socket. The three runs use the same
+[host configuration](../docs/host-configuration.md#the-index).
+
+```sh
+demo=$(mktemp -d /tmp/prio-index.XXXXXXXX)
+initdb --auth-local=peer --auth-host=reject -D "$demo/db"
+pg_ctl -D "$demo/db" -l "$demo/postgres.log" \
+  -o "-c listen_addresses= -k $demo" -w start
+createdb --host="$demo" --port=5432 --username="$(id -un)" knowledge
+cat > "$demo/host.toml" <<EOF
+[connections.knowledge]
+url = "host=$demo dbname=knowledge"
+
+[index]
+connection = "knowledge"
+EOF
+
+./target/debug/prio run examples/indexing/persistent.prio \
+  --config "$demo/host.toml" --input '{"action":"populate"}' \
+  --grant index.write --grant "fs.read:$PWD/examples/indexing/sample" \
+  --out-dir "$demo/build" --report "$demo/populate.json"
+./target/debug/prio run examples/indexing/persistent.prio \
+  --config "$demo/host.toml" --input '{"action":"query"}' \
+  --grant index.read --out-dir "$demo/build" --report "$demo/query.json"
+./target/debug/prio run examples/indexing/persistent.prio \
+  --config "$demo/host.toml" --input '{"action":"rebuild"}' \
+  --grant index.write --out-dir "$demo/build" --report "$demo/rebuild.json"
+
+cat "$demo/populate.json" "$demo/query.json" "$demo/rebuild.json"
+pg_ctl -D "$demo/db" -w stop
+```
+
+The first run applies `guide.lantern` and finds `lantern.md`. The query
+returns the stored record, the Markdown heading and the search hit with its
+text. Rebuild uses stored content and needs only `index.write`. Running the
+populate command again with the same input reports no record changes and
+one unchanged file. The contract's `fs.read:./sample` request is relative to
+the program document. A command-line grant is relative to the shell's
+working directory, so the example uses an absolute grant. `prio run` reports
+the requests outside each run's grants. Each action uses only the grants
+shown for that command.
 
 ## Host and integration prerequisites
 

@@ -10,6 +10,7 @@
 //!   sent.
 
 use std::collections::HashSet;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use prio_lang::diag::printable;
 use serde_json::{Value as Json, json};
@@ -20,7 +21,7 @@ use crate::error::{HostError, arg_str, bad_argument};
 use crate::modules::Context;
 
 /// Items asked for per page: the most GitHub gives.
-const PER_PAGE: usize = 100;
+pub(super) const PER_PAGE: usize = 100;
 
 /// Pages after which a listing is taken to be broken rather than long.
 const MAX_PAGES: usize = 1_000;
@@ -62,6 +63,13 @@ pub(super) fn unexpected(doing: &str, problem: &str) -> HostError {
         "github.error",
         format!("{doing}: GitHub's answer was not understood: {problem}"),
     )
+}
+
+pub(super) fn check_cancelled(cancel: Option<&AtomicBool>) -> Result<(), HostError> {
+    if cancel.is_some_and(|cancel| cancel.load(Ordering::Relaxed)) {
+        return Err(HostError::new("cancelled", "the GitHub scan was cancelled"));
+    }
+    Ok(())
 }
 
 /// GitHub answered with something of another repository. It does that for a
@@ -225,7 +233,7 @@ fn decode_component(text: &str) -> Option<String> {
 }
 
 /// A query from names and values. The names are the host's own.
-fn query(pairs: &[(&str, &str)]) -> String {
+pub(super) fn query(pairs: &[(&str, &str)]) -> String {
     pairs
         .iter()
         .map(|(name, value)| format!("{name}={}", encode_component(value)))
@@ -388,7 +396,11 @@ impl GitHub {
     }
 
     /// Reads a repository and makes sure that the answer is about it.
-    fn read_repository(&mut self, repo: &Repo<'_>, doing: &str) -> Result<Json, HostError> {
+    pub(super) fn read_repository(
+        &mut self,
+        repo: &Repo<'_>,
+        doing: &str,
+    ) -> Result<Json, HostError> {
         let raw = self.get(&repo.api(), doing)?;
         match raw.get("full_name").and_then(Json::as_str) {
             Some(named) if named.eq_ignore_ascii_case(repo.full) => {
@@ -417,16 +429,18 @@ impl GitHub {
 
     /// Reads a listing page by page. `visit` receives each page's document
     /// and says whether to go on.
-    fn walk(
+    pub(super) fn walk_cancellable(
         &mut self,
         path: &str,
         first_query: &str,
         doing: &str,
+        cancel: Option<&AtomicBool>,
         visit: &mut dyn FnMut(Json) -> Result<bool, HostError>,
     ) -> Result<(), HostError> {
         let mut query = first_query.to_string();
         let mut requested: HashSet<String> = HashSet::new();
         for _ in 0..MAX_PAGES {
+            check_cancelled(cancel)?;
             if !requested.insert(query.clone()) {
                 return Err(unexpected(
                     doing,
@@ -442,6 +456,7 @@ impl GitHub {
                 ));
             }
             let response = self.ask("GET", &page, None, doing)?;
+            check_cancelled(cancel)?;
             if response.status != 200 {
                 return Err(status_error(&response, doing));
             }
@@ -469,22 +484,38 @@ impl GitHub {
         doing: &str,
         shape: &mut dyn FnMut(&Json) -> Shaped,
     ) -> Result<Vec<Json>, HostError> {
+        let mut distinct = Distinct::default();
+        self.list_pages(path, pairs, doing, None, &mut |item| {
+            if let Some((identity, record)) = shape(item)? {
+                distinct.add(identity, record);
+            }
+            Ok(())
+        })?;
+        Ok(distinct.records)
+    }
+
+    /// Visits the items of each page, retaining successful visits even when
+    /// the provider cannot finish the listing.
+    pub(super) fn list_pages(
+        &mut self,
+        path: &str,
+        pairs: &[(&str, &str)],
+        doing: &str,
+        cancel: Option<&AtomicBool>,
+        visit: &mut dyn FnMut(&Json) -> Result<(), HostError>,
+    ) -> Result<(), HostError> {
         let per_page = PER_PAGE.to_string();
         let mut pairs: Vec<(&str, &str)> = pairs.to_vec();
         pairs.push(("per_page", &per_page));
-        let mut distinct = Distinct::default();
-        self.walk(path, &query(&pairs), doing, &mut |page| {
+        self.walk_cancellable(path, &query(&pairs), doing, cancel, &mut |page| {
             let Json::Array(items) = page else {
                 return Err(unexpected(doing, "a page of the listing is not a list"));
             };
             for item in &items {
-                if let Some((identity, record)) = shape(item)? {
-                    distinct.add(identity, record);
-                }
+                visit(item)?;
             }
             Ok(true)
-        })?;
-        Ok(distinct.records)
+        })
     }
 
     /// Asks the GraphQL API. Returns the `data` of the answer; an answer
@@ -537,10 +568,33 @@ impl GitHub {
         context
             .authority
             .require("github.read", Some(&format!("{owner}/*")))?;
+        let (records, outcome) = self.owner_repositories(owner, None);
+        outcome.map(|()| Json::Array(records))
+    }
+
+    /// Returns the repositories actually seen and whether discovery ended.
+    /// The public reader returns records only when discovery succeeds.
+    pub(super) fn owner_repositories(
+        &mut self,
+        owner: &str,
+        cancel: Option<&AtomicBool>,
+    ) -> (Vec<Json>, Result<(), HostError>) {
+        let mut distinct = Distinct::default();
+        let outcome = self.discover_repositories(owner, cancel, &mut distinct);
+        (distinct.records, outcome)
+    }
+
+    fn discover_repositories(
+        &mut self,
+        owner: &str,
+        cancel: Option<&AtomicBool>,
+        distinct: &mut Distinct,
+    ) -> Result<(), HostError> {
         let doing = format!("listing the repositories of {owner}");
         // An organisation and a user account are listed in different ways,
         // so the account says first what it is, and that it is the one asked
         // for.
+        check_cancelled(cancel)?;
         let account = self.get(&format!("/users/{owner}"), &doing)?;
         match account.get("login").and_then(Json::as_str) {
             Some(login) if login.eq_ignore_ascii_case(owner) => {}
@@ -558,10 +612,9 @@ impl GitHub {
             }
         };
         // Whether a repository is the owner's, going by its name.
-        let owned = |record: &Json| {
-            record["full_name"]
-                .as_str()
-                .and_then(|full| full.split_once('/'))
+        let owned = |full_name: &str| {
+            full_name
+                .split_once('/')
                 .is_some_and(|(account, _)| account.eq_ignore_ascii_case(owner))
         };
         let ordered = [("sort", "full_name"), ("direction", "asc")];
@@ -569,26 +622,33 @@ impl GitHub {
         // that GitHub answered for another account.
         let mut listed = |item: &Json| {
             let record = repository(item, &doing)?;
-            if owned(&record) {
-                keep("full_name", record)
+            let name = need_text(&record, "full_name", &doing)?;
+            if owned(name) {
+                distinct.add(name.to_ascii_lowercase(), record);
+                Ok(())
             } else {
                 Err(moved(&doing))
             }
         };
         if organisation {
             let pairs = [[("type", "all")].as_slice(), &ordered].concat();
-            let records =
-                self.listing(&format!("/orgs/{owner}/repos"), &pairs, &doing, &mut listed)?;
-            return Ok(Json::Array(records));
+            return self.list_pages(
+                &format!("/orgs/{owner}/repos"),
+                &pairs,
+                &doing,
+                cancel,
+                &mut listed,
+            );
         }
         // What GitHub lists for a user account is its public repositories.
         // The private ones the host may see are among those the host's own
         // account has access to; both listings together are everything.
         let pairs = [[("type", "owner")].as_slice(), &ordered].concat();
-        let records = self.listing(
+        self.list_pages(
             &format!("/users/{owner}/repos"),
             &pairs,
             &doing,
+            cancel,
             &mut listed,
         )?;
         let pairs = [
@@ -603,24 +663,20 @@ impl GitHub {
         // From everything the host's account has access to, the owner's.
         let mut picked = |item: &Json| {
             let record = repository(item, &doing)?;
-            if owned(&record) {
-                keep("full_name", record)
-            } else {
-                Ok(None)
+            let name = need_text(&record, "full_name", &doing)?;
+            if owned(name) {
+                distinct.add(name.to_ascii_lowercase(), record);
             }
+            Ok(())
         };
-        let private = self.listing("/user/repos", &pairs, &doing, &mut picked)?;
-        let mut distinct = Distinct::default();
-        for record in records.into_iter().chain(private) {
-            distinct.add(record["full_name"].to_string(), record);
-        }
+        self.list_pages("/user/repos", &pairs, &doing, cancel, &mut picked)?;
         distinct.records.sort_by_cached_key(|record| {
             record["full_name"]
                 .as_str()
                 .unwrap_or_default()
                 .to_ascii_lowercase()
         });
-        Ok(Json::Array(distinct.records))
+        Ok(())
     }
 
     pub(super) fn repo(&mut self, args: &[Json], context: &Context<'_>) -> Result<Json, HostError> {
@@ -742,16 +798,7 @@ impl GitHub {
             &format!("{}/branches", repo.api()),
             &[],
             &doing,
-            &mut |item| {
-                keep(
-                    "name",
-                    json!({
-                        "name": need_text(item, "name", &doing)?,
-                        "sha": item.get("commit").map(|commit| text(commit, "sha")),
-                        "protected": flag(item, "protected"),
-                    }),
-                )
-            },
+            &mut |item| keep("name", branch(item, &doing)?),
         )?;
         Ok(Json::Array(records))
     }
@@ -775,10 +822,11 @@ impl GitHub {
         pairs.push(("per_page", &per_page));
         let mut distinct = Distinct::default();
         let mut total: Option<u64> = None;
-        self.walk(
+        self.walk_cancellable(
             &format!("{}/actions/runs", repo.api()),
             &query(&pairs),
             &doing,
+            None,
             &mut |page| {
                 let Some(items) = page.get("workflow_runs").and_then(Json::as_array) else {
                     return Err(unexpected(&doing, "a page of the listing holds no runs"));
@@ -835,13 +883,7 @@ impl GitHub {
             &mut |item| {
                 Ok(Some((
                     need_integer(item, "id", &doing)?.to_string(),
-                    json!({
-                        "tag": need_text(item, "tag_name", &doing)?,
-                        "name": text(item, "name"),
-                        "draft": flag(item, "draft"),
-                        "prerelease": flag(item, "prerelease"),
-                        "published_at": text(item, "published_at"),
-                    }),
+                    release(item, &doing)?,
                 )))
             },
         )?;
@@ -861,19 +903,7 @@ impl GitHub {
             &format!("{}/milestones", repo.api()),
             &[("state", "all")],
             &doing,
-            &mut |item| {
-                keep(
-                    "number",
-                    json!({
-                        "number": need_integer(item, "number", &doing)?,
-                        "title": text(item, "title"),
-                        "state": text(item, "state"),
-                        "open_issues": integer(item, "open_issues"),
-                        "closed_issues": integer(item, "closed_issues"),
-                        "due_on": text(item, "due_on"),
-                    }),
-                )
-            },
+            &mut |item| keep("number", milestone(item, &doing)?),
         )?;
         Ok(Json::Array(records))
     }
@@ -1181,7 +1211,7 @@ fragment page on ProjectV2Connection {
 
 // ----- records ------------------------------------------------------------
 
-fn text(raw: &Json, key: &str) -> Json {
+pub(super) fn text(raw: &Json, key: &str) -> Json {
     raw.get(key)
         .filter(|value| value.is_string())
         .cloned()
@@ -1202,13 +1232,13 @@ fn integer(raw: &Json, key: &str) -> Json {
         .unwrap_or(Json::Null)
 }
 
-fn need_text<'a>(raw: &'a Json, key: &str, doing: &str) -> Result<&'a str, HostError> {
+pub(super) fn need_text<'a>(raw: &'a Json, key: &str, doing: &str) -> Result<&'a str, HostError> {
     raw.get(key)
         .and_then(Json::as_str)
         .ok_or_else(|| unexpected(doing, &format!("an item has no '{key}'")))
 }
 
-fn need_integer(raw: &Json, key: &str, doing: &str) -> Result<i64, HostError> {
+pub(super) fn need_integer(raw: &Json, key: &str, doing: &str) -> Result<i64, HostError> {
     raw.get(key)
         .and_then(Json::as_i64)
         .ok_or_else(|| unexpected(doing, &format!("an item has no '{key}'")))
@@ -1272,7 +1302,7 @@ fn repository(raw: &Json, doing: &str) -> Result<Json, HostError> {
     }))
 }
 
-fn issue(raw: &Json, doing: &str) -> Result<Json, HostError> {
+pub(super) fn issue(raw: &Json, doing: &str) -> Result<Json, HostError> {
     Ok(json!({
         "number": need_integer(raw, "number", doing)?,
         "title": text(raw, "title"),
@@ -1299,7 +1329,7 @@ fn comment(raw: &Json, doing: &str) -> Result<Json, HostError> {
     }))
 }
 
-fn pull(raw: &Json, doing: &str) -> Result<Json, HostError> {
+pub(super) fn pull(raw: &Json, doing: &str) -> Result<Json, HostError> {
     let merged_at = text(raw, "merged_at");
     // A listing does not say `merged`; the time of the merge does.
     let merged = raw
@@ -1335,7 +1365,36 @@ fn pull(raw: &Json, doing: &str) -> Result<Json, HostError> {
     }))
 }
 
-fn run(raw: &Json, doing: &str) -> Result<Json, HostError> {
+pub(super) fn branch(raw: &Json, doing: &str) -> Result<Json, HostError> {
+    Ok(json!({
+        "name": need_text(raw, "name", doing)?,
+        "sha": raw.get("commit").map(|commit| text(commit, "sha")),
+        "protected": flag(raw, "protected"),
+    }))
+}
+
+pub(super) fn release(raw: &Json, doing: &str) -> Result<Json, HostError> {
+    Ok(json!({
+        "tag": need_text(raw, "tag_name", doing)?,
+        "name": text(raw, "name"),
+        "draft": flag(raw, "draft"),
+        "prerelease": flag(raw, "prerelease"),
+        "published_at": text(raw, "published_at"),
+    }))
+}
+
+pub(super) fn milestone(raw: &Json, doing: &str) -> Result<Json, HostError> {
+    Ok(json!({
+        "number": need_integer(raw, "number", doing)?,
+        "title": text(raw, "title"),
+        "state": text(raw, "state"),
+        "open_issues": integer(raw, "open_issues"),
+        "closed_issues": integer(raw, "closed_issues"),
+        "due_on": text(raw, "due_on"),
+    }))
+}
+
+pub(super) fn run(raw: &Json, doing: &str) -> Result<Json, HostError> {
     Ok(json!({
         "id": need_integer(raw, "id", doing)?,
         "name": text(raw, "name"),
