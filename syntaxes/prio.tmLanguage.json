@@ -1,0 +1,524 @@
+{
+  "name": "Prio",
+  "scopeName": "source.prio",
+  "fileTypes": [
+    "prio"
+  ],
+  "patterns": [
+    {
+      "include": "#comment"
+    },
+    {
+      "include": "#title"
+    },
+    {
+      "include": "#script-section"
+    },
+    {
+      "include": "#schema-section"
+    },
+    {
+      "include": "#record-heading"
+    },
+    {
+      "include": "#other-heading"
+    },
+    {
+      "include": "#fenced-field"
+    },
+    {
+      "include": "#field"
+    },
+    {
+      "include": "#bullet"
+    }
+  ],
+  "repository": {
+    "comment": {
+      "name": "comment.line.prio",
+      "match": "^(>).*",
+      "captures": {
+        "1": {
+          "name": "punctuation.definition.comment.prio"
+        }
+      }
+    },
+    "title": {
+      "name": "meta.heading.title.prio",
+      "match": "^(#) ([^\\r\\n]+)",
+      "captures": {
+        "1": {
+          "name": "punctuation.definition.heading.prio"
+        },
+        "2": {
+          "name": "entity.name.title.prio"
+        }
+      }
+    },
+    "script-section": {
+      "name": "meta.section.script.prio",
+      "begin": "^(##) (script) [^\\S\\r\\n]*([A-Za-z_][A-Za-z0-9_-]*(?:\\.[A-Za-z0-9_-]+)*)[^\\S\\r\\n]*\\r?$",
+      "beginCaptures": {
+        "1": {
+          "name": "punctuation.definition.heading.prio"
+        },
+        "2": {
+          "name": "keyword.declaration.section.prio"
+        },
+        "3": {
+          "name": "entity.name.section.prio"
+        }
+      },
+      "end": "(?=^## )",
+      "patterns": [
+        {
+          "include": "#comment"
+        },
+        {
+          "include": "#fenced-field"
+        },
+        {
+          "include": "#field"
+        },
+        {
+          "include": "#bullet"
+        },
+        {
+          "include": "#lua-fence"
+        },
+        {
+          "include": "#script-closing-fence"
+        },
+        {
+          "include": "#raw-fence"
+        }
+      ]
+    },
+    "schema-section": {
+      "name": "meta.section.schema.prio",
+      "begin": "^(##) (schema) [^\\S\\r\\n]*([A-Za-z_][A-Za-z0-9_-]*(?:\\.[A-Za-z0-9_-]+)*)[^\\S\\r\\n]*\\r?$",
+      "beginCaptures": {
+        "1": {
+          "name": "punctuation.definition.heading.prio"
+        },
+        "2": {
+          "name": "keyword.declaration.section.prio"
+        },
+        "3": {
+          "name": "entity.name.section.prio"
+        }
+      },
+      "end": "(?=^## )",
+      "patterns": [
+        {
+          "include": "#comment"
+        },
+        {
+          "include": "#fenced-field"
+        },
+        {
+          "include": "#schema-field"
+        },
+        {
+          "include": "#bullet"
+        }
+      ]
+    },
+    "record-heading": {
+      "name": "meta.heading.section.prio",
+      "match": "^(##) (record) [^\\S\\r\\n]*([A-Za-z_][A-Za-z0-9_-]*(?:\\.[A-Za-z0-9_-]+)*)(?:[^\\S\\r\\n]*(:)[^\\S\\r\\n]*([A-Za-z_][A-Za-z0-9_-]*(?:\\.[A-Za-z0-9_-]+)*))?[^\\S\\r\\n]*\\r?$",
+      "captures": {
+        "1": {
+          "name": "punctuation.definition.heading.prio"
+        },
+        "2": {
+          "name": "keyword.declaration.section.prio"
+        },
+        "3": {
+          "name": "entity.name.section.prio"
+        },
+        "4": {
+          "name": "punctuation.separator.type.prio"
+        },
+        "5": {
+          "name": "entity.name.type.prio"
+        }
+      }
+    },
+    "other-heading": {
+      "name": "meta.heading.section.prio",
+      "match": "^(##) (index|subagent) [^\\S\\r\\n]*([A-Za-z_][A-Za-z0-9_-]*(?:\\.[A-Za-z0-9_-]+)*)[^\\S\\r\\n]*\\r?$",
+      "captures": {
+        "1": {
+          "name": "punctuation.definition.heading.prio"
+        },
+        "2": {
+          "name": "keyword.declaration.section.prio"
+        },
+        "3": {
+          "name": "entity.name.section.prio"
+        }
+      }
+    },
+    "schema-field": {
+      "name": "meta.field.schema.prio",
+      "begin": "^([A-Za-z_][A-Za-z0-9_-]*|\\*)(:)[^\\S\\r\\n]*",
+      "beginCaptures": {
+        "1": {
+          "name": "variable.other.property.prio"
+        },
+        "2": {
+          "name": "punctuation.separator.key-value.prio"
+        }
+      },
+      "end": "(?=\\r?$)",
+      "patterns": [
+        {
+          "include": "#quoted-string"
+        },
+        {
+          "name": "support.type.builtin.prio",
+          "match": "(?:string|integer|float|number|boolean|timestamp|decimal|any|null)(?![A-Za-z0-9_.-])"
+        },
+        {
+          "name": "entity.name.type.prio",
+          "match": "[A-Za-z_][A-Za-z0-9_-]*(?:\\.[A-Za-z0-9_-]+)*"
+        },
+        {
+          "name": "keyword.operator.type.prio",
+          "match": "[?|]"
+        },
+        {
+          "name": "punctuation.definition.type.prio",
+          "match": "[\\[\\]{}()]"
+        }
+      ]
+    },
+    "fenced-field": {
+      "comment": "Retain the field through its raw fence. Pop it on the closing fence line so a following Lua fence can start a script.",
+      "name": "meta.field.prio",
+      "begin": "^([A-Za-z_][A-Za-z0-9_-]*)(:)[^\\S\\r\\n]*\\r?$",
+      "beginCaptures": {
+        "1": {
+          "name": "variable.other.property.prio"
+        },
+        "2": {
+          "name": "punctuation.separator.key-value.prio"
+        }
+      },
+      "end": "(?<=\\x60)[^\\S\\r\\n]*\\r?$|^(?!\\x60{3,})",
+      "patterns": [
+        {
+          "include": "#raw-fence"
+        }
+      ]
+    },
+    "field": {
+      "name": "meta.field.prio",
+      "begin": "^([A-Za-z_][A-Za-z0-9_-]*)(:) [^\\S\\r\\n]*",
+      "beginCaptures": {
+        "1": {
+          "name": "variable.other.property.prio"
+        },
+        "2": {
+          "name": "punctuation.separator.key-value.prio"
+        }
+      },
+      "end": "(?=\\r?$)",
+      "patterns": [
+        {
+          "include": "#quoted-string"
+        },
+        {
+          "include": "#list"
+        },
+        {
+          "include": "#inline-record"
+        },
+        {
+          "include": "#line-reference"
+        },
+        {
+          "include": "#line-boolean"
+        },
+        {
+          "include": "#line-null"
+        },
+        {
+          "include": "#line-number"
+        },
+        {
+          "include": "#line-bare-string"
+        }
+      ]
+    },
+    "bullet": {
+      "name": "meta.item.bullet.prio",
+      "begin": "^(-) [^\\S\\r\\n]*",
+      "beginCaptures": {
+        "1": {
+          "name": "punctuation.definition.list.prio"
+        }
+      },
+      "end": "(?=\\r?$)",
+      "patterns": [
+        {
+          "include": "#quoted-string"
+        },
+        {
+          "include": "#list"
+        },
+        {
+          "include": "#inline-record"
+        },
+        {
+          "include": "#line-reference"
+        },
+        {
+          "include": "#line-boolean"
+        },
+        {
+          "include": "#line-null"
+        },
+        {
+          "include": "#line-number"
+        },
+        {
+          "include": "#line-bare-string"
+        }
+      ]
+    },
+    "raw-fence": {
+      "name": "meta.fenced-data.prio",
+      "contentName": "string.unquoted.block.prio",
+      "begin": "^(\\x60{3,})[^\\S\\r\\n]*([^[:space:]\\x60]+)?[^\\S\\r\\n]*\\r?$",
+      "beginCaptures": {
+        "1": {
+          "name": "punctuation.definition.fence.begin.prio"
+        },
+        "2": {
+          "name": "entity.name.tag.fence.prio"
+        }
+      },
+      "end": "^(\\1)(?=[^\\S\\r\\n]*\\r?$)",
+      "endCaptures": {
+        "1": {
+          "name": "punctuation.definition.fence.end.prio"
+        }
+      }
+    },
+    "lua-fence": {
+      "name": "meta.fenced-script.prio",
+      "contentName": "meta.embedded.block.lua",
+      "begin": "^(\\x60{3,})[^\\S\\r\\n]*(lua)[^\\S\\r\\n]*\\r?$",
+      "beginCaptures": {
+        "1": {
+          "name": "punctuation.definition.fence.begin.prio"
+        },
+        "2": {
+          "name": "entity.name.tag.fence.prio"
+        }
+      },
+      "patterns": [
+        {
+          "include": "source.lua"
+        }
+      ],
+      "comment": "Check the exact closing delimiter before any nested Lua rule tokenizes the line.",
+      "while": "^(?!\\1[^\\S\\r\\n]*\\r?$)"
+    },
+    "script-closing-fence": {
+      "match": "^(\\x60{3,})(?=[^\\S\\r\\n]*\\r?$)",
+      "captures": {
+        "1": {
+          "name": "punctuation.definition.fence.end.prio"
+        }
+      }
+    },
+    "quoted-string": {
+      "name": "string.quoted.double.prio",
+      "begin": "(\")",
+      "beginCaptures": {
+        "1": {
+          "name": "punctuation.definition.string.begin.prio"
+        }
+      },
+      "end": "(\")|(?=\\r?$)",
+      "endCaptures": {
+        "1": {
+          "name": "punctuation.definition.string.end.prio"
+        }
+      },
+      "patterns": [
+        {
+          "name": "constant.character.escape.prio",
+          "match": "\\\\(?:[\"\\\\nrt]|u\\{[0-9A-Fa-f]{1,6}\\})"
+        }
+      ]
+    },
+    "list": {
+      "name": "meta.sequence.prio",
+      "begin": "(\\[)",
+      "beginCaptures": {
+        "1": {
+          "name": "punctuation.definition.list.begin.prio"
+        }
+      },
+      "end": "(\\])|(?=\\r?$)",
+      "endCaptures": {
+        "1": {
+          "name": "punctuation.definition.list.end.prio"
+        }
+      },
+      "patterns": [
+        {
+          "include": "#comma"
+        },
+        {
+          "include": "#item-value"
+        }
+      ]
+    },
+    "inline-record": {
+      "name": "meta.mapping.prio",
+      "begin": "(\\{)",
+      "beginCaptures": {
+        "1": {
+          "name": "punctuation.definition.mapping.begin.prio"
+        }
+      },
+      "end": "(\\})|(?=\\r?$)",
+      "endCaptures": {
+        "1": {
+          "name": "punctuation.definition.mapping.end.prio"
+        }
+      },
+      "patterns": [
+        {
+          "include": "#record-entry"
+        },
+        {
+          "include": "#comma"
+        }
+      ]
+    },
+    "record-entry": {
+      "name": "meta.mapping.entry.prio",
+      "begin": "(?<![A-Za-z0-9_-])([A-Za-z_][A-Za-z0-9_-]*|\"(?:[^\"\\\\\\r\\n]|\\\\[^\\r\\n])*\") *(:) *",
+      "beginCaptures": {
+        "1": {
+          "name": "variable.other.property.prio"
+        },
+        "2": {
+          "name": "punctuation.separator.key-value.prio"
+        }
+      },
+      "end": "(?=[,}]|\\r?$)",
+      "patterns": [
+        {
+          "include": "#item-value"
+        }
+      ]
+    },
+    "comma": {
+      "match": ",",
+      "name": "punctuation.separator.comma.prio"
+    },
+    "item-value": {
+      "patterns": [
+        {
+          "include": "#quoted-string"
+        },
+        {
+          "include": "#list"
+        },
+        {
+          "include": "#inline-record"
+        },
+        {
+          "include": "#item-reference"
+        },
+        {
+          "include": "#item-boolean"
+        },
+        {
+          "include": "#item-null"
+        },
+        {
+          "include": "#item-number"
+        },
+        {
+          "include": "#item-bare-string"
+        }
+      ]
+    },
+    "line-reference": {
+      "name": "constant.other.reference.prio",
+      "match": "(@)(?:([A-Za-z_][A-Za-z0-9_-]*(?:\\.[A-Za-z0-9_-]+)*)(/))?([A-Za-z_][A-Za-z0-9_-]*(?:\\.[A-Za-z0-9_-]+)*)(?=[^\\S\\r\\n]*\\r?$)",
+      "captures": {
+        "1": {
+          "name": "punctuation.definition.reference.prio"
+        },
+        "2": {
+          "name": "entity.name.namespace.prio"
+        },
+        "3": {
+          "name": "punctuation.separator.reference.prio"
+        },
+        "4": {
+          "name": "entity.name.record.prio"
+        }
+      }
+    },
+    "item-reference": {
+      "name": "constant.other.reference.prio",
+      "match": "(@)(?:([A-Za-z_][A-Za-z0-9_-]*(?:\\.[A-Za-z0-9_-]+)*)(/))?([A-Za-z_][A-Za-z0-9_-]*(?:\\.[A-Za-z0-9_-]+)*)(?=[^\\S\\r\\n]*(?:[,\\]}]|\\r?$))",
+      "captures": {
+        "1": {
+          "name": "punctuation.definition.reference.prio"
+        },
+        "2": {
+          "name": "entity.name.namespace.prio"
+        },
+        "3": {
+          "name": "punctuation.separator.reference.prio"
+        },
+        "4": {
+          "name": "entity.name.record.prio"
+        }
+      }
+    },
+    "line-boolean": {
+      "name": "constant.language.boolean.prio",
+      "match": "(?:true|false)(?=[^\\S\\r\\n]*\\r?$)"
+    },
+    "item-boolean": {
+      "name": "constant.language.boolean.prio",
+      "match": "(?:true|false)(?=[^\\S\\r\\n]*(?:[,\\]}]|\\r?$))"
+    },
+    "line-null": {
+      "name": "constant.language.null.prio",
+      "match": "null(?=[^\\S\\r\\n]*\\r?$)"
+    },
+    "item-null": {
+      "name": "constant.language.null.prio",
+      "match": "null(?=[^\\S\\r\\n]*(?:[,\\]}]|\\r?$))"
+    },
+    "line-number": {
+      "name": "constant.numeric.prio",
+      "match": "\\G-?(?:0|[1-9][0-9]*)(?:\\.[0-9]+(?:[eE][+-]?[0-9]+)?)?(?=[^\\S\\r\\n]*\\r?$)"
+    },
+    "item-number": {
+      "name": "constant.numeric.prio",
+      "match": "(?<![A-Za-z0-9._+-])-?(?:0|[1-9][0-9]*)(?:\\.[0-9]+(?:[eE][+-]?[0-9]+)?)?(?=[^\\S\\r\\n]*(?:[,\\]}]|\\r?$))"
+    },
+    "line-bare-string": {
+      "name": "string.unquoted.prio",
+      "match": "[^[:space:]][^\\r\\n]*"
+    },
+    "item-bare-string": {
+      "name": "string.unquoted.prio",
+      "match": "[^ ,}\\]\\r\\n][^,}\\]\\r\\n]*"
+    }
+  }
+}
