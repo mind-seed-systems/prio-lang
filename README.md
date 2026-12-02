@@ -25,7 +25,8 @@ The generated Rust and the assembly are kept beside the executable, with a
 manifest that records what they were built from. There is no interpreter and
 no fallback to one.
 
-**Status: experimental.** The compiler accepts document format `0.1`.
+**[v0.0.3 — The Index](docs/indexing.md)** is the latest project milestone.
+Prio is experimental and accepts document format `0.1`.
 The [documentation map](docs/README.md#current-state) identifies the compiler,
 host, storage and milestone versions and the status of native block syntax.
 
