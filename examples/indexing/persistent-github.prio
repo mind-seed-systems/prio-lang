@@ -1,0 +1,46 @@
+# Persistent GitHub index
+
+prio: 0.1
+namespace: example.indexing.persistent_github
+
+## schema Request
+action: string
+
+## index handbook
+source: github
+owner: example-org
+repos: [sample-repo]
+work: [issues]
+include: [README.md]
+extract: [text, markdown]
+
+## subagent library
+version: 0.1.0
+purpose: Acquire a synthetic repository snapshot and read its stored evidence.
+entry: main
+input: Request
+capabilities:
+- index.write
+- github.read:example-org/sample-repo
+- index.read
+
+## script main
+```lua
+function main(input)
+  if input.action == "scan" then
+    return index.scan("handbook")
+  end
+
+  if input.action == "query" then
+    local source = index.sources()[1]
+    return {
+      matches = index.search("lantern", {source = "handbook"}),
+      document = index.read("handbook", "example-org/sample-repo/README.md"),
+      issues = index.observations({source = "handbook", kind = "issue"}),
+      last_scan = source and source.last_scan,
+    }
+  end
+
+  error("action must be scan or query")
+end
+```

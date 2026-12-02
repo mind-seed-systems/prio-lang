@@ -1,8 +1,8 @@
 # Orin integration
 
-Prio is meant to become a language for defining Mind-Seed subagents and for
-exchanging structured, executable knowledge with Orin. This page says what
-exists today.
+Prio defines checked subagent contracts and a host adapter boundary. The
+TrioSeed roadmap includes exchanging structured knowledge with Orin when an
+authoritative peer interface is available.
 
 ## Status
 
@@ -14,10 +14,9 @@ exists today.
 | The `disabled` adapter (the default) and a `fixture` adapter for tests | Implemented: `prio run --agents <file>` answers from a fixture; without it nothing is reachable. Tests: `modules::agent::tests`, `crates/prio-cli/tests/subagents.rs` |
 | **Live integration with Orin** | **Not verified. Blocked: no Orin interface was available to integrate with.** |
 
-The last row is the important one. Nothing in this repository has exchanged a
-message with Orin. Tests of `agent.discover` and `agent.invoke` run against a
-fixture; a fixture is evidence that Prio's side of the contract works, not
-that a connection to Orin does.
+The [example corpus](../examples/README.md) shows local discovery and
+fixture-backed calls. Fixture runs exercise Prio's caller, host policy and
+validation with synthetic responses.
 
 ## What a subagent declares
 
@@ -42,6 +41,8 @@ operations:
 
 Rules the host applies around any adapter:
 
+- `agent.discover` requires `subagent.discover`. It lists the contracts the
+  adapter exposes to the host.
 - `agent.invoke` is an **external effect**: it is refused inside a database
   transaction and needs the capability `subagent.invoke:<namespace>/<name>`.
 - The input is validated against the callee's input schema before it is sent,

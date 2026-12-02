@@ -10,7 +10,8 @@ $ nix develop
 
 gives rustc, cargo, clippy and rustfmt at the release `rust-toolchain.toml`
 names, a C compiler and a static C library, bubblewrap, `prlimit`,
-PostgreSQL 17 and the reference Lua 5.4. `flake.lock` fixes every version.
+PostgreSQL 17 and the reference Lua 5.4.7. `flake.lock` fixes every version.
+Use `nix develop --command <command>` for a single command in the same shell.
 
 Without Nix: rustup installs the pinned compiler from `rust-toolchain.toml`;
 you also need a C linker with a static libc (`libc6-dev` on Debian and
@@ -29,15 +30,18 @@ where the static C library is not on the linker's default path,
 cargo fmt --all -- --check
 cargo clippy --locked --workspace --all-targets -- -D warnings
 PRIO_REQUIRE_LUA=1 cargo test --locked --workspace
+cargo xtask licenses --check
+cargo xtask unicode --check
 cargo xtask leak-check
 git diff --check
+nix build --no-link --print-build-logs .#prio
 ```
 
-CI runs two more, which matter when their inputs change: `cargo xtask
-licenses --check` (the dependency list matches the lockfile) and `cargo xtask
-unicode --check` (the table of characters that are not shown as themselves is
-what the pinned Unicode Character Database gives). Without `--check`, each
-rewrites its file.
+CI runs the workspace checks in Nix and verifies the installable package.
+The licence and Unicode commands compare generated files with the lockfile
+and pinned Unicode Character Database respectively. Without `--check`, each
+rewrites its file. CI uses `cargo xtask leak-check --all` for the reachable
+history it checks out.
 
 | Variable | Effect |
 | --- | --- |
@@ -56,6 +60,10 @@ What the suites are:
 | Diagnostics | `tests/diagnostics`, run by `crates/prio-cli/tests/diagnostics.rs` | Documents that are wrong in known ways, and exactly which codes they are reported with, where. Every documented code has a case. |
 | Host | `crates/prio-cli/tests/host.rs`, `crates/prio-host` | Isolation, limits, cancellation, capability denial, stale and tampered artifacts |
 | Databases | `crates/prio-host/tests/db.rs`, `crates/prio-cli/tests/db.rs` | The `db` namespace against a real PostgreSQL server. The tests start a throwaway server themselves: its data is under `target/`, it listens on a Unix socket only, and it stops with the test process |
+| Index | [CLI tests](../crates/prio-cli/tests/index.rs), [store tests](../crates/prio-host/tests/index.rs), [GitHub tests](../crates/prio-host/tests/index_github.rs) | Independent native runs against disposable PostgreSQL, filesystem coverage and freshness, rebuilds and scripted GitHub acquisition |
+| Examples | [Examples test](../crates/prio-cli/tests/examples.rs) and workload-specific tests | Checks the corpus and exercises native entry points with expected results, explicit grants and isolated dependencies |
+| Documentation | [Documentation test](../crates/prio-cli/tests/docs.rs) | Local Markdown links, example source and documentation fences |
+| PNBS | [PNBS fixtures](../tests/fixtures/pnbs/README.md) | Proposed syntax, expected outcomes and payload integrity for the future frontend |
 
 Adding a test: a conformance program is a `.prio` file with a record named
 `expect` (see the header of `conformance.rs`). For `lua/`, write the expected
@@ -71,6 +79,30 @@ A diagnostics case is a document that is wrong on purpose and a file beside
 it, `name.expect`, that lists every diagnostic it must be reported with as
 `CODE LINE:COLUMN` (see the header of `diagnostics.rs`). A new diagnostic
 needs a line in [diagnostics.md](diagnostics.md) and a case.
+
+### Documentation and examples
+
+```sh
+cargo test --locked -p prio-cli --test docs --test examples --test index --test reconcile
+```
+
+Add runnable programs to the [example corpus](../examples/README.md) with
+inputs, expected outcomes, dependencies and the grants the user must supply.
+Reuse its existing case catalog for offline programs and fixture-based
+tests for host integrations. Examples and tests are synthetic. New host
+functions need their contract documented in the
+[host specification](spec/host-interface.md) and an appropriate runnable
+example or test.
+
+Use inline relative Markdown links for repository pages and files. Use the
+following Markdown fence info strings for embedded Prio:
+
+| Info string | Intended use |
+| --- | --- |
+| `prio example=examples/PATH.prio` | A complete copy of a runnable corpus file. The docs test checks the copy, and the example suites run the source. |
+| `prio check` | A complete data-only document checked by the current frontend. |
+| `prio fragment` | A partial 0.1 syntax example in the reference. |
+| `prio pnbs` | A future-format illustration. Keep full parser fixtures in the [PNBS corpus](../tests/fixtures/pnbs/README.md). |
 
 A machine shared with other work: run one heavy build at a time.
 

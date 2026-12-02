@@ -16,7 +16,7 @@ generated Rust   ──────────────►  <name>.rs, sourc
   │  prio-cli: driver.rs               pinned stock rustc, direct invocation
   ▼
 native executable + assembly ──►  <name>, <name>.s, manifest.json
-  │  prio-host                         isolation, protocol, capabilities
+  │  prio-host                         isolation, protocol, capabilities, effects
   ▼
 a run
 ```
@@ -182,10 +182,12 @@ promises Lua's behaviour, against the reference Lua interpreter.
   deliberate difference from Lua, tested against the specification.
 - `tests/diagnostics`: documents that are wrong in known ways, each with the
   complete list of diagnostics it must be reported with: code, line and
-  column. Every documented code has a case.
+  column. Every diagnostic code reproducible from a Prio document has a case.
 
 The reference interpreter is a test oracle. It is an external program the
 test suite starts; no part of `prio` contains or calls an interpreter.
+The [development guide](development.md#documentation-and-examples) describes
+how documentation and runnable examples are checked alongside conformance.
 
 ## Text shown to people
 
@@ -224,3 +226,10 @@ confined child process whose only channel is its standard input and output;
 the host owns credentials and connections, checks every request against what
 was requested and what was granted, and records external effects before
 sending them.
+
+The [persistent index](indexing.md) is a host module over a reserved
+PostgreSQL connection. A later host invocation can query the same store.
+Acquisition and extraction read source content as data, and checked Prio
+declarations are applied explicitly through the host. A stored source or
+record can support a subsequent program's decisions without participating
+in its compilation or earning a capability grant.

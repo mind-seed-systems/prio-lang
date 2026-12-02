@@ -12,9 +12,13 @@ error[P2001]: undeclared variable 'total'
    = note: Prio has no implicit globals; declare the variable with 'local'
 ```
 
-Errors stop a build. Warnings do not. Every code on this page has a case
-under `tests/diagnostics` that produces it, and tests fail when the source
-uses a code this page does not list or the page lists one that has no case.
+Errors stop a build. Warnings do not. The
+[diagnostics suite](../crates/prio-cli/tests/diagnostics.rs) inventories code
+coverage and runs the [intentional negative cases](../tests/diagnostics/).
+P9000 reports a defect in the generated Rust and cannot be induced by a
+valid fixture as part of the language contract.
+Runtime errors use a kind rather than a compiler code. See
+[host errors](spec/host-interface.md#errors) and [run exit statuses](cli.md#output-and-exit-status).
 
 ## P0xxx — the document
 

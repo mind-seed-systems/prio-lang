@@ -38,16 +38,13 @@ function main(input)
   end
 
   if input.action == "query" then
-    local matches = index.search("lantern", {source = "notes", limit = 5})
-    local document = nil
-    if matches[1] then
-      document = index.read("notes", matches[1].path)
-    end
+    local source = index.sources()[1]
     return {
-      matches = matches,
-      document = document,
+      matches = index.search("lantern", {source = "notes", limit = 5}),
+      document = index.read("notes", "lantern.md"),
       headings = index.extracts({source = "notes", kind = "heading"}),
       records = index.records({namespace = "example.indexing.persistent"}),
+      last_scan = source and source.last_scan,
     }
   end
 

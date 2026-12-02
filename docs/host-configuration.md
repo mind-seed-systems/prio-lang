@@ -39,8 +39,8 @@ rules exclude a file named `host.toml`, as a backstop; see
 The file is TOML. A key the host does not know is an error, at the top level
 and inside every table: a misspelt `conections` stops `prio run` before it
 runs anything, with the line and column of the key. So does a file that
-cannot be read, a connection that cannot be used, and a grant that could
-never apply.
+cannot be read, invalid connection settings, and a grant that could never
+apply. The host opens connections as they are needed.
 
 ## Connections
 
@@ -101,7 +101,7 @@ between connections to the same database. Querying the index requires
 `index.read`. Applying declarations, scanning and rebuilding require
 `index.write`. Scans also require a grant for the source they read. See the
 [index API](spec/host-interface.md#the-index) and the
-[disposable example](../examples/README.md#persistent-index).
+[disposable example](indexing.md#filesystem-walkthrough).
 
 ## Grants
 

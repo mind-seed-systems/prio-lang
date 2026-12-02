@@ -17,7 +17,7 @@ Documents (nothing is executed):
   check <file>...            Parse and check documents
   fmt [--check] <file>...    Rewrite documents in canonical form
   inspect <file> [--json]    Show what a document declares
-  agents <path>...           List the subagent contracts found in documents
+  agents [--json] <path>...  List the subagent contracts found in documents
 
 Programs:
   build <file>               Compile a subagent to Rust, assembly and a native executable
@@ -26,14 +26,15 @@ Programs:
 Common options:
   --agent <name>             The subagent to build or run, when a document has several
   --out-dir <dir>            Where build artifacts go (default: prio-out/<name> beside the source)
+  --force                    Rebuild even if the artifacts are current
 
 Options of run:
   --input <json>             The input value (default: null)
   --input-file <path>        Read the input value from a JSON file
   --grant <capability>       Grant a capability to the run (repeatable)
   --grant-requested          Grant every capability the contract requests
-  --config <path>            The host configuration: database connections and standing grants
-                             (default: $XDG_CONFIG_HOME/prio/host.toml, if it exists)
+  --config <path>            The host configuration: databases, index and standing grants
+                             (default: prio/host.toml under XDG_CONFIG_HOME or ~/.config)
   --isolation <bwrap|none>   How the program is confined (default: bwrap)
   --timeout <seconds>        Wall-clock limit
   --out <dir>                Directory for documents the program writes

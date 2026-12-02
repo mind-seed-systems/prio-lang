@@ -7,11 +7,15 @@ mod common;
 #[path = "../../prio-host/tests/support/mod.rs"]
 mod postgres_server;
 
+use std::cell::RefCell;
 use std::path::{Component, Path, PathBuf};
 use std::process::Command;
+use std::rc::Rc;
 
 use prio_cli::commands;
-use prio_host::Isolation;
+use prio_host::modules::github::{Fixture, GitHub};
+use prio_host::modules::index::Index;
+use prio_host::{ConnectionConfig, Isolation, MemoryLedger, Outcome};
 use serde_json::{Value as Json, json};
 
 /// A document of the namespace `test.knowledge` with one record, the index
@@ -361,4 +365,184 @@ end"#,
         problem.contains("the index is kept in the connection 'missing', which is not configured"),
         "{problem}"
     );
+}
+
+fn example_config(dir: &Path, url: &str) -> PathBuf {
+    let config = dir.join("host.toml");
+    std::fs::write(
+        &config,
+        format!(
+            "[connections.knowledge]\nurl = \"{url}\"\n\n[index]\nconnection = \"knowledge\"\n"
+        ),
+    )
+    .unwrap();
+    config
+}
+
+fn run_example_action(
+    dir: &Path,
+    source: &Path,
+    config: &Path,
+    action: &str,
+    grants: &[&str],
+) -> Json {
+    let input = json!({"action": action}).to_string();
+    let mut args = vec!["--input", &input];
+    for grant in grants {
+        args.extend(["--grant", grant]);
+    }
+    let ran = prio_process(dir, source, config, &args);
+    assert_eq!(ran.code, Ok(0), "{action}: {}\n{}", ran.err, ran.report);
+    assert_eq!(ran.report["status"], "completed");
+    assert_eq!(ran.report["denied_calls"], 0);
+    ran.report["detail"]["values"][0].clone()
+}
+
+#[test]
+fn filesystem_example_shows_persistence_freshness_and_deletion() {
+    let Some(pg) = postgres_server::server() else {
+        return;
+    };
+    let dir = common::scratch("index-filesystem-example");
+    let examples = common::workspace().join("examples/indexing");
+    let source = dir.join("persistent.prio");
+    std::fs::copy(examples.join("persistent.prio"), &source).unwrap();
+    let sample = dir.join("sample");
+    std::fs::create_dir(&sample).unwrap();
+    let file = sample.join("lantern.md");
+    std::fs::copy(examples.join("sample/lantern.md"), &file).unwrap();
+    let text = std::fs::read_to_string(&file).unwrap();
+
+    let config = example_config(&dir, &pg.database("example_index_filesystem"));
+    let filesystem = format!("fs.read:{}", sample.display());
+    let populate = || {
+        run_example_action(
+            &dir,
+            &source,
+            &config,
+            "populate",
+            &["index.write", &filesystem],
+        )
+    };
+    let query = || run_example_action(&dir, &source, &config, "query", &["index.read"]);
+    let rebuild = || run_example_action(&dir, &source, &config, "rebuild", &["index.write"]);
+
+    let populated = populate();
+    assert_eq!(populated["scan"]["status"], "complete");
+    assert_eq!(populated["scan"]["added"], 1);
+    assert_eq!(
+        populated["applied"],
+        json!({"records": 1, "changed": 1, "removed": 0})
+    );
+
+    let current = query();
+    assert_eq!(current["matches"][0]["path"], "lantern.md");
+    assert_eq!(current["headings"][0]["name"], "Lantern care");
+    assert_eq!(current["records"][0]["id"], "guide.lantern");
+    assert_eq!(current["records"][0]["schema"], "Guide");
+    assert_eq!(current["document"]["text"], text);
+    assert_eq!(current["document"]["stale"], false);
+
+    let repeated = populate();
+    assert_eq!(repeated["scan"]["unchanged"], 1);
+    assert_eq!(
+        repeated["applied"],
+        json!({"records": 1, "changed": 0, "removed": 0})
+    );
+    assert_eq!(rebuild(), json!({"documents": 0, "rebuilt": 0}));
+
+    // A selected oversize file is present but its retained text is stale.
+    std::fs::write(&file, vec![0_u8; 1_048_577]).unwrap();
+    let oversize = populate();
+    assert_eq!(oversize["scan"]["status"], "complete");
+    assert_eq!(oversize["scan"]["unreadable"], 1);
+    assert_eq!(rebuild(), json!({"documents": 0, "rebuilt": 0}));
+    let stale = query();
+    assert_eq!(stale["matches"], json!([]));
+    assert_eq!(stale["headings"], json!([]));
+    assert_eq!(stale["document"]["state"], "present");
+    assert_eq!(stale["document"]["stale"], true);
+    assert_eq!(stale["document"]["extraction"]["status"], "too-large");
+    assert_eq!(stale["document"]["text"], text);
+    assert_eq!(
+        stale["document"]["retrieved_at"],
+        current["document"]["retrieved_at"]
+    );
+
+    std::fs::remove_file(file).unwrap();
+    assert_eq!(populate()["scan"]["deleted"], 1);
+    let deleted = query();
+    assert_eq!(deleted["document"]["state"], "deleted");
+    assert_eq!(deleted["document"]["stale"], false);
+    assert!(deleted["document"].get("text").is_none());
+    assert_eq!(deleted["last_scan"]["deleted"], 1);
+    assert_eq!(deleted["records"][0]["id"], "guide.lantern");
+}
+
+#[test]
+fn github_example_persists_the_fixture_snapshot_for_a_query_without_github() {
+    let Some(pg) = postgres_server::server() else {
+        return;
+    };
+    let dir = common::scratch("index-github-example");
+    let examples = common::workspace().join("examples/indexing");
+    let source = examples.join("persistent-github.prio");
+    let url = pg.database("example_index_github");
+    let built = common::build_file(&source, &dir.join("out")).unwrap();
+    let fixture = Fixture::load(&examples.join("github-index-fixture.json")).unwrap();
+    let log = fixture.log();
+    let github = Rc::new(RefCell::new(GitHub::new(
+        Box::new(fixture),
+        Box::new(MemoryLedger::new()),
+    )));
+    let (report, printed) = common::run_built_adjusted(
+        &built,
+        json!({"action": "scan"}),
+        &["index.write", "github.read:example-org/sample-repo"],
+        vec![Box::new(
+            Index::new(ConnectionConfig::new(&url)).with_github(github),
+        )],
+        |options| options.document = Some(source.clone()),
+    );
+    let Outcome::Completed { values } = &report.outcome else {
+        panic!(
+            "expected a completed scan, got {:?}: {}",
+            report.outcome, report.stderr
+        );
+    };
+    assert_eq!(values[0]["status"], "complete");
+    assert_eq!(values[0]["added"], 1);
+    assert_eq!(report.denied_calls, 0);
+    assert!(printed.is_empty());
+    assert_eq!(log.requests().len(), 7);
+    assert!(log.sent().iter().all(|request| request.starts_with("GET ")));
+    assert!(log.unscripted().is_empty(), "{:?}", log.unscripted());
+    assert!(log.unused().is_empty(), "{:?}", log.unused());
+
+    // A new CLI process opens the same store with GitHub disabled by default.
+    let config = example_config(&dir, &url);
+    let query = run_example_action(&dir, &source, &config, "query", &["index.read"]);
+    assert_eq!(
+        query["matches"][0]["path"],
+        "example-org/sample-repo/README.md"
+    );
+    assert_eq!(
+        query["document"]["revision"],
+        "1111111111111111111111111111111111111111"
+    );
+    assert_eq!(
+        query["document"]["text"],
+        "# Lantern handbook\n\nUse a cool lantern.\n"
+    );
+    assert_eq!(query["document"]["stale"], false);
+    let issue = &query["issues"][0];
+    assert_eq!(issue["key"], "example-org/sample-repo/7");
+    assert_eq!(issue["state"], "closed");
+    assert_eq!(issue["remote_version"], "2026-02-01T00:00:00Z");
+    assert_eq!(issue["data"]["repository_id"], 1001);
+    let coverage = &query["last_scan"]["coverage"]["repositories"][0];
+    assert_eq!(coverage["repository_id"], 1001);
+    assert_eq!(coverage["revision"], query["document"]["revision"]);
+    assert_eq!(coverage["files_complete"], true);
+    assert_eq!(coverage["work"]["issue"], true);
 }

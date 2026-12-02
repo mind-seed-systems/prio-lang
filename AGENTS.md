@@ -2,7 +2,7 @@
 
 ## Orientation
 
-This is `mind-seed-systems/prio-lang`, the public repository of the Prio
+This is `trioseed/prio-lang`, the public repository of the Prio
 language: its document format, compiler, runtime, host and their
 specifications. `main` is the source-authority branch. Read
 [README.md](README.md) and [docs/architecture.md](docs/architecture.md) before

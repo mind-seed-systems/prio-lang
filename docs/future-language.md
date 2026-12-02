@@ -8,6 +8,8 @@ status.
 This is a statement of intent. What Prio does is specified in [spec/](spec/)
 and tested; nothing described here does anything unless its status says it is
 implemented, and then the specification, not this page, says exactly what.
+The [documentation map](README.md#current-state) records the current versions
+and adopted project milestones.
 
 ## Statuses
 
@@ -178,8 +180,8 @@ one native pipeline and existing declaration identities. See
 [fixture corpus](../tests/fixtures/pnbs/README.md). Version activation,
 normative grammar, compatibility migration, parser/checker/formatter,
 index extraction and source mapping are not implemented. The fixture
-revision number is provisional; schedule the incompatible format change
-explicitly before the stable-format promise.
+revision number is provisional. The [status and migration guide](pnbs.md)
+describes the compatibility boundary and links the paired fixtures.
 
 ## 4. Errors, state, transactions, recovery and replay
 
@@ -337,8 +339,9 @@ contract and its fixtures exist, and a mock is not evidence that the
 integration works.
 
 ### 8.4 Communication between subagents
-**Status: accepted.** `agent.invoke` with the callee's contract as the message
-schema, through the adapter of 8.3.
+**Status:** `agent.invoke` is **implemented** through the recorded fixture
+adapter, with validation when the callee's schemas are provided. Live
+communication depends on 8.3.
 
 ### 8.5 Delegation
 **Status: proposed.** A subagent hands another a subset of its own grants,
@@ -439,14 +442,40 @@ diagnostics, formatting, outline and inspection, without running anything.
 **Status:** a Nix package of the toolchain **implemented**; release archives
 with the pinned compiler, and signed releases, **proposed**.
 
+## Choosing a representation
+
+The TrioSeed direction is to use Prio as a canonical representation for
+structured knowledge, index declarations and supported executable contracts.
+Use checked records and schemas when stable identities and validation matter.
+Use Prio scripts for logic that fits the supported Lua subset and the current
+host API. A checked contract can express requirements for a workflow even
+when scheduling, event dispatch or general delegation still needs an external
+system.
+
+Keep external formats when an existing system owns their contract. Markdown
+remains suitable for prose and reference pages. The host configuration is
+TOML owned by the operator. PostgreSQL accepts SQL, and integration fixtures
+and tool APIs use their defined formats. Prio can index supported external
+sources and parse supported JSON, TOML and YAML values as data. These paths
+preserve the source format. See [structured text](spec/host-interface.md#structured-text)
+and [extractors](indexing.md#extractors).
+
+Keep implementation code in the language and environment its boundary
+requires, such as Rust for new host integrations. A Prio script can call an
+implemented host function with the appropriate grant. Arbitrary external
+code execution, package imports and native orchestration still depend on the
+capabilities described above. Generate an external representation from Prio
+when the supported encoders and host calls can produce the required format
+and the consuming tool can validate it.
+
 ## Order of work
 
 | Revision | Content |
 | --- | --- |
 | Document format 0.1, through milestone v0.0.3 | The working language, including the persistent index and source scans |
-| 0.2 | Recovery (4.6), events (5.4), more extractors (7.2), `prio index` and `prio test` |
-| 0.3 | Imports and packages (3.1, 3.2), varargs and `utf8` (1.2, 1.3), exact numbers and time (2.7), inferred types (2.2), the language server (11.4), replay (4.7) |
-| 1.0 | A stable document format and host interface with a compatibility promise; Orin integration (8.3, 8.4) when there is an interface to integrate with |
+| Next proposed work | Recovery (4.6), events (5.4), more extractors (7.2), `prio index` and `prio test`. PNBS has its own activation and migration work (3.6). |
+| Later proposed work | Imports and packages (3.1, 3.2), varargs and `utf8` (1.2, 1.3), exact numbers and time (2.7), inferred types (2.2), the language server (11.4), replay (4.7) |
+| Stable format | A stable document format and host interface with a compatibility promise. Live Orin integration (8.3, 8.4) depends on a peer interface. |
 
 The order is a proposal. It changes with what the workloads need, and each
 step is accepted the same way: specified, tested, and recorded.

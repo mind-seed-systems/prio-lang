@@ -16,18 +16,26 @@ it may read and write.
 
 ## Running it
 
-```console
-$ prio run examples/reconcile/reconcile.prio --github gh --ledger <file> \
-    --grant 'github.read:<owner>/*' --grant 'github.issues:<owner>/*' \
-    --grant clock --grant out.write --out <directory> \
-    --input '{"owner": "<owner>", "mode": "plan"}'
+Start with the [synthetic test](#tests). For an authorized live plan, use
+the default sandbox, authenticated `gh`, a private working directory and an
+owner the credential can read. The plan reads GitHub and writes reports to
+that directory. Substitute the authorized owner in `owner` and the input:
+
+```sh
+owner=example-org
+work="$(mktemp -d)"
+prio run examples/reconcile/reconcile.prio --github gh --ledger "$work/effects.json" \
+    --grant "github.read:$owner/*" --grant clock --grant out.write \
+    --out "$work/reports" --out-dir "$work/build" \
+    --input '{"owner":"example-org","mode":"plan"}'
 ```
 
 The contract requests `github.read:*` and `github.issues:*`: any owner. The
-grants given at run time narrow that to one. The report and the plan are
-written to the `--out` directory; they describe the owner's repositories and
-belong wherever that owner's private material lives, never in this
-repository.
+plan grants reads for one owner and withholds Issue writes. Authorized
+apply runs also need `github.issues:<owner>/*`, the approved action keys and
+the same durable ledger across attempts. Keep reports, builds and the ledger
+with the owner's [private material](data-handling.md). See
+[GitHub access](spec/host-interface.md#access) for transport and ledger rules.
 
 | Input | Meaning |
 | --- | --- |
@@ -37,7 +45,7 @@ repository.
 | `repos` | Only these repositories (all when absent) |
 | `no_actions` | Repositories for which nothing is ever proposed |
 | `stale_days` | When an open pull request counts as stale (30) |
-| `max_markdown_files` | How many Markdown files of a repository are read (60) |
+| `max_markdown_files` | Target for Markdown selection per repository (60). See [current limitations](#current-limitations). |
 
 ## What it reads
 
@@ -45,10 +53,10 @@ Every repository the host can see, through complete pagination; a listing
 that cannot be completed ends the run rather than being taken for whole.
 Archived repositories are listed and not examined. For each other one: its
 file tree at the default branch, its Issues, pull requests, branches,
-workflow runs of the default branch, releases and milestones, and its
+up to 20 workflow runs of the default branch, releases and milestones, and its
 Markdown files: those at the root that instruct or describe (`README.md`,
 `AGENTS.md`, `CONTRIBUTING.md`, `CLAUDE.md`, `SECURITY.md`), then those at the
-root and under `docs/`, up to the limit.
+root and under `docs/` or `doc/` until the selection reaches the target.
 
 The report's coverage table says, for every repository and every one of
 these, what was read, what failed and why, and how many Markdown files were
@@ -95,8 +103,8 @@ In `apply` mode, for each approved key, the program:
    under the same key has an **unknown** outcome, in which case it does
    nothing and says so: a creation that may have happened is never sent
    again until a readback settles it;
-5. reads the Issue back and reports the action **verified** only when the
-   read shows what was written.
+5. reads the Issue back. Update verification checks for the managed section.
+   Creation verification checks for the repository marker.
 
 Every write goes through the host's ledger under its own key (the creation
 `…/create`, an update `…/update/<hash of the new body>`), so repeating a run
@@ -107,9 +115,14 @@ other repositories of the owner are withheld from it, and the Issue says how
 many were. `no_actions` keeps the program from proposing anything for a
 repository at all.
 
+The return value `applied` counts outcome entries for approved actions.
+The report records whether each entry was verified, already correct,
+failed or needs readback. Use those outcomes to determine what changed.
+
 ## Tests
 
-`crates/prio-cli/tests/reconcile.rs` runs the compiled program under the host
+Run `cargo test --locked -p prio-cli --test reconcile` in the
+[development shell](development.md#environment). The suite runs the compiled program under the host
 against a synthetic organisation played by the scripted transport: a plan
 that accounts for every repository and sends nothing but reads; an apply that
 creates once and verifies, a second apply that finds the Issue and writes
@@ -122,7 +135,16 @@ answer was lost, which the next run does not send again.
   and conservative: each has a clear observation behind it.
 - Text is matched as text. A document that names a repository in prose
   without the owner's prefix is not seen; a name inside a code block is.
-- One run reads at most `max_markdown_files` Markdown files per repository,
-  and what it did not read is in the coverage table.
 - The program does not merge, close, delete or change anything but its own
   Issues.
+
+### Current limitations
+
+- The priority root files are selected before checking `max_markdown_files`.
+  In the synthetic plan fixture, setting `max_markdown_files` to `0`
+  still requests `alpha/README.md`.
+- A creation readback can report `created; verified` when the Issue has
+  the repository marker but lacks the managed section. The fixture
+  `apply_creates_once_and_a_second_run_is_a_verified_no_op` in the
+  [reconciliation suite](../crates/prio-cli/tests/reconcile.rs) reproduces
+  this with a marker-only response.

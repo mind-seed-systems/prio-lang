@@ -2,8 +2,15 @@
 
 mod common;
 
-use std::collections::BTreeSet;
-use std::path::Path;
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::{Component, Path, PathBuf};
+
+use prio_host::modules::core::markdown_outline;
+use prio_lang::SourceFile;
+use prio_lang::check::check;
+use prio_lang::diag::printable;
+use prio_lang::doc::SectionKind;
+use serde_json::Value as Json;
 
 fn rust_sources(dir: &Path, out: &mut Vec<std::path::PathBuf>) {
     for entry in std::fs::read_dir(dir)
@@ -152,65 +159,300 @@ fn examples_check_and_are_formatted() {
     }
 }
 
-/// A link from one document of the repository to another leads somewhere:
-/// the file is there, and so is the heading when the link names one.
+fn git_paths(root: &Path, include_untracked: bool) -> BTreeSet<PathBuf> {
+    let mut list = std::process::Command::new("git");
+    list.current_dir(root).args(["ls-files", "-z", "--cached"]);
+    if include_untracked {
+        list.args(["--others", "--exclude-standard"]);
+    }
+    let listed = list
+        .output()
+        .expect("git is needed to list repository files");
+    assert!(
+        listed.status.success(),
+        "git ls-files failed: {}",
+        String::from_utf8_lossy(&listed.stderr)
+    );
+    std::str::from_utf8(&listed.stdout)
+        .expect("repository paths are UTF-8")
+        .split_terminator('\0')
+        .map(PathBuf::from)
+        .collect()
+}
+
+fn markdown_sources<'a>(
+    root: &'a Path,
+    paths: &'a BTreeSet<PathBuf>,
+) -> impl Iterator<Item = &'a Path> {
+    paths
+        .iter()
+        .filter(|path| path.extension().is_some_and(|ext| ext == "md"))
+        .filter(move |path| {
+            root.join(path)
+                .canonicalize()
+                .is_ok_and(|source| source.starts_with(root) && source.is_file())
+        })
+        .map(PathBuf::as_path)
+}
+
+fn external_link(target: &str) -> bool {
+    target.starts_with("//")
+        || target.split_once(':').is_some_and(|(scheme, _)| {
+            let mut chars = scheme.bytes();
+            chars.next().is_some_and(|b| b.is_ascii_alphabetic())
+                && chars.all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'-' | b'.'))
+        })
+}
+
+fn decode_link(part: &str) -> Option<String> {
+    let mut encoded = part.bytes();
+    let mut decoded = Vec::new();
+    while let Some(mut byte) = encoded.next() {
+        if byte == b'%' {
+            let high = char::from(encoded.next()?).to_digit(16)? as u8;
+            let low = char::from(encoded.next()?).to_digit(16)? as u8;
+            byte = high * 16 + low;
+        }
+        decoded.push(byte);
+    }
+    String::from_utf8(decoded).ok()
+}
+
+fn resolve_path(from: &Path, to: &str) -> Option<PathBuf> {
+    if to.is_empty() {
+        return Some(from.to_path_buf());
+    }
+    let (parent, to) = match to.strip_prefix('/') {
+        Some(to) => (Path::new(""), to),
+        None => (from.parent()?, to),
+    };
+    let mut path = parent.to_path_buf();
+    for part in Path::new(to).components() {
+        match part {
+            Component::Normal(name) => path.push(name),
+            Component::CurDir => {}
+            Component::ParentDir if path.pop() => {}
+            _ => return None,
+        }
+    }
+    Some(path)
+}
+
+fn heading_anchors(outline: &Json) -> BTreeSet<String> {
+    let mut anchors = BTreeSet::new();
+    for heading in outline["headings"].as_array().unwrap() {
+        let base = heading["anchor"].as_str().unwrap();
+        let mut anchor = base.to_owned();
+        let mut suffix = 0;
+        while !anchors.insert(anchor) {
+            suffix += 1;
+            anchor = format!("{base}-{suffix}");
+        }
+    }
+    anchors
+}
+
+/// Check relative inline links and their Markdown heading fragments.
 #[test]
 fn links_between_documents_resolve() {
     let root = common::workspace();
-    let mut files = Vec::new();
-    files_with_extension(&root.join("docs"), "md", &mut files);
-    files_with_extension(&root.join("examples"), "md", &mut files);
-    for name in ["README.md", "AGENTS.md", "NOTICE.md"] {
-        files.push(root.join(name));
-    }
-    let outline = |path: &Path| {
-        prio_host::modules::core::markdown_outline(&std::fs::read_to_string(path).unwrap())
-    };
-    let anchors = |path: &Path| -> BTreeSet<String> {
-        outline(path)["headings"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(|heading| heading["anchor"].as_str().map(str::to_string))
-            .collect()
-    };
+    let paths = git_paths(&root, true);
+    let directories: BTreeSet<_> = paths
+        .iter()
+        .flat_map(|path| path.ancestors().skip(1))
+        .collect();
+    let outlines: BTreeMap<_, _> = markdown_sources(&root, &paths)
+        .map(|path| {
+            let text = std::fs::read_to_string(root.join(path)).unwrap();
+            (path, markdown_outline(&text))
+        })
+        .collect();
+    let anchors: BTreeMap<_, _> = outlines
+        .iter()
+        .map(|(&path, outline)| (path, heading_anchors(outline)))
+        .collect();
     let mut broken = Vec::new();
     let mut checked = 0;
-    for file in &files {
-        let here = file.strip_prefix(&root).unwrap().display().to_string();
-        for link in outline(file)["links"].as_array().into_iter().flatten() {
-            let target = link["target"].as_str().unwrap_or_default();
-            // Links to other sites are not this test's business.
-            if target.contains("://") || target.starts_with("mailto:") {
+    for (file, outline) in &outlines {
+        for link in outline["links"].as_array().unwrap() {
+            let target = link["target"].as_str().unwrap();
+            if external_link(target) {
                 continue;
             }
-            let (path, anchor) = match target.split_once('#') {
-                Some((path, anchor)) => (path, Some(anchor)),
-                None => (target, None),
-            };
-            let resolved = if path.is_empty() {
-                file.clone()
-            } else {
-                file.parent().unwrap().join(path)
-            };
             checked += 1;
-            if !resolved.exists() {
-                broken.push(format!("{here}:{}: {target}: no such file", link["line"]));
-                continue;
-            }
-            if let Some(anchor) = anchor
-                && resolved.extension().is_some_and(|ext| ext == "md")
-                && !anchors(&resolved).contains(anchor)
-            {
+            let (path, fragment) = target.split_once('#').unwrap_or((target, ""));
+            let path = path.split_once('?').map_or(path, |(path, _)| path);
+            let check = || {
+                let path = decode_link(path).ok_or("invalid path encoding")?;
+                let resolved = resolve_path(file, &path).ok_or("path leaves the repository")?;
+                if !(paths.contains(&resolved) || directories.contains(resolved.as_path()))
+                    || !root
+                        .join(&resolved)
+                        .canonicalize()
+                        .is_ok_and(|target| target.starts_with(&root))
+                {
+                    return Err("no such repository file or directory");
+                }
+                let fragment = decode_link(fragment).ok_or("invalid fragment encoding")?;
+                if !fragment.is_empty()
+                    && let Some(headings) = anchors.get(resolved.as_path())
+                    && !headings.contains(&fragment)
+                {
+                    return Err("no such heading");
+                }
+                Ok(())
+            };
+            if let Err(reason) = check() {
                 broken.push(format!(
-                    "{here}:{}: {target}: no such heading",
-                    link["line"]
+                    "{}:{}: {target}: {reason}",
+                    printable(&file.to_string_lossy()),
+                    link["line"],
+                    target = printable(target)
                 ));
             }
         }
     }
     assert!(checked > 30, "only {checked} links were found");
     assert!(broken.is_empty(), "\n{}", broken.join("\n"));
+}
+
+struct Fence<'a> {
+    info: &'a str,
+    line: usize,
+    body: Option<&'a str>,
+}
+
+fn markdown_fences(text: &str) -> Vec<Fence<'_>> {
+    let mut fences: Vec<Fence<'_>> = Vec::new();
+    let mut open: Option<(u8, usize, usize)> = None;
+    let mut offset = 0;
+    for (index, line) in text.split_inclusive('\n').enumerate() {
+        let line_start = offset;
+        offset += line.len();
+        let indent = line.bytes().take_while(|&b| b == b' ').count();
+        if indent > 3 {
+            continue;
+        }
+        let line = &line[indent..];
+        let Some(&marker @ (b'`' | b'~')) = line.as_bytes().first() else {
+            continue;
+        };
+        let count = line.bytes().take_while(|&b| b == marker).count();
+        if count < 3 {
+            continue;
+        }
+        let info = line[count..].trim();
+        match open {
+            Some((opening, minimum, content_start))
+                if marker == opening && count >= minimum && info.is_empty() =>
+            {
+                fences.last_mut().unwrap().body = Some(&text[content_start..line_start]);
+                open = None;
+            }
+            None if marker == b'~' || !info.contains('`') => {
+                fences.push(Fence {
+                    info,
+                    line: index + 1,
+                    body: None,
+                });
+                open = Some((marker, count, offset));
+            }
+            _ => {}
+        }
+    }
+    fences
+}
+
+fn check_data_snippet(label: &str, body: &str) -> Result<(), String> {
+    let file = SourceFile::load(label, body.as_bytes()).map_err(|error| error.to_string())?;
+    let (checked, diagnostics) = prio_lang::with_deep_stack(|| check(&file));
+    if !diagnostics.is_empty() {
+        return Err(diagnostics
+            .iter()
+            .map(|diagnostic| diagnostic.render(&file))
+            .collect::<Vec<_>>()
+            .join("\n"));
+    }
+    let checked = checked.expect("checking without diagnostics yields a document");
+    if checked
+        .document
+        .sections
+        .iter()
+        .any(|section| matches!(section.kind, SectionKind::Script | SectionKind::Subagent))
+    {
+        return Err("scripted documents must mirror a public example source".into());
+    }
+    Ok(())
+}
+
+fn check_prio_fence(
+    root: &Path,
+    paths: &BTreeSet<PathBuf>,
+    fence: Fence<'_>,
+    label: &str,
+) -> Result<(), String> {
+    let body = fence.body.ok_or("unclosed Prio fence")?;
+    let first = body
+        .lines()
+        .map(str::trim_start)
+        .find(|line| !line.is_empty() && !line.starts_with('>'))
+        .ok_or("empty Prio fence")?;
+    let annotation = fence.info.strip_prefix("prio").unwrap().trim();
+    if let Some(mirror) = annotation.strip_prefix("example=") {
+        let path = Path::new(mirror);
+        let source = root.join(path);
+        if !path.starts_with("examples")
+            || !path
+                .components()
+                .all(|part| matches!(part, Component::Normal(_)))
+            || path.extension().is_none_or(|ext| ext != "prio")
+            || !paths.contains(path)
+            || !source
+                .canonicalize()
+                .is_ok_and(|resolved| resolved == source)
+        {
+            return Err("example= requires a .prio source under examples/".into());
+        }
+        let expected = std::fs::read_to_string(source).map_err(|error| error.to_string())?;
+        if body != expected {
+            return Err(format!("snippet differs from {}", printable(mirror)));
+        }
+        return Ok(());
+    }
+    match annotation {
+        "check" => check_data_snippet(label, body),
+        "fragment" if !first.starts_with("# ") && !first.starts_with('@') => Ok(()),
+        "fragment" => Err("complete documents and PNBS blocks need their own annotation".into()),
+        "pnbs" if first.starts_with('@') => Ok(()),
+        "pnbs" => Err("a PNBS block starts with a native block marker".into()),
+        _ => Err("annotate Prio fences with example=<path>, check, fragment or pnbs".into()),
+    }
+}
+
+/// Complete runnable documents mirror the examples whose native runs the
+/// example and integration suites verify. The remaining fences declare
+/// explicitly which ones exercise the checker and which are explanatory.
+#[test]
+fn embedded_prio_is_current_and_identified() {
+    let root = common::workspace();
+    let paths = git_paths(&root, true);
+    let mut failures = Vec::new();
+    let mut checked = 0;
+    for page in markdown_sources(&root, &paths) {
+        let text = std::fs::read_to_string(root.join(page)).unwrap();
+        for fence in markdown_fences(&text) {
+            if fence.info.split_whitespace().next() != Some("prio") {
+                continue;
+            }
+            checked += 1;
+            let label = format!("{}:{}", printable(&page.to_string_lossy()), fence.line);
+            if let Err(error) = check_prio_fence(&root, &paths, fence, &label) {
+                failures.push(format!("{label}: {error}"));
+            }
+        }
+    }
+    assert!(checked > 0, "no embedded Prio fences found");
+    assert!(failures.is_empty(), "\n{}", failures.join("\n"));
 }
 
 /// The extensions of what compilers and linkers produce.
@@ -223,19 +465,11 @@ const BUILD_OUTPUT: &[&str] = &[".o", ".a", ".so", ".rlib", ".rmeta", ".dylib", 
 #[test]
 fn no_build_output_is_tracked() {
     let root = common::workspace();
-    let listed = std::process::Command::new("git")
-        .args(["-C", root.to_str().unwrap(), "ls-files", "-z"])
-        .output()
-        .expect("git is needed to list the tracked files");
-    assert!(
-        listed.status.success(),
-        "git ls-files failed: {}",
-        String::from_utf8_lossy(&listed.stderr)
-    );
     let mut found = Vec::new();
-    for path in listed.stdout.split(|b| *b == 0).filter(|p| !p.is_empty()) {
-        let path = String::from_utf8_lossy(path).into_owned();
-        let named = BUILD_OUTPUT.iter().any(|ext| path.ends_with(ext));
+    for path in git_paths(&root, false) {
+        let named = BUILD_OUTPUT
+            .iter()
+            .any(|ext| path.to_string_lossy().ends_with(ext));
         // An executable or object file of any name, by its first bytes.
         let content = std::fs::read(root.join(&path)).unwrap_or_default();
         let object = content.starts_with(b"\x7fELF") || content.starts_with(b"!<arch>\n");

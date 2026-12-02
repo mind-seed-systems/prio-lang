@@ -1,0 +1,63 @@
+[
+  {
+    "method": "GET",
+    "path": "/repos/example-org/sample-repo",
+    "status": 200,
+    "body": {"id": 1001, "full_name": "example-org/sample-repo", "default_branch": "main"}
+  },
+  {
+    "method": "GET",
+    "path": "/repos/example-org/sample-repo/git/ref/heads/main",
+    "status": 200,
+    "body": {
+      "ref": "refs/heads/main",
+      "url": "https://api.github.com/repos/example-org/sample-repo/git/refs/heads/main",
+      "object": {"type": "commit", "sha": "1111111111111111111111111111111111111111"}
+    }
+  },
+  {
+    "method": "GET",
+    "path": "/repos/example-org/sample-repo/git/commits/1111111111111111111111111111111111111111",
+    "status": 200,
+    "body": {
+      "sha": "1111111111111111111111111111111111111111",
+      "url": "https://api.github.com/repos/example-org/sample-repo/git/commits/1111111111111111111111111111111111111111",
+      "tree": {"sha": "2222222222222222222222222222222222222222"}
+    }
+  },
+  {
+    "method": "GET",
+    "path": "/repos/example-org/sample-repo/git/trees/2222222222222222222222222222222222222222?recursive=1",
+    "status": 200,
+    "body": {
+      "sha": "2222222222222222222222222222222222222222",
+      "url": "https://api.github.com/repos/example-org/sample-repo/git/trees/2222222222222222222222222222222222222222",
+      "truncated": false,
+      "tree": [{"path": "README.md", "type": "blob", "mode": "100644", "sha": "3333333333333333333333333333333333333333", "size": 40}]
+    }
+  },
+  {
+    "method": "GET",
+    "path": "/repos/example-org/sample-repo/git/blobs/3333333333333333333333333333333333333333",
+    "status": 200,
+    "body": {
+      "sha": "3333333333333333333333333333333333333333",
+      "url": "https://api.github.com/repos/example-org/sample-repo/git/blobs/3333333333333333333333333333333333333333",
+      "size": 40,
+      "encoding": "base64",
+      "content": "IyBMYW50ZXJuIGhhbmRib29rCgpVc2UgYSBjb29sIGxhbnRlcm4uCg=="
+    }
+  },
+  {
+    "method": "GET",
+    "path": "/repos/example-org/sample-repo/issues?state=all&sort=created&direction=asc&per_page=100",
+    "status": 200,
+    "body": [{"number": 7, "title": "Review the lantern handbook", "state": "closed", "updated_at": "2026-02-01T00:00:00Z"}]
+  },
+  {
+    "method": "GET",
+    "path": "/repos/example-org/sample-repo",
+    "status": 200,
+    "body": {"id": 1001, "full_name": "example-org/sample-repo", "default_branch": "main"}
+  }
+]

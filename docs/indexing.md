@@ -1,27 +1,70 @@
 # Indexing
 
-What Prio reads from documents and sources, and what it records about them.
+Prio stores checked declarations, searchable text, extracted structure and
+GitHub observations in PostgreSQL. [Try a filesystem scan](#filesystem-walkthrough)
+or [run the GitHub fixture](#github-fixture-walkthrough) to see what remains
+available after the acquiring process exits.
 
-Indexing treats scripts and instructions in a document as text. It uses
-the same checked document representation as the compiler and never invokes
-the execution pipeline for indexed content.
+The host uses the calling program's checked document to apply records or scan
+a source. The Prio extractor parses and checks indexed `.prio` documents as
+data. Neither path compiles or runs scripts it finds, follows instructions in
+indexed content, or gives scripts authority to act on those instructions.
 
 ## Status of this revision
 
 | Part | State |
 | --- | --- |
 | Index declarations in documents | Implemented: [document format](spec/document.md#index-declarations) |
-| Reading a directory tree, selecting files | Implemented: `crates/prio-host/src/index/scan_fs.rs`, `glob.rs` |
-| Classifying content, extractors | Implemented: `crates/prio-host/src/index/extract.rs`, `structured.rs` |
-| PostgreSQL store, filesystem and GitHub scans, declaration application, rebuild | Implemented through a [host-owned connection](host-configuration.md#the-index) |
+| Filesystem acquisition and path selection | Implemented and exercised against local file fixtures |
+| GitHub acquisition | Implemented and exercised against scripted transport fixtures |
+| PostgreSQL store, declaration application, search and rebuild | Implemented and exercised against disposable PostgreSQL |
 | The `index.*` host functions | Implemented and specified in the [host interface](spec/host-interface.md#the-index) |
 
-The index is milestone **v0.0.3**. The package version is `0.1.0`, the
-document format is `0.1`, the host interface is `0.2`, and the wire protocol
-is `1`. The `prio_index` PostgreSQL migration set starts at step `1` and is
-versioned independently. See the [runnable example](../examples/README.md#persistent-index)
-for the host configuration and separate runs that populate, query and rebuild
-the same store.
+## Store and authority
+
+The persistent index was adopted in **v0.0.3 — The Index**. The host opens
+the connection named in its [index configuration](host-configuration.md#the-index)
+on the first authorized call that needs the store. A later host process
+opens its own session. Pointing both processes at the same database makes
+previously committed rows available across runs. Index calls commit through
+the host's reserved connection, outside any guest `db` transaction. Even
+when a program applies records and scans a source in one invocation, those
+calls commit independently.
+
+The database must exist before the host connects. The database role applies
+the `prio_index` migration set and needs privileges for its schema and
+migration objects. Step `1` creates the initial schema for sources, scan
+attempts, documents, extracts, records, schemas and work observations.
+Migration steps are versioned independently of the language, compiler and
+host protocol. Each step runs once in its own transaction. The host refuses
+changed migration history and an index at a schema version newer than it
+supports. Rebuilding extracted data is a separate operation.
+
+The subagent contract must request the capabilities below and the host must
+grant them. The [host interface](spec/host-interface.md#the-index) defines
+the filters, result fields and errors for each operation.
+
+| Operation | Capabilities |
+| --- | --- |
+| Read sources, document metadata or text, search hits, extracts, observations, or applied records | `index.read` |
+| Apply checked records and schemas or rebuild the store's derived data | `index.write` |
+| Scan a filesystem source | `index.write` and `fs.read` covering the root |
+| Scan named GitHub repositories | `index.write` and `github.read:<owner>/<repo>` for every repository |
+| Discover and scan the visible repositories of a GitHub owner | `index.write`, `github.read:<owner>/*` and read access covering each repository acquired |
+
+The GitHub connector must be enabled for acquisition. With the CLI, choose
+`--github gh` and provide `--ledger <path>` as documented under [GitHub access](spec/host-interface.md#access).
+The index sends reads only, and the host's `gh` process handles authentication.
+A later query of stored observations or files uses only `index.read` and
+works with the acquisition connector disabled.
+
+Source queries and rebuilds use the namespace of the calling document.
+`index.records` can read declarations across namespaces. `visibility` is
+descriptive metadata. Use separate configured stores for data that must be
+isolated from different index readers. Give guest SQL connections separate
+roles without access to the index's schema and migration objects if they
+reach the same database. Configured index access does not confer shell,
+database SQL, source mutation or subagent-invocation powers.
 
 ## Kinds of information
 
@@ -33,7 +76,7 @@ The index keeps apart things that are easy to blur:
 | **Structure** | What a parser found in a document: headings, keys, items of code | An extractor |
 | **Observation** | The state of something outside, at the time it was looked at: an Issue, a branch, a workflow run | A source, with the time of retrieval |
 | **Declaration** | What a `.prio` document states as a record | The author of the document |
-| **Inference** | A conclusion a program drew, with the evidence it rests on | A program; it is the program's data, not the index's |
+| **Inference** | A conclusion a program drew, with the evidence it rests on | A program's own data |
 
 Prio matches text with PostgreSQL full-text search. Extraction records what
 each parser found and the outcome of running it. Semantic retrieval is a
@@ -46,9 +89,12 @@ An index declaration names a source:
 - `fs`: a directory. The files under `root`.
 - `github`: named repositories or the repositories visible to the host
   under an owner, plus the work-management evidence the declaration lists
-  (`work`). Each repository's default branch resolves to one commit for
-  that scan. The host reads that commit's tree and the blobs the tree names.
-  It records symbolic links and submodules as unsupported entries.
+  (`work`). The host reads a repository's numeric ID and default branch,
+  resolves the branch to a full commit SHA, and requests that commit's tree
+  and the blob IDs listed in it. It checks the identities returned by GitHub
+  and the listed blob size. Symbolic links and submodules are unsupported
+  entries. Work observations are collected from separate listings and have
+  their own retrieval times.
 
 A declaration is inert until a program passes its name to `index.scan`. The
 host resolves the declaration from the calling program's checked document.
@@ -57,12 +103,14 @@ grant for each repository, and wildcard discovery also needs the owner-wide
 grant. See [the host interface](spec/host-interface.md#the-index).
 
 A source is identified by its namespace and declaration name and owned by
-the declaring document. A second document claiming that source is a conflict.
+the declaring document's canonical path. A second document claiming that
+source returns `index.conflict`.
 The store keeps each scan attempt and the configuration and coverage used
 for it. Documents are identified by source and relative path. A GitHub path
-also includes the lowercase repository, as `owner/repo/path`, and the
-document's revision is its verified commit SHA. A locally scanned document
-has a content hash and retrieval time.
+also includes the lowercase repository, as `owner/repo/path`. The
+document's `revision` is the selected commit SHA when the content was last
+verified. A filesystem document carries a content hash and retrieval time
+after a successful read.
 
 GitHub work observations have singular kinds `issue`, `pull`, `branch`,
 `run`, `release` and `milestone`. The store keys an observation by source,
@@ -130,43 +178,92 @@ A seen file can have an unreadable outcome in a complete walk.
 
 ## Scan publication and freshness
 
-Each attempt has an identifier and a state. `running` identifies an open
-attempt. `complete` and `partial` identify committed results, with counts and
-the problems that limited coverage. `failed` records an unsuccessful attempt
-and a reason. The scan publishes its document changes, work observations,
-derived data, counts and terminal state together. A failed or cancelled scan
-rolls back its content changes. If a host is lost while an attempt is running,
-the next scan of that source can mark the attempt failed once it acquires
-the source lock and establishes that no writer holds it.
+### Attempts and published coverage
 
-Deletion requires a successful listing over comparable coverage. For the
-filesystem, the opened root must match the earlier document's scope and the
-current filters must still select that path. Changing or replacing a root
-or excluding a path leaves the prior path unconfirmed. For GitHub, the
-stored repository ID must match and the repository and path must be covered.
-An explicitly empty Git repository counts as covered. A truncated tree,
-missing listing page or failed enumeration leaves the scan partial. A
-partial scan can publish what it read and leaves previously present unseen
-paths unconfirmed.
-The host rechecks filesystem root identity and GitHub repository identity
-before publication. If it cannot confirm the same identity, the attempt fails.
+The host takes a per-source lock and writes a `running` attempt with an ID,
+run ID and configuration before acquisition. Readers can inspect that
+attempt in the source entry's `last_scan` from `index.sources()` while the
+previously committed data remains available. `complete` and `partial`
+describe committed scans. They carry file counts, coverage and any problems
+that limited coverage. The publication transaction commits the source
+configuration, document changes, work observations, extracts, search data
+and terminal attempt state together.
 
-Presence and content freshness are separate. A file that a scan saw but
-could not read is `present`, with the reason under `extraction`. It may have
-text, a hash and a retrieval time from an earlier read. Rereading the same
-bytes verifies them again and retains the time when those bytes were stored.
-A present path whose content the latest terminal scan failed to verify is
-`stale`, including a path that has never been read successfully. Search and
-element queries only use current content. Reading the path directly exposes
-the freshness flag along with any retained text. Confirmed deletions leave
-a `deleted` row with metadata and no text.
+Filesystem coverage records the opened root, its scope identity and whether
+the walk was complete. GitHub coverage records whether discovery completed
+and, for each repository, its numeric ID, commit SHA, file coverage and
+coverage by requested work kind. A truncated tree, missing listing page or
+failed enumeration can commit a `partial` scan with what was acquired. The
+repository snapshot and its work listings can have different completeness.
+A selected file that cannot be read can still occur in a `complete` scan.
+
+### Comparable coverage and deletion
+
+A scan marks a previously present, unseen path `deleted` only when the
+whole scan is complete, the current filters still select that path, and the
+previous scope was covered. Filesystem scope is the normalized root and the
+opened directory's device and inode. Replacing the root or excluding a path
+leaves the old path unconfirmed. For GitHub, the numeric repository ID must
+match a covered repository. An explicitly empty Git repository counts as
+covered. A scan that is partial, even because a requested work listing is
+incomplete, leaves all previously present unseen paths unconfirmed.
+Confirmed deletions leave a `deleted` metadata row without text or extracts.
+
+### Content freshness and retrieval
+
+`present` describes a path. `stale` describes whether its content was
+verified by the latest terminal attempt for the source. When a scan sees a
+path but cannot read it, the row is `present` and `extraction` records the
+reason. If the previous read was from the same scope, the row retains its
+text, hash, revision and retrieval time when available. A path that has
+never been read successfully is stale too. A successful reread of the same
+bytes in the same scope refreshes the verification and retains the time
+when those bytes were stored. Freshness reflects scan evidence, so a change
+at the source becomes visible when a later attempt observes it.
+
+Use `index.search` to find ranked full-text matches by source and
+`index.read` to get stored text and provenance for a path. The search uses
+PostgreSQL full-text matching with `simple` tokenization. Search and
+`index.extracts` use present content that the latest terminal attempt
+verified and extracts from the current versions. `index.read` exposes
+stale or deleted rows for inspection. `index.observations` gives the last
+recorded evidence for an item, with retrieval time and provider version.
+See the [index API](spec/host-interface.md#the-index) for the full results
+and available filters.
+
+### Failures, cancellation and recovery
+
+The host rechecks the filesystem root and each acquired GitHub repository's
+identity before publication. If it cannot confirm the same identity, the
+attempt fails. Failures or a cancellation detected before commit roll back
+the acquisition transaction. An attempt that started is recorded as
+`failed` with its reason where the database can be reached. Previously
+stored content remains available to `index.read`, but a newer failed
+attempt makes it stale for search and extract queries. An attempt still
+marked `running` has no effect on freshness. If a host exits without
+recording a terminal outcome, the next scan closes the abandoned attempt
+as failed after acquiring the source lock.
+
+Inspect the latest attempt and check `coverage`, `problems` or `reason`
+before treating an empty result as evidence of absence. Resolve a source,
+configuration or database failure and scan again to reverify the content.
+If the source lock is held, `index.busy` is a retryable error. A
+cancellation request is checked during acquisition and before publication.
+An in-flight connector request may need to return before the host can act
+on cancellation. If a process ends near commit, read back the latest
+attempt before drawing conclusions about what was published. See [runtime
+diagnostics](diagnostics.md#index-runtime-errors) for the error kinds.
+
+## Rebuilding extracts
 
 Repeated scans use the content hash to avoid re-extracting unchanged text
-when its requested extractors and versions still match. Source mutations
-are serialized against rebuilds. A rebuild uses retained text of present
-documents to regenerate search data and reconstruct the requested extracts.
-It only replaces extract rows whose version, outcome or content changed.
-Rebuild preserves retrieval and freshness evidence and needs no source read.
+when the requested extractors and their versions still match. A rebuild
+regenerates search vectors and reconstructs the extractors of the last
+published declaration from retained text of present documents. It updates
+missing or changed extracts, removes obsolete extracts and preserves
+retrieval and freshness evidence. Scans and rebuilds coordinate through
+source locks. Rebuild uses stored data and needs only `index.write`.
+Acquiring sources again requires a scan.
 
 ## What content is
 
@@ -202,24 +299,14 @@ records which:
 Extractors have versions. An extract made by another version of its
 extractor is out of date and is made again when the index is rebuilt.
 
-The `rust` extractor reads the tokens of a file and the items they declare.
-A function in a comment or a string is not found, because those are not
-tokens; a function that only a macro call would produce is not seen; and the
-extractor does not decide whether the file is valid Rust. It names an `impl`
-by its trait and type without their generic arguments. The `prio` extractor
-uses the `prio check` frontend. Unsupported versions and unrecognized
-document syntax, including the proposed [PNBS](decisions/0004-native-block-syntax.md)
-format, produce a `failed` extraction with a diagnostic note.
-
-## Declared records
-
-`index.apply()` stores the checked records and schemas of the calling
-document with their declaration path and source SHA-256. It reconciles that
-document's previous declarations atomically. An unchanged apply reports no
-changes. Removing a declaration only removes a row belonging to that
-document. A conflicting `namespace/kind/name` identity fails the whole
-operation. The `prio` extractor produces structure for `index.extracts`.
-Applying a declaration is a separate, capability-checked call.
+The `rust` extractor parses the declarations in a file without compiling
+it. It skips comments and strings as item sources and leaves macros
+unexpanded. It names an `impl` by its trait and type without their generic
+arguments. The `prio` extractor uses the `prio check` frontend. Unsupported
+versions and unrecognized document syntax, including the specified
+[PNBS 0.2 format](pnbs.md), produce a `failed` extraction with a diagnostic
+note. Successfully acquired text remains available independently of that
+extractor's failure.
 
 ### Limits
 
@@ -243,3 +330,156 @@ level, so a document cannot exhaust the stack of the host by nesting deeply.
 
 How YAML and TOML are read is part of the host interface:
 [structured text](spec/host-interface.md#structured-text).
+
+## Declared records
+
+`index.apply()` stores the checked records and schemas of the calling
+document with their declaration path and source SHA-256. It reconciles the
+document's declarations atomically. Unchanged records are reused. Removing
+a declaration removes only a row owned by that document. If another
+document in the same namespace owns the record ID or schema name, the
+operation fails with `index.conflict`.
+
+Use `index.records` to retrieve applied records and their associated schema
+names. A record discovered in scanned `.prio` content is a `prio.record`
+element available through `index.extracts`. A scan never applies the
+declarations of an acquired document.
+
+## Disposable PostgreSQL setup
+
+Run the filesystem example from the repository root in `nix develop` with
+Bash, as a regular user. The setup builds the CLI and starts a fresh
+PostgreSQL cluster with peer authentication in a private temporary
+directory. It listens only on a Unix socket. The same setup can be used
+with the [PostgreSQL integration examples](../examples/README.md).
+
+```sh
+set -e
+cargo build --locked -p prio-cli
+
+umask 077
+index_demo=$(mktemp -d /tmp/prio-index.XXXXXXXX)
+finish_index_demo() {
+  if pg_ctl -D "$index_demo/db" status >/dev/null 2>&1; then
+    pg_ctl -D "$index_demo/db" -m fast -w stop || return
+  fi
+  rm -rf -- "$index_demo"
+}
+trap finish_index_demo EXIT
+
+initdb --username="$(id -un)" --auth-local=peer --auth-host=reject \
+  --encoding=UTF8 --locale=C -D "$index_demo/db"
+pg_ctl -D "$index_demo/db" -l "$index_demo/postgres.log" \
+  -o "-c listen_addresses= -k $index_demo -p 54329" -w start
+createdb --host="$index_demo" --port=54329 --username="$(id -un)" knowledge
+cat > "$index_demo/host.toml" <<EOF
+[connections.knowledge]
+url = "host=$index_demo port=54329 user=$(id -un) dbname=knowledge"
+
+[index]
+connection = "knowledge"
+EOF
+```
+
+## Filesystem walkthrough
+
+[The example program](../examples/indexing/persistent.prio) declares a
+typed `guide.lantern` record and a `notes` source. The program and its one
+Markdown fixture are copied into the temporary directory so the walkthrough
+can change the fixture freely. A contract's `fs.read:./sample` request is
+relative to the program document. A command-line grant is relative to the
+working directory, so the walkthrough supplies an absolute path.
+
+With the shell and database from the [setup](#disposable-postgresql-setup),
+copy the inputs and define the three actions. Each call to `run_index_demo`
+launches its own `prio run` process and writes a distinct run report.
+
+```sh
+mkdir "$index_demo/sample"
+cp examples/indexing/persistent.prio "$index_demo/"
+cp examples/indexing/sample/lantern.md "$index_demo/sample/"
+
+run_index_demo() {
+  local action=$1 label=$2
+  shift 2
+  PRIO_CACHE_DIR="$index_demo/cache" ./target/debug/prio run "$index_demo/persistent.prio" \
+    --config "$index_demo/host.toml" --input "{\"action\":\"$action\"}" \
+    --out-dir "$index_demo/build" --report "$index_demo/$label.json" "$@"
+  cat "$index_demo/$label.json"
+}
+
+populate_index_demo() {
+  run_index_demo populate "$1" --grant index.write \
+    --grant "fs.read:$index_demo/sample"
+}
+
+populate_index_demo first-scan
+run_index_demo query current --grant index.read
+populate_index_demo same-content
+run_index_demo rebuild rebuild --grant index.write
+```
+
+Compare `detail.values[0]` in the reports. The first run applies one
+record and a complete scan adds `lantern.md`. The next run retrieves the
+record, the `Lantern care` heading, the search hit for `lantern` and the
+stored text with `stale = false`. It uses no source grant. The repeat
+reports `changed = 0` for the apply and `unchanged = 1` for the scan.
+Rebuild uses stored text with only `index.write`, and reports zero extract
+changes because the fixture's extracts are already current. The CLI may
+report contract requests that the current action does not need or receive.
+
+In the same disposable directory, make the file one byte larger than the
+default 1 MiB read limit, then remove it and scan again.
+
+```sh
+head -c 1048577 /dev/zero > "$index_demo/sample/lantern.md"
+populate_index_demo oversize-scan
+run_index_demo rebuild stale-rebuild --grant index.write
+run_index_demo query stale --grant index.read
+
+rm -- "$index_demo/sample/lantern.md"
+populate_index_demo deletion-scan
+run_index_demo query deleted --grant index.read
+```
+
+The oversize scan is complete with `unreadable = 1`. The query still finds
+the path and its previous text by direct read, with `state = "present"`,
+`stale = true` and extraction status `too-large`. Rebuild leaves that
+freshness unchanged. Search and headings are empty. After deletion in the
+same root with the same filters, the scan reports `deleted = 1`; the next
+query returns `state = "deleted"` without text. The applied record is still
+there because it belongs to the program document.
+
+When finished, exit the dedicated shell or run `finish_index_demo` to stop
+the server and remove the temporary directory.
+
+## GitHub fixture walkthrough
+
+[The GitHub program](../examples/indexing/persistent-github.prio) acquires
+`README.md` and an Issue from a fictional repository using
+[scripted transport responses](../examples/indexing/github-index-fixture.json).
+The fixture path is provided by the test host. The CLI's GitHub adapter
+choices are `off` and `gh`, so use the test instead of connecting to a
+live repository. From the repository root in `nix develop`, run as a
+regular user.
+
+```sh
+cargo test --locked -p prio-cli --test index github_example_persists_the_fixture_snapshot_for_a_query_without_github
+```
+
+The test starts its own disposable PostgreSQL server. The first guest run
+uses `index.write` and `github.read:example-org/sample-repo`. It checks that
+the acquisition completes and that every scripted request is a read. A
+separate `prio run` process opens the same store using `index.read` alone
+and reports the committed file at `example-org/sample-repo/README.md`, its
+commit SHA, and the closed Issue `example-org/sample-repo/7` with repository
+ID `1001` and its provider update time. The stored coverage identifies the
+same repository and revision and marks both its file tree and Issue
+listing complete. The test uses no GitHub credentials or network calls.
+
+For loss-of-coverage and repository replacement scenarios, run the
+[host fixture tests](../crates/prio-host/tests/index_github.rs).
+
+```sh
+cargo test --locked -p prio-host --test index_github
+```
