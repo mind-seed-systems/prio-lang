@@ -1,0 +1,27 @@
+# PostgreSQL parameterized query
+
+prio: 0.1
+namespace: example.integrations.postgres_query
+description: Query only a configured disposable database using bound parameters.
+
+## schema Request
+quantity: integer
+unit-price: decimal
+
+## subagent total
+version: 0.1.0
+purpose: Compute an exact decimal total in PostgreSQL
+entry: main
+input: Request
+capabilities:
+- db:example
+
+## script main
+```lua
+function main(input)
+  local conn = db.connect("example")
+  local rows = conn:query("select $1::integer * $2::numeric as total", {input.quantity, input["unit-price"]})
+  conn:close()
+  return {total = rows[1].total}
+end
+```

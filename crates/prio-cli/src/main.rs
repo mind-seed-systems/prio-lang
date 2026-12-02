@@ -3,6 +3,8 @@
 use std::io::Write;
 use std::path::PathBuf;
 use std::process::ExitCode;
+use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
 
 use prio_cli::commands;
 
@@ -38,6 +40,7 @@ Options of run:
   --report <path>            Write the run report as JSON
   --github <gh|off>          How the run reaches GitHub (default: off, it does not)
   --ledger <path>            The effect ledger; required with --github gh
+  --agents <path>            A recorded fixture that answers agent.* (default: none is reachable)
 
   version                    Print version information
   help                       Print this text
@@ -69,7 +72,10 @@ fn real_main() -> ExitCode {
         "inspect" => commands::inspect(&args, &mut out, &mut err),
         "agents" => commands::agents(&args, &mut out, &mut err),
         "build" => commands::build(&args, &mut out, &mut err),
-        "run" => commands::run(&args, &mut out, &mut err),
+        "run" => match cancel_on_signals() {
+            Ok(cancel) => commands::run_cancellable(&args, &mut out, &mut err, cancel),
+            Err(message) => Err(message),
+        },
         other => {
             let _ = writeln!(err, "prio: unknown command '{other}'\n");
             let _ = err.write_all(USAGE.as_bytes());
@@ -83,6 +89,20 @@ fn real_main() -> ExitCode {
             ExitCode::from(2)
         }
     }
+}
+
+/// The cancellation of a run. An interrupt (SIGINT) or a termination signal
+/// (SIGTERM) sets it, and the host cancels the run as its specification says:
+/// the program's next call is answered with the cancellation, and a program
+/// that makes none is stopped after a grace period. Without this the signal
+/// would end `prio` where it stood.
+fn cancel_on_signals() -> Result<Arc<AtomicBool>, String> {
+    let cancel = Arc::new(AtomicBool::new(false));
+    for signal in [signal_hook::consts::SIGINT, signal_hook::consts::SIGTERM] {
+        signal_hook::flag::register(signal, Arc::clone(&cancel))
+            .map_err(|e| format!("cannot take over the signals that cancel a run: {e}"))?;
+    }
+    Ok(cancel)
 }
 
 fn paths(args: &[String]) -> Vec<PathBuf> {

@@ -1,6 +1,7 @@
 //! Running a program: the host side of the protocol.
 
 use std::io::{BufRead, BufReader, Read, Write};
+use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -332,8 +333,14 @@ impl Host {
             }
         };
         let isolation = launched.layers.clone();
+        // The program gets a process group of its own. An interrupt typed at
+        // a terminal goes to the terminal's foreground group, which is the
+        // host's: it reaches the host, which cancels the run, and not the
+        // program or the layers that confine it, which it would end where
+        // they stand.
         let mut child = match launched
             .command
+            .process_group(0)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -383,7 +390,13 @@ impl Host {
             );
             let cancel = options.cancel.clone();
             let deadline = started + Duration::from_secs(limits.wall_seconds);
-            let grace = options.cancel_grace;
+            // A contract that says `cancellation: immediate` is killed when
+            // the run is cancelled; any other gets the grace period to reach
+            // its next host call and unwind.
+            let grace = match contract.get("cancellation").and_then(Json::as_str) {
+                Some("immediate") => Duration::ZERO,
+                _ => options.cancel_grace,
+            };
             std::thread::spawn(move || {
                 let mut cancelled_at: Option<Instant> = None;
                 while !finished.load(Ordering::SeqCst) {

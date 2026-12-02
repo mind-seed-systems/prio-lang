@@ -7,6 +7,7 @@ use std::sync::atomic::AtomicBool;
 
 use prio_host::config::Standing;
 use prio_host::modules::Module;
+use prio_host::modules::agent::{Agent, FixtureAdapter};
 use prio_host::modules::core::Core;
 use prio_host::modules::db::Db;
 use prio_host::modules::github::{GhCli, GitHub};
@@ -294,6 +295,21 @@ fn print_outcome(report: &Report, err: &mut dyn Write) {
 /// `effects.*` function fails with `host.unavailable`: a run reaches GitHub
 /// only when the person starting it says so. With it, writes need somewhere
 /// to be remembered, so the ledger is required.
+/// The `agent` namespace of a run. Other subagents are reached only through
+/// an adapter. Without `--agents` it is the disabled one: every `agent.*`
+/// function fails with `agent.unavailable`. With `--agents <file>` a recorded
+/// fixture answers, for tests and demonstrations. There is no adapter for a
+/// live system yet.
+fn agent_module(options: &Options) -> Result<Box<dyn Module>, String> {
+    match options.value("agents") {
+        None => Ok(Box::new(Agent::disabled())),
+        Some(path) => {
+            let fixture = FixtureAdapter::load(Path::new(path)).map_err(|e| printable(&e))?;
+            Ok(Box::new(Agent::new(Box::new(fixture))))
+        }
+    }
+}
+
 fn github_module(options: &Options) -> Result<Option<Box<dyn Module>>, String> {
     let ledger = options.value("ledger");
     match options.value("github").unwrap_or("off") {
@@ -330,6 +346,18 @@ fn github_module(options: &Options) -> Result<Option<Box<dyn Module>>, String> {
 
 /// `prio run`: build if needed, then run under the host.
 pub fn run(args: &[String], out: &mut dyn Write, err: &mut dyn Write) -> CommandResult {
+    run_cancellable(args, out, err, Arc::new(AtomicBool::new(false)))
+}
+
+/// [`run`], cancelled when `cancel` is set. The `prio` command sets it when
+/// it receives an interrupt or a termination signal; the host then cancels
+/// the run as `docs/spec/host-interface.md` says.
+pub fn run_cancellable(
+    args: &[String],
+    out: &mut dyn Write,
+    err: &mut dyn Write,
+    cancel: Arc<AtomicBool>,
+) -> CommandResult {
     let options = Options::parse(
         args,
         &[
@@ -345,6 +373,7 @@ pub fn run(args: &[String], out: &mut dyn Write, err: &mut dyn Write) -> Command
             "github",
             "ledger",
             "config",
+            "agents",
         ],
         &["force", "grant-requested", "quiet"],
     )?;
@@ -486,7 +515,7 @@ pub fn run(args: &[String], out: &mut dyn Write, err: &mut dyn Write) -> Command
         input,
         granted: Capabilities::parse(&granted),
         out_dir: options.value("out").map(PathBuf::from),
-        cancel: Arc::new(AtomicBool::new(false)),
+        cancel,
         document: Some(document),
         ..RunOptions::default()
     };
@@ -504,6 +533,7 @@ pub fn run(args: &[String], out: &mut dyn Write, err: &mut dyn Write) -> Command
         modules.push(Box::new(Index::new(connection.clone())));
     }
     modules.extend(github_module(&options)?);
+    modules.push(agent_module(&options)?);
     let mut host = Host::new(modules);
     let report = host.run(&output.executable, &output.manifest, &run_options, out);
     print_outcome(&report, err);

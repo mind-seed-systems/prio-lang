@@ -1,0 +1,28 @@
+# Architecture decisions
+
+prio: 0.1
+namespace: example.knowledge.architecture_decisions
+description: Model decisions, alternatives and traceable supersession.
+
+## schema Decision
+title: string
+status: "proposed" | "accepted" | "superseded"
+date: timestamp
+replaces: Decision?
+rationale: string
+tags: [string]
+
+## record decision.manual : Decision
+title: Manual release checklist
+status: superseded
+date: 2026-01-10T00:00:00Z
+rationale: The checklist was difficult to reproduce.
+tags: [release]
+
+## record decision.automated : Decision
+title: Reproducible release checks
+status: accepted
+date: 2026-02-01T00:00:00Z
+replaces: @decision.manual
+rationale: Every release should have evidence from the same checks.
+tags: [release, quality]

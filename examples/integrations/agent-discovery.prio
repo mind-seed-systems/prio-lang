@@ -1,0 +1,23 @@
+# Subagent discovery
+
+prio: 0.1
+namespace: example.integrations.agent_discovery
+description: List known contracts via the host adapter, not an ambient agent registry.
+
+## subagent discover
+version: 0.1.0
+purpose: Discover registered contracts
+entry: main
+capabilities: [subagent.discover]
+
+## script main
+```lua
+function main()
+  local names = {}
+  for _, contract in ipairs(agent.discover()) do
+    table.insert(names, contract.namespace .. "/" .. contract.name)
+  end
+  table.sort(names)
+  return {names = names}
+end
+```

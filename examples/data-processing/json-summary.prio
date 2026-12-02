@@ -1,0 +1,31 @@
+# JSON summary
+
+prio: 0.1
+namespace: example.data_processing.json_summary
+description: Parse JSON text and compute a typed result.
+
+## schema Request
+document: string
+
+## schema Result
+active: integer
+total: integer
+
+## subagent main
+version: 0.1.0
+purpose: Parse JSON text and compute a typed result.
+entry: main
+input: Request
+output: Result
+
+## script main
+```lua
+function main(input)
+  local document = parse.json(input.document)
+  local active = 0
+  for _, item in ipairs(document.items) do
+    if item.active then active = active + 1 end
+  end
+  return {active = active, total = #document.items}
+end
+```

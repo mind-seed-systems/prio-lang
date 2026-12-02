@@ -22,9 +22,18 @@ prio-lang = { path = "../prio-lang" }
 prio-host = { path = "../prio-host" }
 serde_json = { version = "1", features = ["preserve_order"] }
 sha2 = "0.10"
+# `prio run`: an interrupt or a termination signal cancels the run instead
+# of ending the process. Setting a flag from a signal handler needs `unsafe`,
+# which this workspace forbids; this crate does it behind a safe function.
+signal-hook = "0.4"
 
 [build-dependencies]
 sha2 = "0.10"
 
 [lints]
 workspace = true
+
+[dev-dependencies]
+# The tests of `prio run` send it signals, as a terminal or a service manager
+# would.
+rustix = { version = "1", default-features = false, features = ["std", "process"] }

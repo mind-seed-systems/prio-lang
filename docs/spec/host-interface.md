@@ -18,7 +18,8 @@ the host does not hand it.
 | `parse.*`, `encode.json`, `hash.sha256`, `prio.*`, `clock.now`, `out.write` | Implemented |
 | `db.*` | Implemented for PostgreSQL. Connections are not encrypted: TLS is not supported in 0.1. |
 | `github.*`, `effects.*` | Implemented, and verified against scripted, synthetic responses only: nothing here has been exercised against GitHub itself. A host provides them only when it is started with them (see [Access](#access)). |
-| `index.*`, `agent.*` | Specified below; not implemented yet. A call fails with `host.unavailable`. |
+| `agent.*` | Implemented with two adapters: `disabled` (the default; every call fails with `agent.unavailable`) and a recorded `fixture` for tests. There is no adapter for a live system: see [Orin integration](../orin.md). |
+| `index.*` | Specified below; not implemented yet. A call fails with `host.unavailable`. |
 
 ## Protocol
 
@@ -136,12 +137,17 @@ The limits of a run are the host's, tightened by the contract's `timeout` and
 
 ## Cancellation
 
-When a run is cancelled (the host receives an interrupt or a termination
-signal), the host answers the program's next call with a cancellation instead
-of performing it. The program unwinds: cancellation is not an error and
-`pcall` does not catch it. If the program does not reach a host call within
-two seconds, the host kills it. A contract with `cancellation: immediate` is
-killed at once.
+A run is cancelled when whoever started it says so. `prio run` cancels its
+run when it receives an interrupt (SIGINT) or a termination signal (SIGTERM),
+and then exits with status 130. The program runs in a process group of its
+own, so an interrupt typed at a terminal reaches the host and not the
+program, which it would end where it stands.
+
+When a run is cancelled, the host answers the program's next call with a
+cancellation instead of performing it. The program unwinds: cancellation is
+not an error and `pcall` does not catch it. If the program does not reach a
+host call within two seconds, the host kills it. A contract with
+`cancellation: immediate` is killed at once.
 
 A call that is in progress when the run is cancelled is interrupted where the
 host can interrupt it, and is then answered with the cancellation like a call

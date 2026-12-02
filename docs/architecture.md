@@ -101,9 +101,12 @@ The manifest contains no timestamps and no absolute paths.
 ### The build key
 
 A build is identified by its **build key**: a hash over the language version,
-the compiler version, the host interface version, the source hash, the
-subagent name, the runtime source hash, the full toolchain version and the
-flags. The key is written into the manifest and compiled into the program.
+the compiler version, the host interface version, the source hash, the source
+file's name, the subagent name, the runtime source hash, the full toolchain
+version and the flags. The file's name is in it because the program reports
+positions by that name and the artifacts are named after it: the same text
+under another name is another build. The key is written into the manifest and
+compiled into the program.
 
 - `prio build` reuses existing artifacts only if the manifest has the key a
   fresh build would have **and** every artifact still has the hash the

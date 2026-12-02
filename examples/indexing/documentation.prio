@@ -1,0 +1,15 @@
+# Documentation index declaration
+
+prio: 0.1
+namespace: example.indexing.documentation
+description: Select Markdown documents while excluding drafts and generated files.
+
+> Declaration only: writing or checking this document does not scan anything.
+## index docs
+source: fs
+root: ../../docs
+include: [**/*.md]
+exclude: [drafts/**, generated/**]
+extract: [text, markdown]
+visibility: public
+max-file-bytes: 262144

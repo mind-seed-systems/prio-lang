@@ -1,0 +1,47 @@
+# Record selection
+
+prio: 0.1
+namespace: example.data_processing.record_selection
+description: Filter the program's own typed records rather than external data.
+
+## schema Item
+title: string
+active: boolean
+
+## record item.one : Item
+title: First
+active: true
+
+## record item.two : Item
+title: Second
+active: false
+
+## record item.three : Item
+title: Third
+active: true
+
+## schema Request
+active: boolean
+
+## schema Result
+count: integer
+titles: [string]
+
+## subagent main
+version: 0.1.0
+purpose: Filter the program's own typed records rather than external data.
+entry: main
+input: Request
+output: Result
+
+## script main
+```lua
+function main(input)
+  local titles = {}
+  for _, record in ipairs(prio.records("Item")) do
+    if record.data.active == input.active then table.insert(titles, record.data.title) end
+  end
+  table.sort(titles)
+  return {count = #titles, titles = titles}
+end
+```

@@ -1,0 +1,31 @@
+# Text normalization
+
+prio: 0.1
+namespace: example.fundamentals.text_normalization
+description: Normalize ASCII tags and count matches using Lua patterns.
+
+## schema Request
+text: string
+
+## schema Result
+normalized: string
+count: integer
+
+## subagent main
+version: 0.1.0
+purpose: Normalize ASCII tags and count matches using Lua patterns.
+entry: main
+input: Request
+output: Result
+
+## script main
+```lua
+function main(input)
+  local cleaned = string.lower(input.text)
+  local tags = {}
+  for tag in string.gmatch(cleaned, "[%w_-]+") do
+    table.insert(tags, tag)
+  end
+  return {normalized = table.concat(tags, ","), count = #tags}
+end
+```

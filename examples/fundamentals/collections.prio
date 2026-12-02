@@ -1,0 +1,33 @@
+# Collection aggregation
+
+prio: 0.1
+namespace: example.fundamentals.collections
+description: Aggregate bounded input using numeric and generic loops.
+
+## schema Request
+values: [integer]
+
+## schema Result
+count: integer
+sum: integer
+largest: integer?
+
+## subagent main
+version: 0.1.0
+purpose: Aggregate bounded input using numeric and generic loops.
+entry: main
+input: Request
+output: Result
+
+## script main
+```lua
+function main(input)
+  local total = 0
+  local largest = nil
+  for _, value in ipairs(input.values) do
+    total = total + value
+    if largest == nil or value > largest then largest = value end
+  end
+  return {count = #input.values, sum = total, largest = largest}
+end
+```

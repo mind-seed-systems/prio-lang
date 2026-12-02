@@ -119,6 +119,12 @@ Without Nix you need rustc 1.95.0 (see `rust-toolchain.toml`), a C linker with
 a static C library, `bubblewrap` and `prlimit`. [docs/development.md](docs/development.md)
 has the details and the test commands.
 
+## Examples
+
+The [example corpus](examples/README.md) contains structured knowledge,
+index declarations, offline programs with expected results, and scoped host
+integration examples across several domains.
+
 ## Installing
 
 ```console
@@ -146,8 +152,8 @@ package. Compiled runtimes are cached in `$XDG_CACHE_HOME/prio` (or
 | PostgreSQL access through the host, migrations | Implemented, without TLS |
 | The index | Planned next |
 | GitHub: reads with complete pagination, writes as external effects through an idempotency ledger (`github.*`, `effects.*`) | Implemented; tested against a scripted transport. The real transport (`gh`) is exercised only through its pure parts |
-| Reconciliation of an owner's repositories | Planned next |
-| Orin integration | Adapter contract only; no live interface exists to integrate with |
+| Reconciliation of an owner's repositories, written in Prio ([docs/reconciliation.md](docs/reconciliation.md)) | Implemented and tested against a synthetic organisation |
+| Orin integration | The adapter contract, with a disabled default and a recorded fixture adapter, tested. No live interface exists to integrate with |
 
 [docs/requirements.md](docs/requirements.md) maps every requirement to the
 evidence for it and is kept current.

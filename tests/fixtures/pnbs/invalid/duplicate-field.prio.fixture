@@ -1,0 +1,10 @@
+@document "Invalid"
+prio: 0.2
+namespace: example.invalid
+@record item
+  detail: Example
+  @txt detail
+Other
+  @end txt
+@end record
+@end document

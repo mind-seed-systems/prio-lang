@@ -11,6 +11,7 @@
 | [data-handling.md](data-handling.md) | What is public, what is private, how the line is kept |
 | [orin.md](orin.md) | Subagents and the state of Orin integration |
 | [development.md](development.md) | Building, testing, the agent workflow and automatic integration |
+| [reconciliation.md](reconciliation.md) | The reconciliation workload: what it reads, finds and does, and how it is tested |
 | [requirements.md](requirements.md) | Each requirement of the MVP and the evidence for it |
 | [future-language.md](future-language.md) | What Prio is meant to become: capabilities, statuses, the order of work, open questions |
 | [dependencies.md](dependencies.md) | Third-party crates and their licences (generated) |

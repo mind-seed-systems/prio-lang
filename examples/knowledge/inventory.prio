@@ -1,0 +1,29 @@
+# Inventory records
+
+prio: 0.1
+namespace: example.knowledge.inventory
+description: Represent synthetic inventory with exact decimal prices and units.
+
+## schema Item
+sku: string
+quantity: integer
+unit: "piece" | "box"
+unit-price: decimal
+currency: "EUR"
+location: string
+
+## record stock.fasteners : Item
+sku: F-001
+quantity: 42
+unit: box
+unit-price: "12.50"
+currency: EUR
+location: A-01
+
+## record stock.panels : Item
+sku: P-002
+quantity: 8
+unit: piece
+unit-price: "24.95"
+currency: EUR
+location: B-02

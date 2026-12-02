@@ -1,0 +1,36 @@
+# Descriptive statistics
+
+prio: 0.1
+namespace: example.science.descriptive_statistics
+description: Calculate summary statistics for a bounded nonempty sample.
+
+## schema Request
+values: [number]
+
+## schema Result
+count: integer
+mean: number
+minimum: number
+maximum: number
+
+## subagent main
+version: 0.1.0
+purpose: Calculate summary statistics for a bounded nonempty sample.
+entry: main
+input: Request
+output: Result
+
+## script main
+```lua
+function main(input)
+  assert(#input.values > 0 and #input.values <= 1000)
+  local total = 0.0
+  local low, high = input.values[1], input.values[1]
+  for _, value in ipairs(input.values) do
+    total = total + value
+    low = math.min(low, value)
+    high = math.max(high, value)
+  end
+  return {count = #input.values, mean = total / #input.values, minimum = low, maximum = high}
+end
+```

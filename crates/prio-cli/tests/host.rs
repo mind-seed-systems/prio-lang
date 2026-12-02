@@ -383,6 +383,30 @@ fn a_cancelled_program_that_never_calls_the_host_is_killed_after_the_grace_perio
 }
 
 #[test]
+fn a_contract_that_asks_for_immediate_cancellation_is_not_given_a_grace_period() {
+    // `cancellation: immediate`: the program is killed when the run is
+    // cancelled, whatever grace period the host would give another.
+    let document = with_capabilities(
+        "cancellation: immediate\n",
+        "function main()\n  while true do end\nend",
+    );
+    let cancel = Arc::new(AtomicBool::new(false));
+    let trigger = cancel.clone();
+    let canceller = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(200));
+        trigger.store(true, Ordering::SeqCst);
+    });
+    let run = run_code("cancel-immediate", &document, Json::Null, &[], |options| {
+        options.cancel = cancel;
+        options.cancel_grace = Duration::from_secs(60);
+    });
+    canceller.join().unwrap();
+    assert_eq!(run.outcome, Outcome::Cancelled);
+    // With the grace period it would have taken a minute.
+    assert!(run.elapsed < Duration::from_secs(20), "{:?}", run.elapsed);
+}
+
+#[test]
 fn contracts_are_checked_at_the_way_in_and_the_way_out() {
     let document = "# Test\n\nprio: 0.1\nnamespace: test.host\n\n## schema Request\ncount: integer\nlabel: string?\n\n## schema Reply\ntotal: integer\n\n## subagent test\nversion: 0.1.0\npurpose: Contract checks\nentry: main\ninput: Request\noutput: Reply\nerrors: [test.expected]\n\n## script main\n```lua\nfunction main(input)\n  if input.label == \"bad-output\" then return {total = \"many\"} end\n  if input.label == \"declared\" then error({kind = \"test.expected\", message = \"as declared\"}) end\n  if input.label == \"undeclared\" then error({kind = \"test.surprise\", message = \"not declared\"}) end\n  if input.label == \"fault\" then return input.count + nil end\n  return {total = input.count * 2}\nend\n```\n";
     let good = run_code("contract-good", document, json!({"count": 21}), &[], |_| {});
@@ -531,6 +555,48 @@ fn values_that_cannot_cross_the_boundary_are_errors_in_the_program() {
 }
 
 // ----- artifacts ----------------------------------------------------------
+
+#[test]
+fn a_document_built_under_another_name_is_built_afresh() {
+    // The file name is an input of the build: the program reports where it
+    // failed by that name, and its artifacts are named after it. A current
+    // build of the same text under another name is not that build.
+    let dir = common::scratch("renamed");
+    let text = common::program("function main()\n  error(\"boom\")\nend");
+    let out = dir.join("out");
+    let options = |name: &str| BuildOptions {
+        source: common::write_document(&dir, name, &text),
+        agent: None,
+        out_dir: Some(out.clone()),
+        force: false,
+    };
+    let first = build(&options("one.prio")).unwrap_or_else(|e| panic!("{}", e.render()));
+    let second = build(&options("two.prio")).unwrap_or_else(|e| panic!("{}", e.render()));
+    assert!(!second.reused);
+    assert_ne!(second.manifest["build_key"], first.manifest["build_key"]);
+    for artifact in [&second.rust, &second.assembly, &second.executable] {
+        assert!(artifact.is_file(), "{} was not written", artifact.display());
+    }
+    let mut host = Host::new(vec![Box::new(Core { fixed_time: None })]);
+    let run_options = RunOptions {
+        isolation: common::isolation(),
+        use_cgroup: false,
+        ..RunOptions::default()
+    };
+    let outcome = host
+        .run(
+            &second.executable,
+            &second.manifest,
+            &run_options,
+            &mut Vec::new(),
+        )
+        .outcome;
+    assert_eq!(failed_message(&outcome), "two.prio:14: boom");
+    // Under the same name again, it is the same build.
+    let again = build(&options("two.prio")).unwrap_or_else(|e| panic!("{}", e.render()));
+    assert!(again.reused);
+    assert_eq!(again.manifest["build_key"], second.manifest["build_key"]);
+}
 
 #[test]
 fn stale_and_tampered_artifacts_are_never_run() {

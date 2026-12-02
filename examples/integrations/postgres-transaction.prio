@@ -1,0 +1,31 @@
+# PostgreSQL transaction
+
+prio: 0.1
+namespace: example.integrations.postgres_transaction
+description: Demonstrate transaction and parameter binding with a temporary table.
+
+## schema Request
+name: string
+
+## subagent temporary_example
+version: 0.1.0
+purpose: Insert and read a synthetic row in a disposable session
+entry: main
+input: Request
+capabilities:
+- db:example
+
+## script main
+```lua
+function main(input)
+  local conn = db.connect("example")
+  local result = conn:transaction(function(tx)
+    tx:exec("create temporary table prio_sample (name text) on commit drop")
+    tx:exec("insert into prio_sample (name) values ($1)", {input.name})
+    local rows = tx:query("select name from prio_sample")
+    return {name = rows[1].name}
+  end)
+  conn:close()
+  return result
+end
+```

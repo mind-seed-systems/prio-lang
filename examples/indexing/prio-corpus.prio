@@ -1,0 +1,13 @@
+# Prio corpus declaration
+
+prio: 0.1
+namespace: example.indexing.prio_corpus
+description: Describe indexing Prio documents without executing their scripts.
+
+## index knowledge
+source: fs
+root: ..
+include: [**/*.prio]
+exclude: [**/prio-out/**]
+extract: [text, prio]
+visibility: public

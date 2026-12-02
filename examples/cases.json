@@ -1,0 +1,726 @@
+[
+  {
+    "path": "fundamentals/arithmetic.prio",
+    "cases": [
+      {
+        "input": {
+          "dividend": 17,
+          "divisor": 5
+        },
+        "expected": {
+          "quotient": 3,
+          "remainder": 2
+        }
+      },
+      {
+        "input": {
+          "dividend": -17,
+          "divisor": 5
+        },
+        "expected": {
+          "quotient": -4,
+          "remainder": 3
+        }
+      }
+    ]
+  },
+  {
+    "path": "fundamentals/collections.prio",
+    "cases": [
+      {
+        "input": {
+          "values": [
+            3,
+            -7,
+            4
+          ]
+        },
+        "expected": {
+          "count": 3,
+          "sum": 0,
+          "largest": 4
+        }
+      },
+      {
+        "input": {
+          "values": []
+        },
+        "expected": {
+          "count": 0,
+          "sum": 0
+        }
+      }
+    ]
+  },
+  {
+    "path": "fundamentals/closures.prio",
+    "cases": [
+      {
+        "input": {
+          "start": 10,
+          "step": 3
+        },
+        "expected": {
+          "first": 13,
+          "second": 16,
+          "independent": 13
+        }
+      }
+    ]
+  },
+  {
+    "path": "fundamentals/text-normalization.prio",
+    "cases": [
+      {
+        "input": {
+          "text": "  Rust, LUA;  Prio-lang"
+        },
+        "expected": {
+          "normalized": "rust,lua,prio-lang",
+          "count": 3
+        }
+      },
+      {
+        "input": {
+          "text": "!!!"
+        },
+        "expected": {
+          "normalized": "",
+          "count": 0
+        }
+      }
+    ]
+  },
+  {
+    "path": "fundamentals/stable-order.prio",
+    "cases": [
+      {
+        "input": {
+          "items": [
+            {
+              "name": "A",
+              "priority": 1
+            },
+            {
+              "name": "B",
+              "priority": 2
+            },
+            {
+              "name": "C",
+              "priority": 1
+            }
+          ]
+        },
+        "expected": {
+          "order": [
+            "B",
+            "A",
+            "C"
+          ]
+        }
+      }
+    ]
+  },
+  {
+    "path": "fundamentals/protected-errors.prio",
+    "cases": [
+      {
+        "input": {
+          "value": 3
+        },
+        "expected": {
+          "accepted": true,
+          "value": 3
+        }
+      },
+      {
+        "input": {
+          "value": -1
+        },
+        "expected": {
+          "accepted": false
+        }
+      }
+    ]
+  },
+  {
+    "path": "data-processing/json-summary.prio",
+    "cases": [
+      {
+        "input": {
+          "document": "{\"items\":[{\"active\":true},{\"active\":false},{\"active\":true}]}"
+        },
+        "expected": {
+          "active": 2,
+          "total": 3
+        }
+      }
+    ]
+  },
+  {
+    "path": "data-processing/yaml-settings.prio",
+    "cases": [
+      {
+        "input": {
+          "document": "service:\n  name: worker\n  workers: 4\n"
+        },
+        "expected": {
+          "name": "worker",
+          "workers": 4
+        }
+      }
+    ]
+  },
+  {
+    "path": "data-processing/toml-settings.prio",
+    "cases": [
+      {
+        "input": {
+          "document": "[package]\nname = \"sample\"\n[features]\nenabled = true\n"
+        },
+        "expected": {
+          "name": "sample",
+          "enabled": true
+        }
+      }
+    ]
+  },
+  {
+    "path": "data-processing/markdown-outline.prio",
+    "cases": [
+      {
+        "input": {
+          "document": "# Overview\n[Guide](guide.md)\n```text\n# Not a heading\n```\n## Details\n"
+        },
+        "expected": {
+          "headings": 2,
+          "links": 1,
+          "first-anchor": "overview"
+        }
+      }
+    ]
+  },
+  {
+    "path": "data-processing/fingerprint.prio",
+    "cases": [
+      {
+        "input": {
+          "text": "abc"
+        },
+        "expected": {
+          "digest": "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
+          "bytes": 3
+        }
+      },
+      {
+        "input": {
+          "text": ""
+        },
+        "expected": {
+          "digest": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "bytes": 0
+        }
+      }
+    ]
+  },
+  {
+    "path": "data-processing/schema-validation.prio",
+    "cases": [
+      {
+        "input": {
+          "document": "{\"name\":\"sample\",\"quantity\":2}"
+        },
+        "expected": {
+          "valid": true,
+          "name": "sample"
+        }
+      },
+      {
+        "input": {
+          "document": "{\"name\":\"sample\",\"quantity\":\"two\"}"
+        },
+        "expected": {
+          "valid": false,
+          "kind": "schema.mismatch"
+        }
+      },
+      {
+        "input": {
+          "document": "{\"name\":"
+        },
+        "expected": {
+          "valid": false,
+          "kind": "parse.error"
+        }
+      }
+    ]
+  },
+  {
+    "path": "data-processing/record-selection.prio",
+    "cases": [
+      {
+        "input": {
+          "active": true
+        },
+        "expected": {
+          "count": 2,
+          "titles": [
+            "First",
+            "Third"
+          ]
+        }
+      },
+      {
+        "input": {
+          "active": false
+        },
+        "expected": {
+          "count": 1,
+          "titles": [
+            "Second"
+          ]
+        }
+      }
+    ]
+  },
+  {
+    "path": "engineering/release-readiness.prio",
+    "cases": [
+      {
+        "input": {
+          "checks": [
+            {
+              "name": "test",
+              "status": "passed"
+            },
+            {
+              "name": "lint",
+              "status": "missing"
+            }
+          ]
+        },
+        "expected": {
+          "ready": false,
+          "passed": 1,
+          "blocked": 1
+        }
+      },
+      {
+        "input": {
+          "checks": []
+        },
+        "expected": {
+          "ready": false,
+          "passed": 0,
+          "blocked": 0
+        }
+      },
+      {
+        "input": {
+          "checks": [
+            {
+              "name": "test",
+              "status": "passed"
+            }
+          ]
+        },
+        "expected": {
+          "ready": true,
+          "passed": 1,
+          "blocked": 0
+        }
+      }
+    ]
+  },
+  {
+    "path": "engineering/change-plan.prio",
+    "cases": [
+      {
+        "input": {
+          "desired": [
+            "c",
+            "b",
+            "b"
+          ],
+          "observed": [
+            "a",
+            "b"
+          ]
+        },
+        "expected": {
+          "create": [
+            "c"
+          ],
+          "retain": [
+            "b"
+          ],
+          "remove": [
+            "a"
+          ]
+        }
+      }
+    ]
+  },
+  {
+    "path": "engineering/dependency-order.prio",
+    "cases": [
+      {
+        "input": {
+          "components": [
+            {
+              "name": "api",
+              "needs": [
+                "db"
+              ]
+            },
+            {
+              "name": "db",
+              "needs": []
+            },
+            {
+              "name": "worker",
+              "needs": [
+                "db"
+              ]
+            }
+          ]
+        },
+        "expected": {
+          "complete": true,
+          "ordered": [
+            "db",
+            "api",
+            "worker"
+          ],
+          "remaining": 0
+        }
+      },
+      {
+        "input": {
+          "components": [
+            {
+              "name": "a",
+              "needs": [
+                "b"
+              ]
+            },
+            {
+              "name": "b",
+              "needs": [
+                "a"
+              ]
+            },
+            {
+              "name": "root",
+              "needs": []
+            }
+          ]
+        },
+        "expected": {
+          "complete": false,
+          "ordered": [
+            "root"
+          ],
+          "remaining": 2
+        }
+      }
+    ]
+  },
+  {
+    "path": "engineering/log-counts.prio",
+    "cases": [
+      {
+        "input": {
+          "lines": [
+            "INFO ready",
+            "ERROR fault",
+            "WARN retry",
+            "malformed",
+            "ERROR stop"
+          ]
+        },
+        "expected": {
+          "errors": 2,
+          "warnings": 1,
+          "info": 1,
+          "unknown": 1
+        }
+      }
+    ]
+  },
+  {
+    "path": "operations/stock-reorder.prio",
+    "cases": [
+      {
+        "input": {
+          "stock": {
+            "on-hand": 3,
+            "minimum": 5,
+            "target": 12
+          }
+        },
+        "expected": {
+          "reorder": true,
+          "quantity": 9
+        }
+      },
+      {
+        "input": {
+          "stock": {
+            "on-hand": 5,
+            "minimum": 5,
+            "target": 12
+          }
+        },
+        "expected": {
+          "reorder": false,
+          "quantity": 0
+        }
+      }
+    ]
+  },
+  {
+    "path": "operations/invoice-minor-units.prio",
+    "cases": [
+      {
+        "input": {
+          "lines": [
+            {
+              "quantity": 3,
+              "unit-cents": 1250
+            },
+            {
+              "quantity": 2,
+              "unit-cents": 99
+            }
+          ]
+        },
+        "expected": {
+          "subtotal-cents": 3948,
+          "line-count": 2
+        }
+      },
+      {
+        "input": {
+          "lines": []
+        },
+        "expected": {
+          "subtotal-cents": 0,
+          "line-count": 0
+        }
+      }
+    ]
+  },
+  {
+    "path": "operations/capacity.prio",
+    "cases": [
+      {
+        "input": {
+          "capacity": 5,
+          "jobs": [
+            {
+              "name": "a",
+              "units": 3
+            },
+            {
+              "name": "b",
+              "units": 4
+            },
+            {
+              "name": "c",
+              "units": 2
+            }
+          ]
+        },
+        "expected": {
+          "accepted": [
+            "a",
+            "c"
+          ],
+          "deferred": [
+            "b"
+          ],
+          "remaining": 0
+        }
+      }
+    ]
+  },
+  {
+    "path": "science/descriptive-statistics.prio",
+    "cases": [
+      {
+        "input": {
+          "values": [
+            2,
+            4,
+            6,
+            8
+          ]
+        },
+        "expected": {
+          "count": 4,
+          "mean": 5.0,
+          "minimum": 2,
+          "maximum": 8
+        }
+      }
+    ]
+  },
+  {
+    "path": "science/unit-conversion.prio",
+    "cases": [
+      {
+        "input": {
+          "celsius": 0
+        },
+        "expected": {
+          "fahrenheit": 32.0
+        }
+      },
+      {
+        "input": {
+          "celsius": -40
+        },
+        "expected": {
+          "fahrenheit": -40.0
+        }
+      },
+      {
+        "input": {
+          "celsius": 100
+        },
+        "expected": {
+          "fahrenheit": 212.0
+        }
+      }
+    ]
+  },
+  {
+    "path": "security/authorization-plan.prio",
+    "cases": [
+      {
+        "input": {
+          "action": "read",
+          "requested": [
+            "read"
+          ],
+          "granted": []
+        },
+        "expected": {
+          "allowed": false,
+          "reason": "not-granted"
+        }
+      },
+      {
+        "input": {
+          "action": "write",
+          "requested": [
+            "read"
+          ],
+          "granted": [
+            "write"
+          ]
+        },
+        "expected": {
+          "allowed": false,
+          "reason": "not-requested"
+        }
+      },
+      {
+        "input": {
+          "action": "read",
+          "requested": [
+            "read"
+          ],
+          "granted": [
+            "read"
+          ]
+        },
+        "expected": {
+          "allowed": true,
+          "reason": "intersection"
+        }
+      }
+    ]
+  },
+  {
+    "path": "security/redaction.prio",
+    "cases": [
+      {
+        "input": {
+          "payload": "{\"id\":\"sample-1\",\"status\":\"ok\",\"private_note\":\"synthetic\"}"
+        },
+        "expected": {
+          "id": "sample-1",
+          "status": "ok"
+        }
+      }
+    ]
+  },
+  {
+    "path": "agents/route-task.prio",
+    "cases": [
+      {
+        "input": {
+          "kind": "implementation",
+          "requires-approval": true
+        },
+        "expected": {
+          "role": "builder",
+          "dispatch": false
+        }
+      },
+      {
+        "input": {
+          "kind": "review",
+          "requires-approval": false
+        },
+        "expected": {
+          "role": "reviewer",
+          "dispatch": true
+        }
+      }
+    ]
+  },
+  {
+    "path": "agents/evidence-gate.prio",
+    "cases": [
+      {
+        "input": {
+          "evidence": "unavailable",
+          "approved": true
+        },
+        "expected": {
+          "decision": "defer"
+        }
+      },
+      {
+        "input": {
+          "evidence": "failed",
+          "approved": true
+        },
+        "expected": {
+          "decision": "stop"
+        }
+      },
+      {
+        "input": {
+          "evidence": "passed",
+          "approved": false
+        },
+        "expected": {
+          "decision": "defer"
+        }
+      },
+      {
+        "input": {
+          "evidence": "passed",
+          "approved": true
+        },
+        "expected": {
+          "decision": "proceed"
+        }
+      }
+    ]
+  }
+]

@@ -1,5 +1,6 @@
 //! Host modules: the implementations of the host interface.
 
+pub mod agent;
 pub mod core;
 pub mod db;
 pub mod github;

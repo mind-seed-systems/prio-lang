@@ -175,7 +175,7 @@ They are taken in this order:
 | Step | Precondition |
 | --- | --- |
 | Confirm the merge | The pull request is merged into `main`, its merge commit is on `origin/main` after a fetch, and the head that was merged is the local branch's tip. Squash and rebase merges are recognised from the pull request's record, not from ancestry. |
-| Delete the remote branch | It is still at the head that was merged. A branch that is gone already is noted; one that has moved is left alone, and the steps after this one are not taken. |
+| Delete the remote branch | It is still at the head that was merged. A branch that is gone already is noted, and so is one that goes while `finish` is deleting it: the `cleanup` workflow deletes it at the same time. A branch that has moved is left alone, and one that is still there after a deletion failed is kept; then the steps after this one are not taken. |
 | Remove the worktree | The worktree was created by this tooling and is marked disposable; it is on the task's branch; it has no uncommitted change, none that Git was told to overlook, no untracked file, and no ignored file other than build output (`target/`), which is deleted first. |
 | Delete the local branch | The merge is confirmed, so the branch holds nothing that is not on `main`, and it has not moved since. |
 

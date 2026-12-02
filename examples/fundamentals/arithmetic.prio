@@ -1,0 +1,28 @@
+# Integer arithmetic
+
+prio: 0.1
+namespace: example.fundamentals.arithmetic
+description: Compute a bounded quotient and remainder for positive divisors.
+
+## schema Request
+dividend: integer
+divisor: integer
+
+## schema Result
+quotient: integer
+remainder: integer
+
+## subagent main
+version: 0.1.0
+purpose: Compute a bounded quotient and remainder for positive divisors.
+entry: main
+input: Request
+output: Result
+
+## script main
+```lua
+function main(input)
+  assert(input.divisor > 0, "positive divisor required")
+  return {quotient = input.dividend // input.divisor, remainder = input.dividend % input.divisor}
+end
+```

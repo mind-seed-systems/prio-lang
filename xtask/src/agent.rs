@@ -999,13 +999,22 @@ impl<'a> Session<'a> {
     fn delete_remote_branch(&mut self, branch: &str, merged: &Merged) -> Result<(), String> {
         match self.forge.remote_branch_tip(branch)? {
             None => self.say(format!("remote branch: {REMOTE} has no {branch} any more")),
-            Some(tip) if tip == merged.head => {
-                self.forge.delete_remote_branch(branch, &tip)?;
-                self.say(format!(
+            Some(tip) if tip == merged.head => match self.forge.delete_remote_branch(branch, &tip) {
+                Ok(()) => self.say(format!(
                     "remote branch: deleted {branch} on {REMOTE}; it was at the merged head {}",
                     short(&tip)
-                ));
-            }
+                )),
+                // The cleanup workflow deletes the same branch when the pull
+                // request closes, which is when this runs too. A deletion that
+                // lost that race finds the branch gone, which is what it was
+                // for; one that failed for any other reason stops here.
+                Err(problem) => match self.forge.remote_branch_tip(branch)? {
+                    None => self.say(format!(
+                        "remote branch: {branch} was deleted on {REMOTE} meanwhile, by someone else"
+                    )),
+                    Some(_) => return Err(problem),
+                },
+            },
             Some(tip) => {
                 return Err(format!(
                     "{branch} on {REMOTE} is at {}, not at the head {} that pull request #{} merged: commits arrived after the merge, so it is left alone",

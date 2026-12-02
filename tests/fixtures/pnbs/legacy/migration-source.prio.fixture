@@ -1,0 +1,20 @@
+# Migration
+
+prio: 0.1
+namespace: example.migration
+
+## record item
+name: Example
+tags: [one, two]
+
+## subagent read
+version: 0.1.0
+purpose: Return the input
+entry: main
+
+## script main
+```lua
+function main(input)
+  return input
+end
+```

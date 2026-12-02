@@ -1,0 +1,26 @@
+# Content fingerprint
+
+prio: 0.1
+namespace: example.data_processing.fingerprint
+description: Compute SHA-256 for text without granting file or network access.
+
+## schema Request
+text: string
+
+## schema Result
+digest: string
+bytes: integer
+
+## subagent main
+version: 0.1.0
+purpose: Compute SHA-256 for text without granting file or network access.
+entry: main
+input: Request
+output: Result
+
+## script main
+```lua
+function main(input)
+  return {digest = hash.sha256(input.text), bytes = #input.text}
+end
+```
