@@ -263,6 +263,10 @@ each contract, and a record of every run it starts.
 
 ## 6. Knowledge
 
+[The Index](spec/index.md) specifies the proposed architecture beyond the
+persistent v0.0.3 baseline. Its [roadmap](index-roadmap.md) gives the order
+and acceptance evidence for the remaining index work.
+
 ### 6.1 Records with identities and references
 **Status: implemented.** `namespace/kind/name` identities, references between
 records, schemas, and checks ([spec/document.md](spec/document.md#records)).
@@ -273,14 +277,15 @@ checked declarations with their provenance. Programs own the inferences they
 draw from that data ([indexing.md](indexing.md)).
 
 ### 6.3 Relationships
-**Status: proposed.** Typed relationships between records as a schema type,
-with an inverse name, stored as edges in the index and traversed by queries.
+**Status: proposed.** [The Index](spec/index.md#relationships) models
+extractor and declaration relationships as first-class typed assertions and
+specifies traversal. New schema-level relationship syntax is independent work.
 
 ### 6.4 Time and evidence
-**Status: proposed.** Every observation carries its retrieval time already;
-records gain an optional validity period, and queries can ask "as of" a time.
-A conclusion keeps the observations it rests on, so that it can be reported
-as stale when they change.
+**Status: proposed.** Every observation already carries retrieval time.
+[Revision and provenance queries](spec/index.md#native-query-interface)
+retrieve retained index evidence. Validity periods and queries about truth
+or knowledge at a wall-clock time need a separate contract.
 
 ### 6.5 Full-text retrieval
 **Status: implemented.** `index.search` returns bounded, ranked results from
@@ -305,8 +310,9 @@ TypeScript, Python, Nix, shell and Lua: the items a file declares, with their
 lines, without executing or fully parsing anything.
 
 ### 7.3 Cross-references
-**Status: proposed.** Links between documents and from documents to code
-symbols, resolved in the index and reported when they lead nowhere.
+**Status: proposed.** [Index relationships](spec/index.md#relationships)
+preserve the original reference and distinguish missing, unique and ambiguous
+targets. Symbol resolution depends on what the extractor can establish.
 
 ### 7.4 Deeper code analysis
 **Status: proposed.** Types and call graphs from established local tools the

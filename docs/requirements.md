@@ -12,6 +12,13 @@ Evidence that involves private material — the organisation reconciliation, the
 Desktop installation — is held privately. This table then says what kind of
 evidence exists and that it is not public, and nothing more.
 
+The [Index specification](spec/index.md), [PostgreSQL model](spec/index-postgresql.md)
+and [acceptance roadmap](index-roadmap.md) specify work beyond the v0.0.3
+baseline. They are design evidence. Stable resource IDs, retained revision
+queries, first-class edge traversal, watchers, scoped shared retrieval and
+authenticated shared storage require implementation evidence before their
+status changes.
+
 | # | Requirement | State | Evidence |
 | --- | --- | --- | --- |
 | 1 | Public repository, MIT OR Apache-2.0, both licence texts, third-party notices | done | `LICENSE-MIT`, `LICENSE-APACHE`, `NOTICE.md`, `Cargo.toml`, `docs/dependencies.md` (checked in CI) |
