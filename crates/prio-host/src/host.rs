@@ -469,7 +469,7 @@ impl Host {
                             protocol,
                             prio_rt::rt::PROTOCOL_VERSION
                         ))
-                    } else if interface != Some(INTERFACE_VERSION) {
+                    } else if !interface.is_some_and(api::accepts_interface_version) {
                         Some(format!(
                             "the program was built for host interface {:?}; this host provides {}",
                             interface, INTERFACE_VERSION

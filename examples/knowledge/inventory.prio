@@ -1,6 +1,6 @@
 # Inventory records
 
-prio: 0.3
+prio: 0.0.3
 namespace: example.knowledge.inventory
 description: Represent synthetic inventory with exact decimal prices and units.
 

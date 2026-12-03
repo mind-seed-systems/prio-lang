@@ -1,6 +1,6 @@
 # Conformance: reading YAML and TOML
 
-prio: 0.3
+prio: 0.0.3
 namespace: conformance.prio
 
 > YAML and TOML become the same values JSON does. Where a lenient reading

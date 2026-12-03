@@ -196,13 +196,13 @@ mod tests {
         out
     }
 
-    const MESSY: &str = "> Leading note.\n#   A title  \nprio:   0.1\nnamespace: \"example.messy\"\n\n\n\n>  About the record.\n>\n## record  r.one :Thing\nplain:    some text   \nquoted: \"needs, no quotes\"\nreally-quoted: \"true\"\nnumber: 1.50\nlist: [a,\"b\",  3 ,[x,  y], {k:1,\"odd key\":@other.ns/id}]\nref: @r.two\nempty: \"\"\nspaced: \"  padded  \"\nblock:\n````text\nline one\n```\nstill inside\n````\nbullets:\n-   db:main\n- \"with, comma\"\n- [1,2]\n## schema Thing\nname:   string\ntags: [ string ]?\n*:   any\n## script main\n> About the code.\n```lua\nlocal x   =   1   -- spacing in code is the author's\n```\n> A closing remark.\n";
+    const MESSY: &str = "> Leading note.\n#   A title  \nprio:   0.0.1\nnamespace: \"example.messy\"\n\n\n\n>  About the record.\n>\n## record  r.one :Thing\nplain:    some text   \nquoted: \"needs, no quotes\"\nreally-quoted: \"true\"\nnumber: 1.50\nlist: [a,\"b\",  3 ,[x,  y], {k:1,\"odd key\":@other.ns/id}]\nref: @r.two\nempty: \"\"\nspaced: \"  padded  \"\nblock:\n````text\nline one\n```\nstill inside\n````\nbullets:\n-   db:main\n- \"with, comma\"\n- [1,2]\n## schema Thing\nname:   string\ntags: [ string ]?\n*:   any\n## script main\n> About the code.\n```lua\nlocal x   =   1   -- spacing in code is the author's\n```\n> A closing remark.\n";
 
     #[test]
     fn the_canonical_form() {
         assert_eq!(
             format(MESSY),
-            "> Leading note.\n# A title\n\nprio: 0.1\nnamespace: example.messy\n\n>  About the record.\n>\n## record r.one : Thing\nplain: some text\nquoted: needs, no quotes\nreally-quoted: \"true\"\nnumber: 1.50\nlist: [a, b, 3, [x, y], {k: 1, \"odd key\": @other.ns/id}]\nref: @r.two\nempty: \"\"\nspaced: \"  padded  \"\nblock:\n````text\nline one\n```\nstill inside\n````\nbullets:\n- db:main\n- with, comma\n- [1, 2]\n\n## schema Thing\nname: string\ntags: [string]?\n*: any\n\n## script main\n> About the code.\n```lua\nlocal x   =   1   -- spacing in code is the author's\n```\n\n> A closing remark.\n"
+            "> Leading note.\n# A title\n\nprio: 0.0.1\nnamespace: example.messy\n\n>  About the record.\n>\n## record r.one : Thing\nplain: some text\nquoted: needs, no quotes\nreally-quoted: \"true\"\nnumber: 1.50\nlist: [a, b, 3, [x, y], {k: 1, \"odd key\": @other.ns/id}]\nref: @r.two\nempty: \"\"\nspaced: \"  padded  \"\nblock:\n````text\nline one\n```\nstill inside\n````\nbullets:\n- db:main\n- with, comma\n- [1, 2]\n\n## schema Thing\nname: string\ntags: [string]?\n*: any\n\n## script main\n> About the code.\n```lua\nlocal x   =   1   -- spacing in code is the author's\n```\n\n> A closing remark.\n"
         );
     }
 

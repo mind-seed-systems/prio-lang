@@ -1,6 +1,6 @@
 # Unit conversion
 
-prio: 0.3
+prio: 0.0.3
 namespace: example.science.unit_conversion
 description: Convert bounded Celsius readings to Fahrenheit.
 

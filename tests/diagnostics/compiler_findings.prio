@@ -1,6 +1,6 @@
 # What the Rust compiler finds
 
-prio: 0.1
+prio: 0.0.1
 namespace: diag.compiler
 
 ## subagent findings

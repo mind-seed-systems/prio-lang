@@ -6,8 +6,13 @@
 //! implement exactly these functions.
 
 /// Version of the host interface. A program records the version it was
-/// checked against, and a host refuses a program built for another version.
-pub const INTERFACE_VERSION: &str = "0.2";
+/// checked against, and a host refuses a program built for another interface.
+pub const INTERFACE_VERSION: &str = "0.0.2";
+
+/// Whether a version label names this exact interface, including its old spelling.
+pub fn accepts_interface_version(version: &str) -> bool {
+    matches!(version, INTERFACE_VERSION | "0.2")
+}
 
 /// What a host function does to the world outside the program.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -62,7 +67,7 @@ const fn wrapped(function: HostFn, wrapper: &'static str) -> HostFn {
     }
 }
 
-/// Every host function of interface version 0.1.
+/// Every host function of the current interface.
 pub const HOST_FUNCTIONS: &[HostFn] = &[
     // Databases. `db:<connection>` names a connection the host configures.
     host("db.connect", 1, 1, "db", Effect::Read),
@@ -183,6 +188,15 @@ pub fn host_namespaces() -> Vec<&'static str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn both_labels_name_the_same_interface() {
+        assert!(accepts_interface_version("0.0.2"));
+        assert!(accepts_interface_version("0.2"));
+        for version in ["0.0.1", "0.1", "0.0.3", "0.3", "0.2.0"] {
+            assert!(!accepts_interface_version(version));
+        }
+    }
 
     #[test]
     fn names_are_unique_and_namespaced() {

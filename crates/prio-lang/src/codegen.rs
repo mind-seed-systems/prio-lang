@@ -1625,7 +1625,7 @@ mod tests {
 
     fn generate_named(name: &str, code: &str) -> String {
         let text = format!(
-            "# T\nprio: 0.1\nnamespace: t\n## subagent a\nversion: 0.1.0\npurpose: p\nentry: main\n## script s\n```lua\n{code}\n```\n"
+            "# T\nprio: 0.0.1\nnamespace: t\n## subagent a\nversion: 0.1.0\npurpose: p\nentry: main\n## script s\n```lua\n{code}\n```\n"
         );
         let file = SourceFile::new(name, text);
         let (checked, diagnostics) = check(&file);

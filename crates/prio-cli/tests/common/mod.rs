@@ -125,6 +125,6 @@ pub fn write_document(dir: &Path, name: &str, text: &str) -> PathBuf {
 /// `main(input)`.
 pub fn program(code: &str) -> String {
     format!(
-        "# Test\n\nprio: 0.1\nnamespace: test.program\n\n## subagent test\nversion: 0.1.0\npurpose: A test program\nentry: main\n\n## script main\n```lua\n{code}\n```\n"
+        "# Test\n\nprio: 0.0.1\nnamespace: test.program\n\n## subagent test\nversion: 0.1.0\npurpose: A test program\nentry: main\n\n## script main\n```lua\n{code}\n```\n"
     )
 }

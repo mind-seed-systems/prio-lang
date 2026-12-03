@@ -22,7 +22,7 @@ status changes.
 | # | Requirement | State | Evidence |
 | --- | --- | --- | --- |
 | 1 | Public repository, MIT OR Apache-2.0, both licence texts, third-party notices | done | `LICENSE-MIT`, `LICENSE-APACHE`, `NOTICE.md`, `Cargo.toml`, `docs/dependencies.md` (checked in CI) |
-| 2 | Explicit, versioned grammar of the document format | done | [Document format](spec/document.md). `tests/commands.rs::check_format_and_inspect_preserve_supported_document_versions` covers both supported headers and the unsupported PNBS fixture header. The legacy `tests/conformance/prio/own_declarations.prio` program runs through the native pipeline. |
+| 2 | Explicit, versioned grammar of the document format | done | [Document format](spec/document.md). `tests/commands.rs::check_format_and_inspect_preserve_supported_document_versions` covers both formats, their short aliases and the unsupported PNBS fixture header. The legacy `tests/conformance/prio/own_declarations.prio` program runs through the native pipeline. |
 | 3 | Coherent semantics of the scripting subset, with the reference Lua version and every difference recorded | done | [spec/script.md](spec/script.md); `tests/conformance` |
 | 4 | Data-only documents are processed without compilation or execution | done | `prio check`, `prio fmt`, `prio inspect`, `prio agents`; `examples/knowledge.prio`; `check::tests::a_data_only_document_needs_no_script`; `tests/commands.rs::agents_discovers_contracts_without_running_anything` |
 | 5 | Canonical formatting | done | `prio fmt`; `fmt::tests`; `tests/commands.rs`: every document in the repository is canonical, formatting is idempotent and keeps what a document declares |

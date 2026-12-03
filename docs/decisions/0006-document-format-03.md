@@ -1,6 +1,6 @@
 # 0006 — Make 0.3 the current document format
 
-Status: accepted. Date: 2026-12-02.
+Status: accepted. Date: 2026-12-02. The labels were updated in [0007](0007-three-part-version-labels.md).
 
 ## Decision
 

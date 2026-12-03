@@ -282,7 +282,7 @@ impl Lower<'_> {
             self.error(
                 "P2011",
                 func.span,
-                "variadic functions ('...') are not supported in Prio 0.1; pass a table instead",
+                "variadic functions ('...') are not supported by Prio; pass a table instead",
             );
         }
         let parent = self.ctx().id;
@@ -355,7 +355,7 @@ impl Lower<'_> {
                         self.error(
                             "P2013",
                             name.span,
-                            "to-be-closed variables ('<close>') are not supported in Prio 0.1",
+                            "to-be-closed variables ('<close>') are not supported by Prio",
                         );
                     }
                     let var = self.declare(&name.text, name.span, VarKind::Local);
@@ -480,11 +480,7 @@ impl Lower<'_> {
                 }
             }
             ast::StmtKind::Goto(_) | ast::StmtKind::Label(_) => {
-                self.error(
-                    "P2012",
-                    span,
-                    "'goto' and labels are not supported in Prio 0.1",
-                );
+                self.error("P2012", span, "'goto' and labels are not supported by Prio");
             }
         }
     }
@@ -793,7 +789,7 @@ impl Lower<'_> {
                 self.error(
                     "P2011",
                     span,
-                    "variadic functions ('...') are not supported in Prio 0.1; pass a table instead",
+                    "variadic functions ('...') are not supported by Prio; pass a table instead",
                 );
                 ExprKind::Nil
             }
@@ -1078,7 +1074,7 @@ fn literal_of(expr: &Expr) -> Option<Literal> {
 /// Parses and checks a script given as bare code. For tests.
 #[cfg(test)]
 pub(crate) fn check_code(code: &str) -> (Module, Vec<Diagnostic>) {
-    let text = format!("# T\nprio: 0.1\nnamespace: t\n## script main\n```lua\n{code}\n```\n");
+    let text = format!("# T\nprio: 0.0.1\nnamespace: t\n## script main\n```lua\n{code}\n```\n");
     let file = SourceFile::new("t.prio", text);
     let (document, mut diags) = crate::doc::parse_document(&file);
     let module = check_scripts(&file, &document, &mut diags);

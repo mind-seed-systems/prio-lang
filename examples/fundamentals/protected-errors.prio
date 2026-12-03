@@ -1,6 +1,6 @@
 # Protected errors
 
-prio: 0.3
+prio: 0.0.3
 namespace: example.fundamentals.protected_errors
 description: Handle a deliberately raised error without terminating the run.
 

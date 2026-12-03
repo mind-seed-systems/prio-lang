@@ -1,6 +1,6 @@
 # Research evidence
 
-prio: 0.3
+prio: 0.0.3
 namespace: example.knowledge.research_evidence
 description: Separate an observation, an inference and a research question.
 

@@ -1,5 +1,5 @@
 @document "Knowledge"
-  prio: 0.2
+  prio: 0.0.2
   namespace: example.knowledge
   @group systems
     @group local

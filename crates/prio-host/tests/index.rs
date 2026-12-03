@@ -1790,9 +1790,9 @@ fn unsupported_prio_formats_are_text_without_checked_structure() {
                   \n## subagent worker\nversion: 0.1.0\npurpose: Apply a record\n\
                   entry: main\ncapabilities: [index.write]\n\
                   \n## script main\n```lua\nfunction main()\n  return index.apply()\nend\n```\n";
-    let future = legacy.replace("prio: 0.1", "prio: 9.9");
-    let current = legacy.replace("prio: 0.1", "prio: 0.3");
-    let pnbs_version = legacy.replace("prio: 0.1", "prio: 0.2");
+    let future = legacy.replace("prio: 0.1", "prio: 9.9.9");
+    let current = legacy.replace("prio: 0.1", "prio: 0.0.3");
+    let pnbs_version = legacy.replace("prio: 0.1", "prio: 0.0.2");
     let mixed = format!("@document \"Native envelope\"\n{legacy}@end document\n");
     let unsupported = [
         ("native.prio", native),
@@ -1839,11 +1839,11 @@ fn unsupported_prio_formats_are_text_without_checked_structure() {
     );
     let documents = run.ok("index.extracts", json!([{"kind": "prio.document"}]));
     assert_eq!(paths(&documents), ["current.prio", "legacy.prio"]);
-    assert_eq!(documents[0]["data"]["language"], "0.3");
+    assert_eq!(documents[0]["data"]["language"], "0.0.3");
     assert_eq!(documents[1]["data"]["language"], "0.1");
 
     // An older extractor stored these bytes without understanding the header.
-    let old_outcome = "update prio_index.extracts x set version = 1, status = 'failed', \
+    let old_outcome = "update prio_index.extracts x set version = 2, status = 'failed', \
                        note = 'P0020: unsupported language version', elements = '[]' \
                        from prio_index.documents d where x.document = d.id \
                        and d.path = 'current.prio' and x.extractor = 'prio'";

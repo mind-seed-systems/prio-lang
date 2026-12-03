@@ -1,6 +1,6 @@
 # Work record
 
-prio: 0.3
+prio: 0.0.3
 namespace: example.knowledge.task_contract
 description: Describe a bounded task and its acceptance evidence as data.
 

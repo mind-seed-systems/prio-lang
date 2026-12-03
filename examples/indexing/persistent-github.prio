@@ -1,6 +1,6 @@
 # Persistent GitHub index
 
-prio: 0.3
+prio: 0.0.3
 namespace: example.indexing.persistent_github
 
 ## schema Request

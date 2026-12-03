@@ -1,6 +1,6 @@
 # Conformance: the length of a table
 
-prio: 0.3
+prio: 0.0.3
 namespace: conformance.prio
 
 > For a table with holes Lua may return any border. Prio defines the length:

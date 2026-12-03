@@ -94,7 +94,7 @@ fn the_manifest_records_what_the_build_was_made_from() {
         sha256_hex(&std::fs::read(dir.join("program.prio")).unwrap())
     );
     assert_eq!(m["source"]["modules"], serde_json::json!([]));
-    assert_eq!(text("/language/version"), "0.1");
+    assert_eq!(text("/language/version"), "0.0.1");
     assert_eq!(text("/language/compiler"), "0.3.0");
     assert_eq!(text("/toolchain/release"), text("/toolchain/pinned"));
     assert!(text("/toolchain/rustc").starts_with("rustc "));
@@ -140,12 +140,12 @@ fn the_manifest_records_what_the_build_was_made_from() {
 #[test]
 fn current_documents_are_labelled_with_their_own_version() {
     let dir = common::scratch("current-manifest");
-    let program = common::program(PROGRAM).replacen("prio: 0.1", "prio: 0.3", 1);
+    let program = common::program(PROGRAM).replacen("prio: 0.0.1", "prio: 0.0.3", 1);
     let output = common::build_file(
         &common::write_document(&dir, "program.prio", &program),
         &dir.join("out"),
     )
     .unwrap_or_else(|e| panic!("{e}"));
-    assert_eq!(output.manifest["language"]["version"], "0.3");
+    assert_eq!(output.manifest["language"]["version"], "0.0.3");
     assert_eq!(output.manifest["language"]["compiler"], "0.3.0");
 }

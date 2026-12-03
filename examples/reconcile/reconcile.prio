@@ -1,6 +1,6 @@
 # Reconciliation of an owner's repositories
 
-prio: 0.3
+prio: 0.0.3
 namespace: example.reconcile
 description: Compares what the repositories of an owner say about themselves with what they are, reports it with evidence, and plans and applies corrections.
 

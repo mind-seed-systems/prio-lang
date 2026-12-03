@@ -35,6 +35,12 @@ fn proposed_pnbs_fixtures_are_complete_and_payloads_match_source() {
 
         if status == "valid" {
             valid += 1;
+            assert_eq!(expectation["version"], "0.0.2", "{id}: expected version");
+            let header = lines
+                .iter()
+                .map(|line| line.trim())
+                .find(|line| line.starts_with("prio: "));
+            assert_eq!(header, Some("prio: 0.0.2"), "{id}: fixture target");
             let blocks = expectation["blocks"].as_array().unwrap();
             assert_eq!(blocks.first().unwrap(), "document");
             let scripts = expectation["script_order"].as_array().unwrap();

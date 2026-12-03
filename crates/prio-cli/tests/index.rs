@@ -27,7 +27,7 @@ fn document(capabilities: &[&str], code: &str) -> String {
         .map(|capability| format!("- {capability}\n"))
         .collect();
     format!(
-        "# Knowledge\n\nprio: 0.1\nnamespace: test.knowledge\n\n\
+        "# Knowledge\n\nprio: 0.0.1\nnamespace: test.knowledge\n\n\
          ## record note.lantern\ntitle: Lanterns\n\n\
          ## index notes\nsource: fs\nroot: ./notes\ninclude: [\"**/*.md\"]\nextract: [text, markdown]\n\n\
          ## subagent librarian\nversion: 0.1.0\npurpose: Reads what its notes say\nentry: main\ncapabilities:\n{requested}\n\

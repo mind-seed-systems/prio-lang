@@ -222,7 +222,7 @@ fn run_code(
 
 fn with_capabilities(capabilities: &str, code: &str) -> String {
     format!(
-        "# Test\n\nprio: 0.1\nnamespace: test.host\n\n## subagent test\nversion: 0.1.0\npurpose: A test program\nentry: main\n{capabilities}\n## script main\n```lua\n{code}\n```\n"
+        "# Test\n\nprio: 0.0.1\nnamespace: test.host\n\n## subagent test\nversion: 0.1.0\npurpose: A test program\nentry: main\n{capabilities}\n## script main\n```lua\n{code}\n```\n"
     )
 }
 
@@ -328,7 +328,7 @@ fn the_wall_clock_limit_stops_a_program_that_never_ends() {
 
 #[test]
 fn a_contract_timeout_tightens_the_hosts_limit() {
-    let document = "# Test\n\nprio: 0.1\nnamespace: test.host\n\n## subagent test\nversion: 0.1.0\npurpose: Never ends\nentry: main\ntimeout: 1s\n\n## script main\n```lua\nfunction main()\n  while true do end\nend\n```\n";
+    let document = "# Test\n\nprio: 0.0.1\nnamespace: test.host\n\n## subagent test\nversion: 0.1.0\npurpose: Never ends\nentry: main\ntimeout: 1s\n\n## script main\n```lua\nfunction main()\n  while true do end\nend\n```\n";
     let run = run_code("contract-timeout", document, Json::Null, &[], |_| {});
     assert_eq!(run.outcome, Outcome::TimedOut);
     assert!(run.elapsed < Duration::from_secs(8), "{:?}", run.elapsed);
@@ -408,7 +408,7 @@ fn a_contract_that_asks_for_immediate_cancellation_is_not_given_a_grace_period()
 
 #[test]
 fn contracts_are_checked_at_the_way_in_and_the_way_out() {
-    let document = "# Test\n\nprio: 0.1\nnamespace: test.host\n\n## schema Request\ncount: integer\nlabel: string?\n\n## schema Reply\ntotal: integer\n\n## subagent test\nversion: 0.1.0\npurpose: Contract checks\nentry: main\ninput: Request\noutput: Reply\nerrors: [test.expected]\n\n## script main\n```lua\nfunction main(input)\n  if input.label == \"bad-output\" then return {total = \"many\"} end\n  if input.label == \"declared\" then error({kind = \"test.expected\", message = \"as declared\"}) end\n  if input.label == \"undeclared\" then error({kind = \"test.surprise\", message = \"not declared\"}) end\n  if input.label == \"fault\" then return input.count + nil end\n  return {total = input.count * 2}\nend\n```\n";
+    let document = "# Test\n\nprio: 0.0.1\nnamespace: test.host\n\n## schema Request\ncount: integer\nlabel: string?\n\n## schema Reply\ntotal: integer\n\n## subagent test\nversion: 0.1.0\npurpose: Contract checks\nentry: main\ninput: Request\noutput: Reply\nerrors: [test.expected]\n\n## script main\n```lua\nfunction main(input)\n  if input.label == \"bad-output\" then return {total = \"many\"} end\n  if input.label == \"declared\" then error({kind = \"test.expected\", message = \"as declared\"}) end\n  if input.label == \"undeclared\" then error({kind = \"test.surprise\", message = \"not declared\"}) end\n  if input.label == \"fault\" then return input.count + nil end\n  return {total = input.count * 2}\nend\n```\n";
     let good = run_code("contract-good", document, json!({"count": 21}), &[], |_| {});
     assert_eq!(completed(&good.outcome)[0], json!({"total": 42}));
 

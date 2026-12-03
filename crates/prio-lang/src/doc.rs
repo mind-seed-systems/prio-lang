@@ -10,10 +10,13 @@ use crate::source::{SourceFile, Span};
 use crate::types::{Type, parse_type};
 
 /// The current version of the document format and language.
-pub const LANGUAGE_VERSION: &str = "0.3";
+pub const LANGUAGE_VERSION: &str = "0.0.3";
 
 /// The previous heading-based format, with the same grammar and semantics.
-pub const LEGACY_LANGUAGE_VERSION: &str = "0.1";
+pub const LEGACY_LANGUAGE_VERSION: &str = "0.0.1";
+
+const LANGUAGE_VERSION_LABELS: [&str; 4] =
+    [LANGUAGE_VERSION, LEGACY_LANGUAGE_VERSION, "0.3", "0.1"];
 
 /// What a section declares.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -213,11 +216,17 @@ impl Document {
             ));
         };
         let message = match field.value.as_text() {
-            Some(LANGUAGE_VERSION) => return Ok(LANGUAGE_VERSION),
-            Some(LEGACY_LANGUAGE_VERSION) => return Ok(LEGACY_LANGUAGE_VERSION),
-            Some(other) => format!(
-                "unsupported language version '{other}'; this toolchain reads {LANGUAGE_VERSION} and {LEGACY_LANGUAGE_VERSION}"
-            ),
+            Some(version) => {
+                if let Some(label) = LANGUAGE_VERSION_LABELS
+                    .into_iter()
+                    .find(|&label| label == version)
+                {
+                    return Ok(label);
+                }
+                format!(
+                    "unsupported language version '{version}'; this toolchain reads {LANGUAGE_VERSION} and {LEGACY_LANGUAGE_VERSION} and their short aliases"
+                )
+            }
             None => format!("'prio' must be the language version, for example {LANGUAGE_VERSION}"),
         };
         Err(Diagnostic::error("P0020", field.value.span, message))
@@ -1253,10 +1262,13 @@ mod tests {
     #[test]
     fn header_sections_and_scalars() {
         let document = ok(
-            "# Example\n\nprio: 0.1\nnamespace: example.docs\n\n> A decision.\n## record decision.one\ntitle: Prio: a language\ncount: 3\nratio: 0.5\nopen: true\nnothing: null\nwhen: 2026-01-02\n",
+            "# Example\n\nprio: 0.0.1\nnamespace: example.docs\n\n> A decision.\n## record decision.one\ntitle: Prio: a language\ncount: 3\nratio: 0.5\nopen: true\nnothing: null\nwhen: 2026-01-02\n",
         );
         assert_eq!(document.title, "Example");
-        assert_eq!(document.field("prio").unwrap().value.as_text(), Some("0.1"));
+        assert_eq!(
+            document.field("prio").unwrap().value.as_text(),
+            Some("0.0.1")
+        );
         assert_eq!(document.namespace(), Some("example.docs"));
         let record = &document.sections[0];
         assert_eq!(record.kind, SectionKind::Record);

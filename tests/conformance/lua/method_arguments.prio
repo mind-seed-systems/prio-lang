@@ -1,6 +1,6 @@
 # Conformance: arguments of a method call
 
-prio: 0.3
+prio: 0.0.3
 namespace: conformance.lua
 
 > A library function called with the method syntax does not count the object

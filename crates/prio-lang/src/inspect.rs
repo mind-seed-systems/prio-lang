@@ -242,7 +242,7 @@ mod tests {
 
     #[test]
     fn a_document_is_described_without_running_it() {
-        let text = "# Example\nprio: 0.1\nnamespace: example.inspect\n## schema Note\ntext: string\n## record n.one : Note\ntext: hello\n## index docs\nsource: fs\nroot: ./docs\n## subagent worker\nversion: 1.2.3\npurpose: Works\nentry: main\ninput: Note\ncapabilities: [clock]\n## script s\n```lua\nlocal limit = 3\nlocal function helper(a, b) return a end\nfunction main(note)\n  error(\"never reached while inspecting\")\n  return helper(clock.now(), limit)\nend\n```\n";
+        let text = "# Example\nprio: 0.0.1\nnamespace: example.inspect\n## schema Note\ntext: string\n## record n.one : Note\ntext: hello\n## index docs\nsource: fs\nroot: ./docs\n## subagent worker\nversion: 1.2.3\npurpose: Works\nentry: main\ninput: Note\ncapabilities: [clock]\n## script s\n```lua\nlocal limit = 3\nlocal function helper(a, b) return a end\nfunction main(note)\n  error(\"never reached while inspecting\")\n  return helper(clock.now(), limit)\nend\n```\n";
         let file = SourceFile::new("example.prio", text.to_string());
         let (checked, diagnostics) = check(&file);
         let checked = checked.unwrap_or_else(|| panic!("{diagnostics:?}"));
@@ -320,7 +320,7 @@ mod display_tests {
 
     #[test]
     fn hostile_text_cannot_add_lines_or_control_the_terminal() {
-        let text = "# Example\nprio: 0.1\nnamespace: example.inspect\n## schema Note\ntext: string\n## record n.one : Note\ntext: hello\n## index docs\nsource: fs\nroot: ./docs\n## index org\nsource: github\nowner: example-org\nrepos: [alpha]\n## subagent worker\nversion: 1.2.3\npurpose: Works\nentry: main\ninput: Note\noutput: Note\ncapabilities: [clock]\nerrors: [some.kind]\n## script s\n```lua\nfunction main(note)\n  clock.now()\n  return note\nend\n```\n";
+        let text = "# Example\nprio: 0.0.1\nnamespace: example.inspect\n## schema Note\ntext: string\n## record n.one : Note\ntext: hello\n## index docs\nsource: fs\nroot: ./docs\n## index org\nsource: github\nowner: example-org\nrepos: [alpha]\n## subagent worker\nversion: 1.2.3\npurpose: Works\nentry: main\ninput: Note\noutput: Note\ncapabilities: [clock]\nerrors: [some.kind]\n## script s\n```lua\nfunction main(note)\n  clock.now()\n  return note\nend\n```\n";
         let file = SourceFile::new("example.prio", text.to_string());
         let (checked, diagnostics) = check(&file);
         let checked = checked.unwrap_or_else(|| panic!("{diagnostics:?}"));

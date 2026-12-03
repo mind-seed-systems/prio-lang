@@ -1,6 +1,6 @@
 # GitHub evidence read
 
-prio: 0.3
+prio: 0.0.3
 namespace: example.integrations.github_read
 description: Read an explicitly authorized fictional repository's open work without writing.
 

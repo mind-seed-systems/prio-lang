@@ -89,7 +89,7 @@ impl ConnectionConfig {
         }
         if config.get_ssl_mode() == SslMode::Require {
             return Err(
-                "the connection asks for TLS (sslmode=require), which Prio 0.1 does not support"
+                "the connection asks for TLS (sslmode=require), which this Prio host does not support"
                     .to_string(),
             );
         }

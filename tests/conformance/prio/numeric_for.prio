@@ -1,6 +1,6 @@
 # Conformance: a numeric loop without a start, an end or a direction
 
-prio: 0.3
+prio: 0.0.3
 namespace: conformance.prio
 
 > When the start, the limit or the step of a numeric `for` is NaN, the

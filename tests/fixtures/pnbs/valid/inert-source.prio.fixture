@@ -1,5 +1,5 @@
 @document "Source archive"
-prio: 0.2
+prio: 0.0.2
 namespace: example.archive
 @group snippets
   @lua example
@@ -19,7 +19,7 @@ SELECT 1;
   @end html
   @prio embedded until EMBED
 @document "Nested source"
-prio: 0.2
+prio: 0.0.2
 namespace: example.embedded
 @script main
 @lua

@@ -12,7 +12,7 @@ use serde_json::{Value as Json, json};
 
 const CALLER: &str = r#"# Delegation
 
-prio: 0.1
+prio: 0.0.1
 namespace: test.delegate
 
 ## subagent caller

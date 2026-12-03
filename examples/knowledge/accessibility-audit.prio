@@ -1,6 +1,6 @@
 # Accessibility findings
 
-prio: 0.3
+prio: 0.0.3
 namespace: example.knowledge.accessibility_audit
 description: Link synthetic interface findings to review evidence and suggested changes.
 
