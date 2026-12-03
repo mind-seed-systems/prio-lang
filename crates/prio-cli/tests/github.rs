@@ -12,7 +12,7 @@ use serde_json::{Value as Json, json};
 /// Lists the Issues of a repository and opens one, twice under the same key.
 const TRIAGE: &str = r#"# Triage
 
-prio: 0.1
+prio: 0.0.1
 namespace: test.github
 
 ## subagent triage
@@ -214,7 +214,7 @@ fn a_program_reads_issues_and_opens_one_exactly_once() {
 /// it, and then writes under it.
 const ELSEWHERE: &str = r#"# Elsewhere
 
-prio: 0.1
+prio: 0.0.1
 namespace: test.elsewhere
 
 ## subagent triage
@@ -335,7 +335,7 @@ fn a_contract_must_request_what_its_script_writes() {
 /// Asks for GitHub in every way a program can, and prints what came of it.
 const ASKING: &str = r#"# Asking
 
-prio: 0.1
+prio: 0.0.1
 namespace: test.github
 
 ## subagent asking

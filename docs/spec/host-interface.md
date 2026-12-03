@@ -1,6 +1,6 @@
 # The host interface
 
-Interface version 0.2, protocol version 1. This document is normative for the
+Interface version 0.0.2, protocol version 1. This document is normative for the
 boundary between a compiled Prio program and its host. The single definition
 of the function list is `crates/prio-rt/src/api.rs`; this document describes
 it.
@@ -28,7 +28,7 @@ line of JSON. The program speaks first.
 
 | From | Message | Reply |
 | --- | --- | --- |
-| program | `{"op":"hello","protocol":1,"build":KEY,"interface":"0.2"}` | The input, or a refusal |
+| program | `{"op":"hello","protocol":1,"build":KEY,"interface":"0.0.2"}` | The input, or a refusal |
 | program | `{"op":"call","fn":NAME,"args":[…]}` | A result |
 | program | `{"op":"print","text":TEXT}` | none |
 | program | `{"op":"finish","ok":true,"values":[…]}` | none |
@@ -37,11 +37,12 @@ line of JSON. The program speaks first.
 A reply is `{"ok":true,"values":[…]}` or `{"ok":false,"error":{…}}`. A reply
 with `"cancelled":true` tells the program that the run is cancelled.
 
-On `hello` the host checks that the protocol and interface versions are its
-own and that `build` is the build key of the manifest it was given. A program
-that is not the build its manifest describes is refused and never receives
-its input. Before starting the program the host also checks that the
-executable's hash is the one in the manifest.
+On `hello` the host checks that it supports the protocol and interface and
+that `build` is the build key of the manifest it was given. The old interface
+label `0.2` names the same function table as `0.0.2` and is accepted for
+previously built programs. A program that is not the build its manifest
+describes is refused and never receives its input. Before starting the
+program the host verifies its executable hash against the manifest.
 
 The program's standard error is not part of the protocol. The host collects
 it (bounded) and shows it when a program ends without reporting an outcome.
@@ -665,8 +666,8 @@ Each returns `{key, number, url, updated_at, replayed}`. For a comment,
 The capability for Issues does not write pull requests. GitHub's Issues API
 changes and comments on pull requests as readily as on Issues, so
 `github.issue_update` and `github.issue_comment` first read what the number
-names and fail with `github.not_found` when it is a pull request. Interface
-0.2 has no function that comments on a pull request.
+names and fail with `github.not_found` when it is a pull request.
+The host interface provides no function for commenting on a pull request.
 
 **What a write does**, the same for all five:
 
@@ -835,8 +836,8 @@ a host refuses a program built for another version rather than guess.
 
 | Version | Change |
 | --- | --- |
-| 0.1 | The first interface |
-| 0.2 | Current function table, including `github.tree` and the persistent implementation of the `index.*` API. |
+| 0.0.1 | The first interface |
+| 0.0.2 | Current function table, including `github.tree` and the persistent implementation of the `index.*` API. |
 
 The interface version is independent of the document format, wire protocol,
 index schema and project milestones. See the [version map](../README.md#current-state).

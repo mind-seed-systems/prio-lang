@@ -1,6 +1,6 @@
 # Release readiness
 
-prio: 0.3
+prio: 0.0.3
 namespace: example.engineering.release_readiness
 description: Derive readiness only from explicit verification outcomes.
 

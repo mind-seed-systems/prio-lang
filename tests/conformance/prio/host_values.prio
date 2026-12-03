@@ -1,6 +1,6 @@
 # Conformance: values at the host boundary
 
-prio: 0.3
+prio: 0.0.3
 namespace: conformance.prio
 
 > What crosses between a program and the host is JSON. This program states

@@ -1,6 +1,6 @@
 # Stable sorting
 
-prio: 0.3
+prio: 0.0.3
 namespace: example.fundamentals.stable_order
 description: Preserve original order within equal priorities.
 

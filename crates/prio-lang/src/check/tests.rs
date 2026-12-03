@@ -1,6 +1,6 @@
 use super::*;
 
-const HEADER: &str = "# T\nprio: 0.1\nnamespace: test.ns\n";
+const HEADER: &str = "# T\nprio: 0.0.1\nnamespace: test.ns\n";
 
 fn run(body: &str) -> (Option<Checked>, Vec<Diagnostic>) {
     check(&SourceFile::new("t.prio", format!("{HEADER}{body}")))
@@ -32,17 +32,17 @@ fn the_header_states_version_and_namespace() {
             .collect()
     };
     assert_eq!(check_text("# T\n"), ["P0020", "P0021"]);
-    assert_eq!(check_text("# T\nprio: 0.2\nnamespace: a\n"), ["P0020"]);
+    assert_eq!(check_text("# T\nprio: 0.0.2\nnamespace: a\n"), ["P0020"]);
     assert_eq!(
-        check_text("# T\nprio: 0.1\nnamespace: Not A Name\n"),
+        check_text("# T\nprio: 0.0.1\nnamespace: Not A Name\n"),
         ["P0021"]
     );
     assert_eq!(
-        check_text("# T\nprio: 0.1\nnamespace: a.b\nauthor: me\n"),
+        check_text("# T\nprio: 0.0.1\nnamespace: a.b\nauthor: me\n"),
         ["P0022"]
     );
     assert_eq!(
-        check_text("# T\nprio: 0.1\nnamespace: a.b\nx-author: me\ndescription: fine\n"),
+        check_text("# T\nprio: 0.0.1\nnamespace: a.b\nx-author: me\ndescription: fine\n"),
         Vec::<&str>::new()
     );
 }

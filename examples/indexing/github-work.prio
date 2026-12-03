@@ -1,6 +1,6 @@
 # GitHub work declaration
 
-prio: 0.3
+prio: 0.0.3
 namespace: example.indexing.github_work
 description: Describe a fictional repository's work evidence without making network calls.
 

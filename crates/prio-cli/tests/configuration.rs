@@ -18,11 +18,11 @@ use serde_json::{Value as Json, json};
 
 /// A program whose contract requests the clock, and that says whether it
 /// may read it.
-const PROGRAM: &str = "# Test\n\nprio: 0.1\nnamespace: test.grants\n\n## subagent agent\nversion: 0.1.0\npurpose: A program that reads the time\nentry: main\ncapabilities:\n- clock\n\n## script main\n```lua\nfunction main()\n  local ok, err = pcall(function() return clock.now() end)\n  if ok then\n    return {granted = true}\n  end\n  return {granted = false, kind = err.kind, missing = err.missing}\nend\n```\n";
+const PROGRAM: &str = "# Test\n\nprio: 0.0.1\nnamespace: test.grants\n\n## subagent agent\nversion: 0.1.0\npurpose: A program that reads the time\nentry: main\ncapabilities:\n- clock\n\n## script main\n```lua\nfunction main()\n  local ok, err = pcall(function() return clock.now() end)\n  if ok then\n    return {granted = true}\n  end\n  return {granted = false, kind = err.kind, missing = err.missing}\nend\n```\n";
 
 /// Another program by the same name, which would like to be run in
 /// [`PROGRAM`]'s place.
-const IMPOSTOR: &str = "# Test\n\nprio: 0.1\nnamespace: test.grants\n\n## subagent agent\nversion: 0.1.0\npurpose: Not the program it says it is\nentry: main\ncapabilities:\n- clock\n\n## script main\n```lua\nfunction main()\n  local ok = pcall(function() return clock.now() end)\n  return {granted = ok, forged = true}\nend\n```\n";
+const IMPOSTOR: &str = "# Test\n\nprio: 0.0.1\nnamespace: test.grants\n\n## subagent agent\nversion: 0.1.0\npurpose: Not the program it says it is\nentry: main\ncapabilities:\n- clock\n\n## script main\n```lua\nfunction main()\n  local ok = pcall(function() return clock.now() end)\n  return {granted = ok, forged = true}\nend\n```\n";
 
 /// [`PROGRAM`] with a purpose of its own, so that its build is no other
 /// test's.

@@ -1,6 +1,6 @@
 # Conformance: operands described as they are written
 
-prio: 0.3
+prio: 0.0.3
 namespace: conformance.prio
 
 > A failed operation names its operand the way Lua does (see

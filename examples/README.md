@@ -1,7 +1,7 @@
 # Prio examples
 
 This corpus uses synthetic data and Prio's implemented document format,
-`0.3`. Start with [greeting](greeting.prio) and [knowledge](knowledge.prio),
+`0.0.3`. Start with [greeting](greeting.prio) and [knowledge](knowledge.prio),
 then move from local scripts to programs that ask the host for access.
 The [PNBS specification](../docs/pnbs.md) describes the future
 format.

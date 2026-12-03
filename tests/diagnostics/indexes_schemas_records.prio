@@ -1,6 +1,6 @@
 # Index declarations, schemas and records
 
-prio: 0.1
+prio: 0.0.1
 namespace: diag.declarations
 
 ## index unknown-source

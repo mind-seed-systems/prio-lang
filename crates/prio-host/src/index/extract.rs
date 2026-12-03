@@ -23,7 +23,7 @@ pub const EXTRACTORS: &[(&str, u32)] = &[
     ("markdown", 1),
     ("structured", 1),
     ("rust", 1),
-    ("prio", 2),
+    ("prio", 3),
 ];
 
 /// The most elements one extractor records for one document. A document
@@ -1195,7 +1195,7 @@ mod tests {
 
     #[test]
     fn a_prio_document_gives_what_it_declares_and_runs_nothing() {
-        let document = "# Knowledge\n\nprio: 0.1\nnamespace: example.notes\n\n## schema Note\ntitle: string\n\n## record note.one : Note\ntitle: First\n\n## index docs\nsource: fs\nroot: ./docs\n\n## subagent worker\nversion: 1.2.3\npurpose: Works\nentry: main\ncapabilities: [clock]\n\n## script main\n```lua\nfunction main()\n  return clock.now()\nend\n```\n";
+        let document = "# Knowledge\n\nprio: 0.0.1\nnamespace: example.notes\n\n## schema Note\ntitle: string\n\n## record note.one : Note\ntitle: First\n\n## index docs\nsource: fs\nroot: ./docs\n\n## subagent worker\nversion: 1.2.3\npurpose: Works\nentry: main\ncapabilities: [clock]\n\n## script main\n```lua\nfunction main()\n  return clock.now()\nend\n```\n";
         let elements = ok("prio", "notes/knowledge.prio", document);
         assert_eq!(
             summary(&elements),
@@ -1210,7 +1210,7 @@ mod tests {
         );
         assert_eq!(
             elements[0].data,
-            json!({"title": "Knowledge", "language": "0.1"})
+            json!({"title": "Knowledge", "language": "0.0.1"})
         );
         assert_eq!(elements[2].data, json!({"schema": "Note", "fields": 1}));
         assert_eq!(elements[3].data, json!({"source": "fs"}));
@@ -1223,7 +1223,7 @@ mod tests {
         let failed = extract(
             "prio",
             "bad.prio",
-            "# T\n\nprio: 0.1\nnamespace: a.b\n\n## record r\nfree prose\n",
+            "# T\n\nprio: 0.0.1\nnamespace: a.b\n\n## record r\nfree prose\n",
         )
         .unwrap();
         match failed.outcome {
@@ -1239,7 +1239,7 @@ mod tests {
         // Deep nesting in a document someone else wrote is an error, not a
         // crash of the host.
         let deep = format!(
-            "# T\n\nprio: 0.1\nnamespace: a.b\n\n## script s\n```lua\nlocal x = {}1{}\n```\n",
+            "# T\n\nprio: 0.0.1\nnamespace: a.b\n\n## script s\n```lua\nlocal x = {}1{}\n```\n",
             "(".repeat(5000),
             ")".repeat(5000)
         );

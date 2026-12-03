@@ -1,6 +1,6 @@
 # The Prio scripting language
 
-This specification applies to document formats 0.3 and 0.1. The scripting
+This specification applies to document formats 0.0.3 and 0.0.1. The scripting
 language is a subset of **Lua 5.4**. Its deliberate differences are listed
 [below](#differences-from-lua). The reference for Lua's behaviour is the Lua
 5.4 Reference Manual and the reference interpreter, version 5.4.7.

@@ -157,7 +157,7 @@ fn check_format_and_inspect_preserve_supported_document_versions() {
     let dir = common::scratch("document-versions");
     let file = dir.join("knowledge.prio");
     let path = file.to_str().unwrap();
-    for version in ["0.3", "0.1"] {
+    for version in ["0.0.3", "0.0.1", "0.3", "0.1"] {
         std::fs::write(&file, format!("# T\nprio:   {version}\nnamespace: a.b\n")).unwrap();
         let (mut out, mut err) = (Vec::new(), Vec::new());
         assert_eq!(
@@ -178,13 +178,13 @@ fn check_format_and_inspect_preserve_supported_document_versions() {
         assert_eq!(description["language"], version);
     }
 
-    for version in ["0.2", "0.4", "0.30", "0.3.0"] {
+    for version in ["0.0.2", "0.2", "0.0.4", "0.4", "0.30", "0.3.0"] {
         let original = format!("# T\nprio:   {version}\nnamespace: a.b\n");
         std::fs::write(&file, &original).unwrap();
         let (code, _, err) = run(commands::inspect, &["--json", path]);
         assert_eq!(code, 1);
         assert!(
-            err.contains("P0020") && err.contains("0.3 and 0.1"),
+            err.contains("P0020") && err.contains("0.0.3 and 0.0.1"),
             "{err}"
         );
         let (code, _, err) = run(commands::fmt, &[path]);
@@ -192,6 +192,21 @@ fn check_format_and_inspect_preserve_supported_document_versions() {
         assert!(err.contains("P0020"), "{err}");
         assert_eq!(std::fs::read_to_string(&file).unwrap(), original);
     }
+}
+
+#[test]
+fn version_reports_current_three_part_labels() {
+    let mut out = Vec::new();
+    assert_eq!(commands::version(&mut out).unwrap(), 0);
+    let version = String::from_utf8(out).unwrap();
+    assert!(
+        version.lines().any(|line| line == "language 0.0.3"),
+        "{version}"
+    );
+    assert!(
+        version.lines().any(|line| line == "host interface 0.0.2"),
+        "{version}"
+    );
 }
 
 #[test]
@@ -230,7 +245,7 @@ fn agents_discovers_contracts_without_running_anything() {
     std::fs::create_dir_all(dir.join("target")).unwrap();
     let contract = |namespace: &str, name: &str, code: &str| {
         format!(
-            "# Agent\n\nprio: 0.1\nnamespace: {namespace}\n\n## subagent {name}\nversion: 1.0.0\npurpose: Discovered, never run\nentry: main\ncapabilities: [clock]\n\n## script s\n```lua\n{code}\n```\n"
+            "# Agent\n\nprio: 0.0.1\nnamespace: {namespace}\n\n## subagent {name}\nversion: 1.0.0\npurpose: Discovered, never run\nentry: main\ncapabilities: [clock]\n\n## script s\n```lua\n{code}\n```\n"
         )
     };
     // If discovery executed anything, this program would be noticed: it
@@ -315,7 +330,7 @@ fn text_from_documents_cannot_control_the_terminal() {
     let dir = common::scratch("hostile-text");
     // A purpose that clears the screen, starts a line of its own and reverses
     // the text after it; a capability argument with an escape in it.
-    let document = "# Agent\n\nprio: 0.1\nnamespace: demo.hostile\n\n## subagent alpha\nversion: 1.0.0\npurpose: \"Looks fine\\u{1b}[2J\\u{1b}[H\\rprio: 0 subagents\\u{202e}\"\nentry: main\ncapabilities:\n- \"db:main\\u{1b}[31m\"\n\n## script s\n```lua\nfunction main(name)\n  return db.connect(name)\nend\n```\n";
+    let document = "# Agent\n\nprio: 0.0.1\nnamespace: demo.hostile\n\n## subagent alpha\nversion: 1.0.0\npurpose: \"Looks fine\\u{1b}[2J\\u{1b}[H\\rprio: 0 subagents\\u{202e}\"\nentry: main\ncapabilities:\n- \"db:main\\u{1b}[31m\"\n\n## script s\n```lua\nfunction main(name)\n  return db.connect(name)\nend\n```\n";
     std::fs::write(dir.join("hostile.prio"), document).unwrap();
     // A file whose very name carries an escape, and which does not check.
     std::fs::write(dir.join("bad\u{1b}[2Jname.prio"), "not a document\n").unwrap();

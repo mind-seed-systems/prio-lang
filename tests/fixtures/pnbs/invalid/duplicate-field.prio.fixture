@@ -1,5 +1,5 @@
 @document "Invalid"
-prio: 0.2
+prio: 0.0.2
 namespace: example.invalid
 @record item
   detail: Example

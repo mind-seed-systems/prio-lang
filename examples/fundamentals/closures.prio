@@ -1,6 +1,6 @@
 # Closures
 
-prio: 0.3
+prio: 0.0.3
 namespace: example.fundamentals.closures
 description: Capture independent mutable state inside a function.
 

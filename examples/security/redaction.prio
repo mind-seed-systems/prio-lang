@@ -1,6 +1,6 @@
 # Structured redaction
 
-prio: 0.3
+prio: 0.0.3
 namespace: example.security.redaction
 description: Create a new allowlisted report instead of copying sensitive fields.
 

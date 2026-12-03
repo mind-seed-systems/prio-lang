@@ -1,7 +1,7 @@
 # The language to come
 
-Version 0.1 was the first working revision of Prio. The current document
-format is 0.3, which retains the 0.1 grammar and semantics. This document says
+The first working document format is now labelled 0.0.1. The current format
+is 0.0.3, which retains that grammar and semantics. This document says
 what Prio is meant to become: for each capability, what it is for, how it
 is meant to behave, what it depends on, how it will be accepted, and its
 status.
@@ -103,7 +103,7 @@ subagent, and values checked with `prio.check`
   when an operation is certain to fail; everything else compiles as now.
 - *Depends on:* the checked representation (`hir`), which already resolves
   every name.
-- *Accepted when:* no program accepted by 0.1 is rejected unless it is
+- *Accepted when:* no program accepted by 0.0.1 is rejected unless it is
   certain to fail, and the conformance suite gives identical output with and
   without specialisation.
 
@@ -479,7 +479,7 @@ and the consuming tool can validate it.
 
 | Revision | Content |
 | --- | --- |
-| Milestone v0.0.3 and document formats 0.3 and 0.1 | The working language, including the persistent index and source scans |
+| Milestone v0.0.3 and document formats 0.0.3 and 0.0.1 | The working language, including the persistent index and source scans |
 | Next proposed work | Recovery (4.6), events (5.4), more extractors (7.2), `prio index` and `prio test`. PNBS has its own activation and migration work (3.6). |
 | Later proposed work | Imports and packages (3.1, 3.2), varargs and `utf8` (1.2, 1.3), exact numbers and time (2.7), inferred types (2.2), the language server (11.4), replay (4.7) |
 | Stable format | A stable document format and host interface with a compatibility promise. Live Orin integration (8.3, 8.4) depends on a peer interface. |

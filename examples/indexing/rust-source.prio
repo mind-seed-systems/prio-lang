@@ -1,6 +1,6 @@
 # Rust source index declaration
 
-prio: 0.3
+prio: 0.0.3
 namespace: example.indexing.rust_source
 description: Describe a source-code index with explicit extraction and exclusions.
 

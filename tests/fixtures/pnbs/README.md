@@ -16,7 +16,8 @@ must not enter that discovery until the version-aware parser exists.
   and exact payloads, indexing declarations, and migration.
 - `invalid/`: structural errors, duplicate identities and fields, unsupported
   versions and types, illegal placement, and script cardinality.
-- `legacy/`: the 0.1 source paired with a proposed migration target.
+- `legacy/`: a source in format 0.0.1 with its original short header,
+  paired with a proposed migration target.
 
 All documents and inputs are synthetic. None need grants or network access.
 
@@ -26,7 +27,7 @@ All documents and inputs are synthetic. None need grants or network access.
   blocks open with `@kind [name]` and close with `@end kind`; indentation
   of structural lines is cosmetic. Record schema annotations keep `: Schema`.
   Groups may contain groups, declarations and named raw content. Section
-  identities are namespace/kind/name as in 0.1, not derived from group paths.
+  identities are namespace/kind/name as in 0.0.1, not derived from group paths.
   Sections cannot contain other sections. The exact placement matrix will
   be formalized before implementation.
 - Existing inline field syntax, references, schema types, and contract
@@ -42,7 +43,7 @@ All documents and inputs are synthetic. None need grants or network access.
   opaque, even lines that look like structural declarations. No escaping,
   dedenting or interpolation inside payloads. An immediate closer yields
   empty text. Every payload line includes its LF, including the final one
-  before the closing line; CRLF normalization follows 0.1. A custom label
+  before the closing line; CRLF normalization follows 0.0.1. A custom label
   can avoid a collision with any candidate closing line in the payload.
   Migration of old fenced field strings must account for the difference
   in terminal-newline semantics, not silently change their values. That
@@ -52,7 +53,7 @@ All documents and inputs are synthetic. None need grants or network access.
   even syntactically valid Lua or Prio. No reading operation executes code.
 - Unknown block kinds fail unless explicitly supported by the version or
   a specified extension policy; do not infer semantics from an unknown tag.
-- Version 0.2 in these files is a proposed target, not a released version.
+- Version 0.0.2 in these files denotes the proposed PNBS target.
 
 ## Expectations
 

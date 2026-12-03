@@ -1,6 +1,6 @@
 # Capability denial
 
-prio: 0.3
+prio: 0.0.3
 namespace: example.host.capability_denial
 description: Catch a denied clock request instead of treating it as success.
 

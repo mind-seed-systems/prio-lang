@@ -309,7 +309,7 @@ it. It skips comments and strings as item sources and leaves macros
 unexpanded. It names an `impl` by its trait and type without their generic
 arguments. The `prio` extractor uses the `prio check` frontend. Unsupported
 versions and unrecognized document syntax, including the specified
-[PNBS 0.2 format](pnbs.md), produce a `failed` extraction with a diagnostic
+[PNBS 0.0.2 format](pnbs.md), produce a `failed` extraction with a diagnostic
 note. Successfully acquired text remains available independently of that
 extractor's failure.
 

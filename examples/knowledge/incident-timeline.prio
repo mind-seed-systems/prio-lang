@@ -1,6 +1,6 @@
 # Incident timeline
 
-prio: 0.3
+prio: 0.0.3
 namespace: example.knowledge.incident_timeline
 description: Record incident observations and follow-up evidence without attributing unsupported causes.
 

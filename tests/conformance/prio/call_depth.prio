@@ -1,6 +1,6 @@
 # Conformance: how deep calls can nest
 
-prio: 0.3
+prio: 0.0.3
 namespace: conformance.prio
 
 > Calls nest at most 10 000 deep, and reaching the limit is an ordinary

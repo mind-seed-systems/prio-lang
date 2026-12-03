@@ -1,6 +1,6 @@
 # Value forms
 
-prio: 0.3
+prio: 0.0.3
 namespace: example.knowledge.value_forms
 description: Demonstrate scalar types, nested collections, block strings and quoted values.
 

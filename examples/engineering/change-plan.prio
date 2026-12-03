@@ -1,6 +1,6 @@
 # Change plan
 
-prio: 0.3
+prio: 0.0.3
 namespace: example.engineering.change_plan
 description: Compare a desired set with an observed set without applying any change.
 

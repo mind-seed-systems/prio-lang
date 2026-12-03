@@ -1,6 +1,6 @@
 # Evidence gate
 
-prio: 0.3
+prio: 0.0.3
 namespace: example.agents.evidence_gate
 description: Distinguish unavailable evidence from a failed check before proposing execution.
 

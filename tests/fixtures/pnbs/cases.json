@@ -7,7 +7,7 @@
       "source": "valid/nested-knowledge.prio.fixture",
       "expect": {
         "status": "valid",
-        "version": "0.2",
+        "version": "0.0.2",
         "namespace": "example.knowledge",
         "blocks": [
           "document",
@@ -59,7 +59,7 @@
       "source": "valid/agent-program.prio.fixture",
       "expect": {
         "status": "valid",
-        "version": "0.2",
+        "version": "0.0.2",
         "namespace": "example.greet",
         "blocks": [
           "document",
@@ -115,7 +115,7 @@
       "source": "valid/inert-source.prio.fixture",
       "expect": {
         "status": "valid",
-        "version": "0.2",
+        "version": "0.0.2",
         "namespace": "example.archive",
         "blocks": [
           "document",
@@ -172,7 +172,7 @@
             "kind": "prio",
             "start_line": 21,
             "end_line_exclusive": 31,
-            "text": "@document \"Nested source\"\nprio: 0.2\nnamespace: example.embedded\n@script main\n@lua\nfunction main() return 1 end\n@end lua\n@end script\n@end document\n@end prio\n"
+            "text": "@document \"Nested source\"\nprio: 0.0.2\nnamespace: example.embedded\n@script main\n@lua\nfunction main() return 1 end\n@end lua\n@end script\n@end document\n@end prio\n"
           }
         ]
       }
@@ -182,7 +182,7 @@
       "source": "valid/raw-boundaries.prio.fixture",
       "expect": {
         "status": "valid",
-        "version": "0.2",
+        "version": "0.0.2",
         "namespace": "example.raw",
         "blocks": [
           "document",
@@ -225,7 +225,7 @@
       "source": "valid/index-and-reference.prio.fixture",
       "expect": {
         "status": "valid",
-        "version": "0.2",
+        "version": "0.0.2",
         "namespace": "example.index",
         "blocks": [
           "document",
@@ -268,7 +268,7 @@
       "source": "valid/migration-target.prio.fixture",
       "expect": {
         "status": "valid",
-        "version": "0.2",
+        "version": "0.0.2",
         "namespace": "example.migration",
         "blocks": [
           "document",

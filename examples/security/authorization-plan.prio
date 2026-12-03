@@ -1,6 +1,6 @@
 # Authorization plan
 
-prio: 0.3
+prio: 0.0.3
 namespace: example.security.authorization_plan
 description: Deny by default unless an action is both requested and granted.
 

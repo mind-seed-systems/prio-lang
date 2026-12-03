@@ -1,6 +1,6 @@
 # Host clock
 
-prio: 0.3
+prio: 0.0.3
 namespace: example.host.clock
 description: Request the time through an explicit host capability.
 

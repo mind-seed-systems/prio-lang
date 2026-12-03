@@ -1,5 +1,5 @@
 @document "Raw boundaries"
-prio: 0.2
+prio: 0.0.2
 namespace: example.raw
 @group samples
     @txt collision until END_TEXT

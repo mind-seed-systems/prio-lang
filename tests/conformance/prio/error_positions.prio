@@ -1,6 +1,6 @@
 # Conformance: where an error says it happened
 
-prio: 0.3
+prio: 0.0.3
 namespace: conformance.prio
 
 > A position in an error message names the document and the line in the

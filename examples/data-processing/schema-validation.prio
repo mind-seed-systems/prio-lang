@@ -1,6 +1,6 @@
 # Schema validation
 
-prio: 0.3
+prio: 0.0.3
 namespace: example.data_processing.schema_validation
 description: Validate dynamically parsed content against a named schema.
 

@@ -1,6 +1,6 @@
 # PostgreSQL migrations
 
-prio: 0.3
+prio: 0.0.3
 namespace: example.integrations.postgres_migrations
 description: Apply a versioned schema and seed data to a disposable database.
 

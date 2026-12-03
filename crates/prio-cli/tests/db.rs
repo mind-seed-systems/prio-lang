@@ -22,7 +22,7 @@ fn document(capabilities: &[&str], code: &str) -> String {
         .map(|capability| format!("- {capability}\n"))
         .collect();
     format!(
-        "# Test\n\nprio: 0.1\nnamespace: test.db\n\n## subagent test\nversion: 0.1.0\npurpose: A program that uses a database\nentry: main\ncapabilities:\n{requested}\n## script main\n```lua\n{code}\n```\n"
+        "# Test\n\nprio: 0.0.1\nnamespace: test.db\n\n## subagent test\nversion: 0.1.0\npurpose: A program that uses a database\nentry: main\ncapabilities:\n{requested}\n## script main\n```lua\n{code}\n```\n"
     )
 }
 
