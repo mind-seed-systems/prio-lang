@@ -3,6 +3,7 @@
 //!
 //! Checking never executes a script.
 
+pub mod imports;
 pub mod script;
 
 use std::collections::HashSet;
@@ -214,6 +215,62 @@ impl Checked {
 /// errors; warnings do not prevent it.
 pub fn check(file: &SourceFile) -> (Option<Checked>, Vec<Diagnostic>) {
     let (document, mut diags) = parse_document(file);
+    let declarations = imports::declarations(&document, &mut diags);
+    for declaration in declarations {
+        diags.push(Diagnostic::error(
+            "P0033",
+            declaration.span,
+            "imports need an explicit locked package context",
+        ));
+    }
+    let input = script::ScriptInput {
+        file,
+        document: &document,
+        source: 0,
+        library: false,
+        bindings: Default::default(),
+    };
+    let module = script::check_scripts(&[input], &mut diags);
+    check_document(document, Some(module), diags, 0)
+}
+
+/// Checks a resolved group of documents. Dependencies precede importers,
+/// with source zero reserved for the selected document.
+pub fn check_linked(inputs: &[script::ScriptInput<'_>]) -> (Option<Checked>, Vec<Diagnostic>) {
+    let entry = inputs
+        .iter()
+        .find(|input| input.source == 0)
+        .expect("a selected document");
+    let mut diags = Vec::new();
+    let module = script::check_scripts(inputs, &mut diags);
+    for library in inputs.iter().filter(|input| input.source != 0) {
+        let (_, diagnostics) =
+            check_document(library.document.clone(), None, Vec::new(), library.source);
+        diags.extend(diagnostics);
+    }
+    check_document(entry.document.clone(), Some(module), diags, 0)
+}
+
+/// Reads declarations without opening a package. A modular document has no
+/// checked entry point in this view and cannot be compiled from it.
+pub fn inspect_document(file: &SourceFile) -> (Option<Checked>, Vec<Diagnostic>) {
+    let (document, mut diags) = parse_document(file);
+    let library = document.sections_of(SectionKind::Export).next().is_some();
+    if !library && document.sections_of(SectionKind::Import).next().is_none() {
+        return check(file);
+    }
+    imports::declarations(&document, &mut diags);
+    imports::exports(&document, library, &mut diags);
+    check_document(document, None, diags, 0)
+}
+
+fn check_document(
+    document: Document,
+    module: Option<Module>,
+    mut diags: Vec<Diagnostic>,
+    source: u32,
+) -> (Option<Checked>, Vec<Diagnostic>) {
+    let structure_start = diags.len();
     let language_version = document
         .language_version()
         .map_err(|diagnostic| diags.push(diagnostic))
@@ -227,14 +284,18 @@ pub fn check(file: &SourceFile) -> (Option<Checked>, Vec<Diagnostic>) {
     let schemas = checker.schemas(&document);
     let records = checker.records(&document, &schemas);
     let indexes = checker.indexes(&document);
-    let module = script::check_scripts(file, &document, checker.diags);
-    let subagents = checker.subagents(&document, &module, &schemas, &indexes);
+    let subagents = checker.subagents(&document, module.as_ref(), &schemas, &indexes);
     for section in &document.sections {
         if section.kind == SectionKind::Script {
             checker.unknown_fields(section, &[]);
         }
     }
-    diags.sort_by_key(|d| (d.span.start, d.code));
+    for diagnostic in &mut diags[structure_start..] {
+        if diagnostic.span.source == 0 {
+            diagnostic.span.source = source;
+        }
+    }
+    diags.sort_by_key(|d| (d.span.source, d.span.start, d.code));
     if crate::diag::has_errors(&diags) {
         return (None, diags);
     }
@@ -243,7 +304,7 @@ pub fn check(file: &SourceFile) -> (Option<Checked>, Vec<Diagnostic>) {
         namespace,
         title: document.title.clone(),
         document,
-        module,
+        module: module.unwrap_or_default(),
         schemas,
         subagents,
         indexes,
@@ -689,7 +750,7 @@ impl Checker<'_> {
     fn subagents(
         &mut self,
         document: &Document,
-        module: &Module,
+        module: Option<&Module>,
         schemas: &[Schema],
         indexes: &[IndexDecl],
     ) -> Vec<Subagent> {
@@ -727,11 +788,9 @@ impl Checker<'_> {
             }
             let purpose = self.text(section, "purpose", true).unwrap_or_default();
             let entry = self.text(section, "entry", true).unwrap_or_default();
-            let entry_func = if entry.is_empty() {
-                None
-            } else {
-                self.entry(section, &entry, module)
-            };
+            let entry_func = module
+                .filter(|_| !entry.is_empty())
+                .and_then(|module| self.entry(section, &entry, module));
             let schema_ref = |checker: &mut Checker<'_>, key: &str| -> Option<String> {
                 let name = checker.text(section, key, false)?;
                 if !schemas.iter().any(|schema| schema.name == name) {
@@ -812,7 +871,9 @@ impl Checker<'_> {
                 timeout_seconds,
                 memory_bytes,
             };
-            self.capability_use(&subagent, module, indexes, document);
+            if let Some(module) = module {
+                self.capability_use(&subagent, module, indexes, document);
+            }
             subagents.push(subagent);
         }
         subagents
@@ -823,10 +884,9 @@ impl Checker<'_> {
             .field("entry")
             .map(|f| f.value.span)
             .unwrap_or(section.span);
-        let candidate = module
-            .vars
-            .iter()
-            .find(|var| var.module && var.name == entry && var.kind == VarKind::Function);
+        let candidate = module.vars.iter().find(|var| {
+            var.span.source == 0 && var.module && var.name == entry && var.kind == VarKind::Function
+        });
         let Some(function) = candidate.and_then(|var| var.function) else {
             self.error(
                 "P3010",
@@ -1013,7 +1073,18 @@ impl Checker<'_> {
             return;
         };
         let reachable = module.reachable(entry);
-        let runs = |host_use: &&HostUse| reachable[host_use.func as usize];
+        let runs = |host_use: &&HostUse| reachable.contains(host_use.func);
+        let missing_request = |host_use: &HostUse, message: String| {
+            let mut diagnostic = Diagnostic::error("P3001", host_use.span, message);
+            if host_use.span.source != 0 {
+                diagnostic = diagnostic.related(subagent.span, "request belongs to this subagent");
+                for location in reachable.reference_path(host_use.func) {
+                    diagnostic =
+                        diagnostic.related(location, "reachable through this function reference");
+                }
+            }
+            diagnostic
+        };
         let mut used_classes: HashSet<&str> = HashSet::new();
         for host_use in module.host_uses.iter().filter(runs) {
             let class = host_use.function.capability;
@@ -1035,14 +1106,13 @@ impl Checker<'_> {
                 } else {
                     class.to_string()
                 };
-                self.error(
-                    "P3001",
-                    host_use.span,
+                self.diags.push(missing_request(
+                    host_use,
                     format!(
                         "'{}' needs the capability '{}', which subagent '{}' does not request",
                         host_use.function.name, example, subagent.name
                     ),
-                );
+                ));
                 continue;
             }
             // A connection named by a literal can be checked exactly.
@@ -1050,9 +1120,8 @@ impl Checker<'_> {
                 && let Some(connection) = &host_use.subject
                 && !matching.contains(&Some(connection.as_str()))
             {
-                self.error(
-                    "P3001",
-                    host_use.span,
+                self.diags.push(missing_request(
+                    host_use,
                     format!(
                         "connection '{}' is not requested; subagent '{}' requests {}",
                         connection,
@@ -1064,7 +1133,7 @@ impl Checker<'_> {
                             .collect::<Vec<_>>()
                             .join(", ")
                     ),
-                );
+                ));
             }
         }
         // Scanning reads the sources the declarations name.

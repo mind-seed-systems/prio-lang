@@ -143,22 +143,15 @@ Collecting cycles during a run is **unresolved**: no workload has needed it.
 ## 3. Modules, packages and versions
 
 ### 3.1 Imports between documents
-**Status: accepted.** The document format reserves this. A program is
-currently one document.
-- *Purpose:* shared schemas, shared functions, libraries written in Prio.
-- *Behaviour (proposed):* an `## import name` section naming a namespace, a
-  path and a version, pinned by hash in a lockfile. Imported scripts expose
-  what they export; nothing is fetched while a document is read or built:
-  resolution reads only what the lockfile names, already on disk.
-- *Depends on:* module-level linking in the code generator; 3.2.
-- *Accepted when:* two documents compile into one executable whose build
-  manifest records the hash of each, and a changed import without a changed
-  lockfile is an error.
+**Status: implemented for functions.** Format 0.0.4 links explicitly exported
+functions from locked local packages. The build manifest records imported
+source hashes. A stale lock fails before build reuse. Importing schemas and
+records remains proposed. See the [package specification](spec/packages.md).
 
 ### 3.2 Packages
-**Status: proposed.** A directory of documents with a manifest and a lockfile;
-`prio build` on a package; no registry in the first form (paths and Git
-revisions).
+**Status: implemented for local path dependencies.** A directory holds
+a manifest and a lockfile. Build uses the named entry or an explicit source
+operand. Explicit acquisition of Git revisions remains proposed.
 
 ### 3.3 Language versions
 **Status:** the version header **implemented**: a toolchain reads exactly the
@@ -481,7 +474,7 @@ and the consuming tool can validate it.
 | --- | --- |
 | Milestone v0.0.3 and document formats 0.0.3 and 0.0.1 | The working language, including the persistent index and source scans |
 | Next proposed work | Recovery (4.6), events (5.4), more extractors (7.2), `prio index` and `prio test`. PNBS has its own activation and migration work (3.6). |
-| Later proposed work | Imports and packages (3.1, 3.2), varargs and `utf8` (1.2, 1.3), exact numbers and time (2.7), inferred types (2.2), the language server (11.4), replay (4.7) |
+| Later proposed work | Data imports and Git package acquisition (3.1, 3.2), varargs and `utf8` (1.2, 1.3), exact numbers and time (2.7), inferred types (2.2), the language server (11.4), replay (4.7) |
 | Stable format | A stable document format and host interface with a compatibility promise. Live Orin integration (8.3, 8.4) depends on a peer interface. |
 
 The order is a proposal. It changes with what the workloads need, and each

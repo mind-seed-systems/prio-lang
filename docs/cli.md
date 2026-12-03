@@ -1,5 +1,8 @@
 # Command-line reference
 
+For the explicit `--package <dir>` context of `check`, `build` and `run`, and
+for `prio lock --package <dir>`, see the [local package specification](spec/packages.md).
+
 Use the [getting-started tutorial](getting-started.md) for a complete session.
 Run `prio help` for the terminal summary and `prio version` to identify the
 compiler, document format, host interface and pinned rustc.

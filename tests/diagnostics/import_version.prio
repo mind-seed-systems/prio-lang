@@ -1,0 +1,8 @@
+# An import needs the new heading format and package context
+
+prio: 0.0.3
+namespace: diag.import_version
+
+## import bad-alias
+package: self
+module: utilities

@@ -105,6 +105,7 @@ fn origin(map: &Json, line: u32, column: u32) -> Option<Origin> {
         let span = entry.get("span")?.as_array()?;
         let found = Origin {
             span: Span {
+                source: entry.get("source_id").and_then(Json::as_u64).unwrap_or(0) as u32,
                 start: span.first().and_then(Json::as_u64).unwrap_or(0) as u32,
                 end: span.get(1).and_then(Json::as_u64).unwrap_or(0) as u32,
             },

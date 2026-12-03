@@ -1,0 +1,12 @@
+# An importable library
+
+prio: 0.0.4
+namespace: diag.import_library
+
+## export public
+functions: [missing]
+
+## script main
+```lua
+print(1)
+```

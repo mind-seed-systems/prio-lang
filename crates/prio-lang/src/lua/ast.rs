@@ -55,7 +55,7 @@ pub enum StmtKind {
         var: Name,
         start: Expr,
         limit: Expr,
-        step: Option<Expr>,
+        step: Option<Box<Expr>>,
         body: Block,
     },
     GenFor {

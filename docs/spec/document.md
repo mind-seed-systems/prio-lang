@@ -1,7 +1,7 @@
 # The Prio document format
 
-Version 0.0.3. The grammar and semantics below apply to formats `0.0.3`
-and `0.0.1`. Use `prio: 0.0.3` for new files. Existing documents can
+The grammar and semantics below apply to formats `0.0.4`, `0.0.3`
+and `0.0.1`. Use `prio: 0.0.4` for [local function imports](packages.md). Existing documents can
 keep their original headers.
 The implementation is `crates/prio-lang/src/doc.rs` (reading) and
 `crates/prio-lang/src/check/` (checking).
@@ -55,7 +55,7 @@ title: A first decision
 
 | Field | Required | Meaning |
 | --- | --- | --- |
-| `prio` | yes | The document format. This toolchain reads `0.0.3` and `0.0.1`, including their original spellings `0.3` and `0.1`. Other headers, including the proposed PNBS fixture target `0.0.2`, produce P0020. |
+| `prio` | yes | The document format. This toolchain reads `0.0.4`, `0.0.3` and `0.0.1`, including their original spellings `0.3` and `0.1`. Other headers, including the proposed PNBS fixture target `0.0.2`, produce P0020. |
 | `namespace` | yes | A dotted name. Together with a section's kind and name it forms the section's identity. |
 | `description` | no | A string. |
 
@@ -78,9 +78,10 @@ identifies that subagent.
 | `index` | A source to index and how | [Index declarations](#index-declarations) |
 | `subagent` | The contract of an executable subagent | [Subagent contracts](#subagent-contracts) |
 | `script` | Executable code | [Scripts](#scripts) |
+| `import` | A local package module alias in format `0.0.4` | [Imports and exports](packages.md#imports-and-exports) |
+| `export` | The callable surface of a library in format `0.0.4` | [Imports and exports](packages.md#imports-and-exports) |
 
-An unknown kind is an error. A program is one document. Imports are proposed
-in the [roadmap](../future-language.md#3-modules-packages-and-versions).
+An unknown kind is an error.
 
 ### Names and identity
 

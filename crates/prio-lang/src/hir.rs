@@ -370,6 +370,27 @@ fn each_expr<'a>(stmts: &'a [Stmt], visit: &mut dyn FnMut(&'a Expr)) {
     }
 }
 
+pub struct Reachability {
+    reached: Vec<bool>,
+    predecessor: Vec<Option<(FuncId, Span)>>,
+}
+
+impl Reachability {
+    pub fn contains(&self, func: FuncId) -> bool {
+        self.reached[func as usize]
+    }
+
+    pub fn reference_path(&self, mut func: FuncId) -> Vec<Span> {
+        let mut path = Vec::new();
+        while let Some((parent, span)) = self.predecessor[func as usize] {
+            path.push(span);
+            func = parent;
+        }
+        path.reverse();
+        path
+    }
+}
+
 impl Module {
     /// The functions that can run when `entry` is called: the module's
     /// top-level statements, the entry point, and every function either of
@@ -380,28 +401,30 @@ impl Module {
     /// will be called, never less. A value can reach a call only after some
     /// code that runs has named the function it is, so a function that is
     /// not counted cannot run.
-    pub fn reachable(&self, entry: FuncId) -> Vec<bool> {
-        let mut reached = vec![false; self.funcs.len()];
+    pub fn reachable(&self, entry: FuncId) -> Reachability {
+        let mut graph = Reachability {
+            reached: vec![false; self.funcs.len()],
+            predecessor: vec![None; self.funcs.len()],
+        };
         let mut pending = vec![ROOT, entry];
-        while let Some(id) = pending.pop() {
-            let Some(flag) = reached.get_mut(id as usize) else {
-                continue;
-            };
-            if std::mem::replace(flag, true) {
-                continue;
-            }
-            let mut found = Vec::new();
-            each_expr(&self.funcs[id as usize].body, &mut |e| match &e.kind {
-                ExprKind::Var(var) => {
-                    if let Some(function) = self.var(*var).function {
-                        found.push(function);
-                    }
-                }
-                ExprKind::Closure(function) => found.push(*function),
-                _ => {}
-            });
-            pending.extend(found);
+        for id in &pending {
+            graph.reached[*id as usize] = true;
         }
-        reached
+        while let Some(id) = pending.pop() {
+            each_expr(&self.funcs[id as usize].body, &mut |e| {
+                let function = match &e.kind {
+                    ExprKind::Var(var) => self.var(*var).function,
+                    ExprKind::Closure(function) => Some(*function),
+                    _ => None,
+                };
+                if let Some(function) = function
+                    && !std::mem::replace(&mut graph.reached[function as usize], true)
+                {
+                    graph.predecessor[function as usize] = Some((id, e.span));
+                    pending.push(function);
+                }
+            });
+        }
+        graph
     }
 }

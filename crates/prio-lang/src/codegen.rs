@@ -8,7 +8,7 @@
 //! The output is a pure function of the checked module and the build
 //! information: the same inputs give the same text.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use prio_rt::api::INTERFACE_VERSION;
 
@@ -60,7 +60,17 @@ pub fn generate(
     agent: &Subagent,
     info: &BuildInfo<'_>,
 ) -> Generated {
-    let mut generator = Gen::new(file, &checked.module);
+    generate_with_sources(file, &[], checked, agent, info)
+}
+
+pub fn generate_with_sources(
+    file: &SourceFile,
+    libraries: &[SourceFile],
+    checked: &Checked,
+    agent: &Subagent,
+    info: &BuildInfo<'_>,
+) -> Generated {
+    let mut generator = Gen::new(file, libraries, &checked.module);
     generator.prelude(checked, agent, info);
     generator.module_struct();
     for id in 1..checked.module.funcs.len() as FuncId {
@@ -168,11 +178,12 @@ struct FnState {
     id: FuncId,
     temps: u32,
     uses_g: bool,
-    last_comment_line: u32,
+    last_comment_line: (u32, u32),
 }
 
 struct Gen<'a> {
     file: &'a SourceFile,
+    libraries: &'a [SourceFile],
     m: &'a Module,
     w: Writer,
     map: Vec<MapEntry>,
@@ -236,7 +247,7 @@ fn bytes_literal(bytes: &[u8]) -> String {
 
 /// A Rust string literal.
 /// Line, column, and the descriptions of the left and right operands.
-type SpanKey = (u32, u32, String, String);
+type SpanKey = (u32, u32, u32, String, String);
 
 /// A field name as an error message shows it: up to the first zero byte, as
 /// Lua prints it.
@@ -273,11 +284,38 @@ fn int_literal(i: i64) -> String {
 }
 
 impl<'a> Gen<'a> {
-    fn new(file: &'a SourceFile, m: &'a Module) -> Gen<'a> {
+    fn source(&self, id: u32) -> &'a SourceFile {
+        if id == 0 {
+            self.file
+        } else {
+            &self.libraries[id as usize - 1]
+        }
+    }
+
+    fn new(file: &'a SourceFile, libraries: &'a [SourceFile], m: &'a Module) -> Gen<'a> {
+        fn unique_name(
+            counts: &mut HashMap<String, u32>,
+            used: &mut HashSet<String>,
+            base: String,
+        ) -> String {
+            let count = counts.entry(base.clone()).or_default();
+            loop {
+                *count += 1;
+                let candidate = if *count == 1 {
+                    base.clone()
+                } else {
+                    format!("{base}_{count}")
+                };
+                if used.insert(candidate.clone()) {
+                    return candidate;
+                }
+            }
+        }
         // Names are unique across the module, so that no generated binding
         // ever shadows another.
         let mut counts: HashMap<String, u32> = HashMap::new();
         let mut var_names = Vec::with_capacity(m.vars.len());
+        let mut used_vars = HashSet::new();
         for var in &m.vars {
             let base = sanitize(&var.name);
             let ignorable = matches!(var.kind, VarKind::Param | VarKind::LoopVar) && !var.used;
@@ -286,26 +324,19 @@ impl<'a> Gen<'a> {
                 (false, true) => "_v_",
                 (false, false) => "v_",
             };
-            let count = counts.entry(format!("{prefix}{base}")).or_insert(0);
-            *count += 1;
-            var_names.push(if *count == 1 {
-                format!("{prefix}{base}")
-            } else {
-                format!("{prefix}{base}_{count}")
-            });
+            var_names.push(unique_name(
+                &mut counts,
+                &mut used_vars,
+                format!("{prefix}{base}"),
+            ));
         }
         let mut func_counts: HashMap<String, u32> = HashMap::new();
+        let mut used_functions = HashSet::new();
         let mut func_names = Vec::with_capacity(m.funcs.len());
         for func in &m.funcs {
             let base = sanitize(&func.name);
             let name = if func.is_static {
-                let count = func_counts.entry(base.clone()).or_insert(0);
-                *count += 1;
-                if *count == 1 {
-                    format!("p_{base}")
-                } else {
-                    format!("p_{base}_{count}")
-                }
+                unique_name(&mut func_counts, &mut used_functions, format!("p_{base}"))
             } else if func.var.is_some() {
                 format!("c_{}_{}", base, func.id)
             } else {
@@ -315,6 +346,7 @@ impl<'a> Gen<'a> {
         }
         Gen {
             file,
+            libraries,
             m,
             w: Writer {
                 lines: Vec::new(),
@@ -323,7 +355,7 @@ impl<'a> Gen<'a> {
             map: Vec::new(),
             var_names,
             func_names,
-            spans: vec![(0, 0, String::new(), String::new())],
+            spans: vec![(0, 0, 0, String::new(), String::new())],
             span_ids: HashMap::new(),
             f: FnState::default(),
         }
@@ -338,8 +370,8 @@ impl<'a> Gen<'a> {
     /// A span for a binary operation: `left` and `right` describe its
     /// operands.
     fn sp2(&mut self, span: Span, left: &str, right: &str) -> u32 {
-        let (line, col) = self.file.line_col(span.start);
-        let key = (line, col, left.to_string(), right.to_string());
+        let (line, col) = self.source(span.source).line_col(span.start);
+        let key = (span.source, line, col, left.to_string(), right.to_string());
         if let Some(id) = self.span_ids.get(&key) {
             return *id;
         }
@@ -441,28 +473,28 @@ impl<'a> Gen<'a> {
     }
 
     fn comment_for(&mut self, span: Span) {
-        let (line, _) = self.file.line_col(span.start);
-        if line == self.f.last_comment_line {
+        let file = self.source(span.source);
+        let (line, _) = file.line_col(span.start);
+        let location = (span.source, line);
+        if location == self.f.last_comment_line {
             return;
         }
-        self.f.last_comment_line = line;
-        let text: String = self.file.line_text(line).trim().chars().take(100).collect();
-        self.w
-            .comment(&format!("{}:{}: {}", self.file.name, line, text));
+        self.f.last_comment_line = location;
+        let text: String = file.line_text(line).trim().chars().take(100).collect();
+        self.w.comment(&format!("{}:{}: {}", file.name, line, text));
     }
 
     fn function(&mut self, id: FuncId) {
         let m = self.m;
         let func = m.func(id);
-        let (line, _) = self.file.line_col(func.span.start);
+        let file = self.source(func.span.source);
+        let (line, _) = file.line_col(func.span.start);
         self.f = FnState {
             id,
             ..FnState::default()
         };
-        self.w.comment(&format!(
-            "function {} ({}:{})",
-            func.name, self.file.name, line
-        ));
+        self.w
+            .comment(&format!("function {} ({}:{})", func.name, file.name, line));
         let signature = self.w.reserve();
         let signature_line = signature as u32 + 1;
         self.w.indent += 1;
@@ -629,8 +661,13 @@ impl<'a> Gen<'a> {
         let m = self.m;
         let w = &mut self.w;
         w.line(&format!(
-            "static FILES: [&str; 1] = [{}];",
-            string_literal(&self.file.name)
+            "static FILES: [&str; {}] = [{}];",
+            self.libraries.len() + 1,
+            std::iter::once(self.file)
+                .chain(self.libraries)
+                .map(|file| string_literal(&file.name))
+                .collect::<Vec<_>>()
+                .join(", ")
         ));
         w.blank();
         w.line("/// Source positions, by the index operations pass to the runtime.");
@@ -638,9 +675,9 @@ impl<'a> Gen<'a> {
             "static SPANS: [prio_rt::SpanInfo; {}] = [",
             self.spans.len()
         ));
-        for (line, col, hint, hint2) in &self.spans {
+        for (file, line, col, hint, hint2) in &self.spans {
             w.line(&format!(
-                "    prio_rt::SpanInfo {{ file: 0, line: {}, col: {}, hint: {}, hint2: {} }},",
+                "    prio_rt::SpanInfo {{ file: {file}, line: {}, col: {}, hint: {}, hint2: {} }},",
                 line,
                 col,
                 string_literal(hint),

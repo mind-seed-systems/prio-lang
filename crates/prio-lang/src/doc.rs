@@ -12,11 +12,19 @@ use crate::types::{Type, parse_type};
 /// The current version of the document format and language.
 pub const LANGUAGE_VERSION: &str = "0.0.3";
 
+/// The format revision that introduces local function imports.
+pub const IMPORT_LANGUAGE_VERSION: &str = "0.0.4";
+
 /// The previous heading-based format, with the same grammar and semantics.
 pub const LEGACY_LANGUAGE_VERSION: &str = "0.0.1";
 
-const LANGUAGE_VERSION_LABELS: [&str; 4] =
-    [LANGUAGE_VERSION, LEGACY_LANGUAGE_VERSION, "0.3", "0.1"];
+const LANGUAGE_VERSION_LABELS: [&str; 5] = [
+    IMPORT_LANGUAGE_VERSION,
+    LANGUAGE_VERSION,
+    LEGACY_LANGUAGE_VERSION,
+    "0.3",
+    "0.1",
+];
 
 /// What a section declares.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -26,15 +34,19 @@ pub enum SectionKind {
     Index,
     Subagent,
     Script,
+    Import,
+    Export,
 }
 
 impl SectionKind {
-    pub const ALL: [SectionKind; 5] = [
+    pub const ALL: [SectionKind; 7] = [
         SectionKind::Record,
         SectionKind::Schema,
         SectionKind::Index,
         SectionKind::Subagent,
         SectionKind::Script,
+        SectionKind::Import,
+        SectionKind::Export,
     ];
 
     pub fn parse(text: &str) -> Option<SectionKind> {
@@ -50,6 +62,8 @@ impl SectionKind {
             SectionKind::Index => "index",
             SectionKind::Subagent => "subagent",
             SectionKind::Script => "script",
+            SectionKind::Import => "import",
+            SectionKind::Export => "export",
         }
     }
 }
@@ -224,7 +238,7 @@ impl Document {
                     return Ok(label);
                 }
                 format!(
-                    "unsupported language version '{version}'; this toolchain reads {LANGUAGE_VERSION} and {LEGACY_LANGUAGE_VERSION} and their short aliases"
+                    "unsupported language version '{version}'; this toolchain reads {IMPORT_LANGUAGE_VERSION}, {LANGUAGE_VERSION} and {LEGACY_LANGUAGE_VERSION} and the short aliases of the latter two"
                 )
             }
             None => format!("'prio' must be the language version, for example {LANGUAGE_VERSION}"),
@@ -872,6 +886,19 @@ impl DocParser<'_> {
             });
             return;
         };
+        if matches!(kind, SectionKind::Import | SectionKind::Export)
+            && self
+                .document
+                .field("prio")
+                .and_then(|field| field.value.as_text())
+                != Some(IMPORT_LANGUAGE_VERSION)
+        {
+            self.error(
+                "P0030",
+                kind_span,
+                format!("{kind_text} sections require 'prio: {IMPORT_LANGUAGE_VERSION}'"),
+            );
+        }
         let after_kind = &rest[kind_len..];
         let name_start = kind_len + (after_kind.len() - after_kind.trim_start().len());
         let colon = rest[name_start..].find(':').map(|at| name_start + at);

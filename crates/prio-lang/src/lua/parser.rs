@@ -12,7 +12,22 @@ use crate::source::Span;
 
 /// Parses the code in `text[start..end]` as a chunk.
 pub fn parse_chunk(text: &str, start: usize, end: usize) -> Result<Block, Diagnostic> {
-    let tokens = lex(text, start, end)?;
+    parse_chunk_in(text, start, end, 0)
+}
+
+pub(crate) fn parse_chunk_in(
+    text: &str,
+    start: usize,
+    end: usize,
+    source: u32,
+) -> Result<Block, Diagnostic> {
+    let mut tokens = lex(text, start, end).map_err(|mut diagnostic| {
+        diagnostic.span.source = source;
+        diagnostic
+    })?;
+    for token in &mut tokens {
+        token.span.source = source;
+    }
     let mut parser = Parser {
         tokens,
         at: 0,
@@ -181,7 +196,10 @@ impl Parser {
         self.depth -= 1;
         let span = match (stmts.first(), stmts.last()) {
             (Some(first), Some(last)) => first.span.to(last.span),
-            _ => Span::new(start.start as usize, start.start as usize),
+            _ => Span {
+                end: start.start,
+                ..start
+            },
         };
         Ok(Block { stmts, span })
     }
@@ -343,7 +361,7 @@ impl Parser {
             self.expect(&Tok::Comma, "','")?;
             let limit = self.expr()?;
             let step = if self.eat(&Tok::Comma) {
-                Some(self.expr()?)
+                Some(Box::new(self.expr()?))
             } else {
                 None
             };

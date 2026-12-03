@@ -1,6 +1,6 @@
 # The Prio scripting language
 
-This specification applies to document formats 0.0.3 and 0.0.1. The scripting
+This specification applies to document formats 0.0.4, 0.0.3 and 0.0.1. The scripting
 language is a subset of **Lua 5.4**. Its deliberate differences are listed
 [below](#differences-from-lua). The reference for Lua's behaviour is the Lua
 5.4 Reference Manual and the reference interpreter, version 5.4.7.
@@ -17,8 +17,8 @@ Scripts are compiled, never interpreted: see
 
 All `script` sections of a document form one **module**, in document order.
 The module belongs to that document. To organize a program, use multiple
-script sections or local functions. Imports between documents are
-[roadmap work](../future-language.md#31-imports-between-documents).
+script sections or local functions. Use [local package imports](packages.md)
+to share functions across documents in format 0.0.4.
 
 - The statements at the top level of the module run once, in order, before
   the entry point is called.

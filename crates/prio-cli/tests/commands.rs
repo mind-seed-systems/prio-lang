@@ -157,7 +157,7 @@ fn check_format_and_inspect_preserve_supported_document_versions() {
     let dir = common::scratch("document-versions");
     let file = dir.join("knowledge.prio");
     let path = file.to_str().unwrap();
-    for version in ["0.0.3", "0.0.1", "0.3", "0.1"] {
+    for version in ["0.0.4", "0.0.3", "0.0.1", "0.3", "0.1"] {
         std::fs::write(&file, format!("# T\nprio:   {version}\nnamespace: a.b\n")).unwrap();
         let (mut out, mut err) = (Vec::new(), Vec::new());
         assert_eq!(
@@ -178,13 +178,13 @@ fn check_format_and_inspect_preserve_supported_document_versions() {
         assert_eq!(description["language"], version);
     }
 
-    for version in ["0.0.2", "0.2", "0.0.4", "0.4", "0.30", "0.3.0"] {
+    for version in ["0.0.2", "0.2", "0.0.5", "0.4", "0.30", "0.3.0"] {
         let original = format!("# T\nprio:   {version}\nnamespace: a.b\n");
         std::fs::write(&file, &original).unwrap();
         let (code, _, err) = run(commands::inspect, &["--json", path]);
         assert_eq!(code, 1);
         assert!(
-            err.contains("P0020") && err.contains("0.0.3 and 0.0.1"),
+            err.contains("P0020") && err.contains("0.0.4, 0.0.3 and 0.0.1"),
             "{err}"
         );
         let (code, _, err) = run(commands::fmt, &[path]);

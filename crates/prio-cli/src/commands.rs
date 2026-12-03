@@ -22,7 +22,8 @@ use prio_lang::Diagnostic;
 use prio_lang::diag::printable;
 use serde_json::{Value as Json, json};
 
-use crate::driver::{self, BuildError, BuildOptions, BuildOutput};
+use crate::driver::{self, BuildError, BuildOptions, BuildOutput, Loaded};
+use crate::package;
 use crate::toolchain::{COMPILER_VERSION, PINNED_RUSTC};
 
 /// The result of a command: the process exit code, or a usage problem.
@@ -111,6 +112,11 @@ impl Options {
 pub fn version(out: &mut dyn Write) -> CommandResult {
     let _ = writeln!(out, "prio {COMPILER_VERSION}");
     let _ = writeln!(out, "language {}", prio_lang::doc::LANGUAGE_VERSION);
+    let _ = writeln!(
+        out,
+        "imports format {}",
+        prio_lang::doc::IMPORT_LANGUAGE_VERSION
+    );
     let _ = writeln!(out, "host interface {}", prio_rt::api::INTERFACE_VERSION);
     let _ = writeln!(out, "compiles programs with rustc {PINNED_RUSTC}");
     Ok(0)
@@ -128,14 +134,43 @@ fn print_diagnostics(
 
 /// `prio check`: parse and check documents. Nothing is executed.
 pub fn check(files: &[PathBuf], out: &mut dyn Write, err: &mut dyn Write) -> CommandResult {
-    if files.is_empty() {
+    check_paths(files.iter().map(PathBuf::as_path), None, out, err)
+}
+
+pub fn check_cli(args: &[String], out: &mut dyn Write, err: &mut dyn Write) -> CommandResult {
+    let options = Options::parse(args, &["package"], &[])?;
+    check_paths(
+        options.positional.iter().map(Path::new),
+        package_root(&options),
+        out,
+        err,
+    )
+}
+
+fn check_paths<'a>(
+    files: impl Iterator<Item = &'a Path>,
+    package: Option<&Path>,
+    out: &mut dyn Write,
+    err: &mut dyn Write,
+) -> CommandResult {
+    let mut files = files.peekable();
+    if files.peek().is_none() {
         return Err("'check' needs at least one document".to_string());
     }
     let mut failed = false;
     for path in files {
-        match driver::load(path) {
-            Ok((file, checked, warnings)) => {
-                print_diagnostics(&warnings, &file, err);
+        match read_program(package, path, true) {
+            Ok(loaded) => {
+                let Loaded {
+                    file,
+                    checked,
+                    warnings,
+                    libraries,
+                    ..
+                } = loaded;
+                for diagnostic in &warnings {
+                    let _ = writeln!(err, "{}", diagnostic.render_in(&file, &libraries));
+                }
                 let _ = writeln!(
                     out,
                     "{}: ok ({} records, {} schemas, {} index declarations, {} subagents, {} warnings)",
@@ -160,21 +195,108 @@ pub fn check(files: &[PathBuf], out: &mut dyn Write, err: &mut dyn Write) -> Com
     Ok(if failed { 1 } else { 0 })
 }
 
+pub fn lock(args: &[String], out: &mut dyn Write, err: &mut dyn Write) -> CommandResult {
+    let options = Options::parse(args, &["package"], &[])?;
+    if !options.positional.is_empty() {
+        return Err("'lock' takes --package <dir>".into());
+    }
+    let root = package_root(&options).ok_or("'lock' needs --package <dir>")?;
+    match package::lock(root) {
+        Ok(changes) => {
+            let _ = writeln!(
+                out,
+                "{}: prio.lock.prio",
+                if changes.is_empty() {
+                    "current"
+                } else {
+                    "locked"
+                }
+            );
+            for change in changes {
+                let _ = writeln!(out, "  {change}");
+            }
+            Ok(0)
+        }
+        Err(error) => {
+            let _ = write!(err, "{}", error.render());
+            Ok(1)
+        }
+    }
+}
+
+fn package_root(options: &Options) -> Option<&Path> {
+    options.value("package").map(Path::new)
+}
+
+fn read_program(root: Option<&Path>, source: &Path, library: bool) -> Result<Loaded, BuildError> {
+    match root {
+        Some(root) => package::load(root, source, library),
+        None => driver::read(source),
+    }
+}
+
+struct ProgramInput {
+    path: PathBuf,
+    root: Option<PathBuf>,
+    loaded: Loaded,
+}
+
+fn program_input(
+    options: &Options,
+    command: &str,
+) -> Result<Result<ProgramInput, BuildError>, String> {
+    let operand = options.one_file(command)?;
+    let root = package_root(options).map(Path::to_path_buf);
+    if root.is_none() && operand.is_dir() {
+        Ok(
+            package::load_default(&operand).map(|(path, loaded)| ProgramInput {
+                path,
+                root: Some(operand),
+                loaded,
+            }),
+        )
+    } else {
+        Ok(
+            read_program(root.as_deref(), &operand, false).map(|loaded| ProgramInput {
+                path: operand,
+                root,
+                loaded,
+            }),
+        )
+    }
+}
+
+fn print_build_diagnostics(output: &BuildOutput, err: &mut dyn Write) {
+    for diagnostic in &output.warnings {
+        let _ = writeln!(
+            err,
+            "{}",
+            diagnostic.render_in(&output.file, &output.libraries)
+        );
+    }
+}
+
 fn build_from(
     options: &Options,
     command: &str,
     err: &mut dyn Write,
 ) -> Result<Result<BuildOutput, u8>, String> {
-    let source = options.one_file(command)?;
+    let input = match program_input(options, command)? {
+        Ok(input) => input,
+        Err(error) => {
+            let _ = write!(err, "{}", error.render());
+            return Ok(Err(1));
+        }
+    };
     let build_options = BuildOptions {
-        source,
+        source: input.path,
         agent: options.value("agent").map(str::to_string),
         out_dir: options.value("out-dir").map(PathBuf::from),
         force: options.flag("force"),
     };
-    match driver::build(&build_options) {
+    match driver::build_loaded(&build_options, input.loaded) {
         Ok(output) => {
-            print_diagnostics(&output.warnings, &output.file, err);
+            print_build_diagnostics(&output, err);
             Ok(Ok(output))
         }
         Err(error) => {
@@ -186,7 +308,7 @@ fn build_from(
 
 /// `prio build`: the full pipeline to a native executable.
 pub fn build(args: &[String], out: &mut dyn Write, err: &mut dyn Write) -> CommandResult {
-    let options = Options::parse(args, &["agent", "out-dir"], &["force"])?;
+    let options = Options::parse(args, &["agent", "out-dir", "package"], &["force"])?;
     let output = match build_from(&options, "build", err)? {
         Ok(output) => output,
         Err(code) => return Ok(code),
@@ -364,6 +486,7 @@ pub fn run_cancellable(
         args,
         &[
             "agent",
+            "package",
             "out-dir",
             "input",
             "input-file",
@@ -389,9 +512,12 @@ pub fn run_cancellable(
     // The document is read and checked once. What the configuration grants
     // is decided from this reading, the contract is this reading's, and the
     // build compiles exactly the bytes that were read.
-    let source = options.one_file("run")?;
-    let loaded = match driver::read(&source) {
-        Ok(loaded) => loaded,
+    let ProgramInput {
+        path: source,
+        root,
+        loaded,
+    } = match program_input(&options, "run")? {
+        Ok(input) => input,
         Err(error) => {
             let _ = write!(err, "{}", error.render());
             return Ok(1);
@@ -413,7 +539,18 @@ pub fn run_cancellable(
     // The namespace and name are what the document says of itself, which
     // anybody can write: a grant of the configuration applies only to the
     // document it names, as it was read now.
-    let (configured, withheld) = match config.standing(&namespace, &name, &source, &loaded.sha256) {
+    let linked_pin = loaded
+        .package
+        .as_ref()
+        .filter(|package| !package.modules.is_empty())
+        .map(|package| package.digest.clone());
+    let (configured, withheld) = match config.standing_program(
+        &namespace,
+        &name,
+        &source,
+        &loaded.sha256,
+        linked_pin.as_deref(),
+    ) {
         Standing::Nothing => (None, None),
         Standing::Granted(grant) => (Some(grant.capabilities.clone()), None),
         Standing::Withheld(reason) => (None, Some(reason)),
@@ -436,9 +573,16 @@ pub fn run_cancellable(
         },
         force: private.is_some() || options.flag("force"),
     };
-    let output = match driver::build_loaded(&build_options, loaded) {
+    let output_guard = match driver::lock_output(&build_options, &loaded) {
+        Ok(guard) => guard,
+        Err(error) => {
+            let _ = write!(err, "{}", error.render());
+            return Ok(1);
+        }
+    };
+    let output = match driver::build_locked(&build_options, loaded) {
         Ok(output) => {
-            print_diagnostics(&output.warnings, &output.file, err);
+            print_build_diagnostics(&output, err);
             output
         }
         Err(error) => {
@@ -544,7 +688,21 @@ pub fn run_cancellable(
     }
     modules.push(agent_module(&options)?);
     let mut host = Host::new(modules);
+    if configured.is_some()
+        && let Some(pin) = linked_pin
+    {
+        let snapshot = read_program(root.as_deref(), &source, false).map_err(|why| why.render())?;
+        if snapshot.package.as_ref().map(|package| &package.digest) != Some(&pin)
+            || !matches!(
+                config.standing_program(&namespace, &name, &source, &snapshot.sha256, Some(&pin)),
+                Standing::Granted(_)
+            )
+        {
+            return Err("the linked program changed after standing grants were evaluated".into());
+        }
+    }
     let report = host.run(&output.executable, &output.manifest, &run_options, out);
+    drop(output_guard);
     print_outcome(&report, err);
     // A private build is copied where the person running asked for the
     // artifacts, to be looked at; it was run from where it was made, and the
@@ -629,7 +787,7 @@ pub fn fmt(args: &[String], out: &mut dyn Write, err: &mut dyn Write) -> Command
 pub fn inspect(args: &[String], out: &mut dyn Write, err: &mut dyn Write) -> CommandResult {
     let options = Options::parse(args, &[], &["json"])?;
     let source = options.one_file("inspect")?;
-    match driver::load(&source) {
+    match driver::inspect(&source) {
         Ok((file, checked, warnings)) => {
             print_diagnostics(&warnings, &file, err);
             let description = prio_lang::inspect::describe(&file, &checked);

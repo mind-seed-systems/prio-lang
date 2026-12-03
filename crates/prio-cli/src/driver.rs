@@ -17,17 +17,17 @@ use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use prio_lang::check::{Checked, Subagent, check};
-use prio_lang::codegen::{BuildInfo, MapEntry, MapKind, generate};
+use prio_lang::codegen::{BuildInfo, MapEntry, MapKind, generate_with_sources};
 use prio_lang::data::Data;
 use prio_lang::{Diagnostic, SourceFile};
 use prio_rt::api::INTERFACE_VERSION;
 use serde_json::Value as Json;
 
-use crate::runtime;
 use crate::toolchain::{
     CODEGEN_FLAGS, COMPILER_VERSION, LINK_FLAGS, LOCKFILE_SHA256, PINNED_RUSTC, RUNTIME_SHA256,
     Toolchain, sha256_hex,
 };
+use crate::{package, runtime};
 
 /// Version of the manifest layout.
 pub const MANIFEST_VERSION: i64 = 1;
@@ -45,6 +45,8 @@ pub struct Loaded {
     pub checked: Checked,
     pub warnings: Vec<Diagnostic>,
     pub bytes: Vec<u8>,
+    pub(crate) libraries: Vec<SourceFile>,
+    pub(crate) package: Option<package::Provenance>,
     /// The SHA-256 of `bytes`.
     pub sha256: String,
 }
@@ -72,6 +74,7 @@ pub struct BuildOutput {
     /// The existing artifacts were current and were kept.
     pub reused: bool,
     pub file: SourceFile,
+    pub libraries: Vec<SourceFile>,
     /// The SHA-256 of the document's bytes, as they were read for this build.
     pub source_sha256: String,
 }
@@ -83,6 +86,7 @@ pub enum BuildError {
     /// The document has errors.
     Source {
         file: Box<SourceFile>,
+        libraries: Vec<SourceFile>,
         diagnostics: Vec<Diagnostic>,
     },
     /// The request does not select a buildable subagent.
@@ -94,6 +98,7 @@ pub enum BuildError {
         message: String,
         nearest: Option<Box<Diagnostic>>,
         file: Box<SourceFile>,
+        libraries: Vec<SourceFile>,
         raw: PathBuf,
     },
 }
@@ -106,15 +111,20 @@ impl BuildError {
             | BuildError::Toolchain(message) => {
                 format!("error: {message}\n")
             }
-            BuildError::Source { file, diagnostics } => diagnostics
+            BuildError::Source {
+                file,
+                libraries,
+                diagnostics,
+            } => diagnostics
                 .iter()
-                .map(|d| d.render(file))
+                .map(|d| d.render_in(file, libraries))
                 .collect::<Vec<_>>()
                 .join("\n"),
             BuildError::Internal {
                 message,
                 nearest,
                 file,
+                libraries,
                 raw,
             } => {
                 let mut out = format!(
@@ -123,7 +133,7 @@ impl BuildError {
                 );
                 if let Some(nearest) = nearest {
                     out.push_str("  = note: the nearest Prio source is:\n");
-                    out.push_str(&nearest.render(file));
+                    out.push_str(&nearest.render_in(file, libraries));
                 }
                 out
             }
@@ -141,21 +151,30 @@ pub fn load(source: &Path) -> Result<(SourceFile, Checked, Vec<Diagnostic>), Bui
 pub fn read(source: &Path) -> Result<Loaded, BuildError> {
     let bytes = fs::read(source)
         .map_err(|e| BuildError::Io(format!("cannot read {}: {e}", source.display())))?;
-    let (file, checked, warnings) = check_bytes(source, &bytes)?;
+    let (file, checked, warnings) = check_bytes(source, &bytes, check)?;
     let sha256 = sha256_hex(&bytes);
     Ok(Loaded {
         file,
         checked,
         warnings,
         bytes,
+        libraries: Vec::new(),
+        package: None,
         sha256,
     })
 }
 
 /// Checks the bytes of a document read from `source`.
+pub(crate) fn inspect(source: &Path) -> Result<(SourceFile, Checked, Vec<Diagnostic>), BuildError> {
+    let bytes = fs::read(source)
+        .map_err(|why| BuildError::Io(format!("cannot read {}: {why}", source.display())))?;
+    check_bytes(source, &bytes, prio_lang::check::inspect_document)
+}
+
 fn check_bytes(
     source: &Path,
     bytes: &[u8],
+    inspect: fn(&SourceFile) -> (Option<Checked>, Vec<Diagnostic>),
 ) -> Result<(SourceFile, Checked, Vec<Diagnostic>), BuildError> {
     let name = source
         .file_name()
@@ -163,11 +182,12 @@ fn check_bytes(
         .unwrap_or_else(|| "document.prio".to_string());
     let file = SourceFile::load(&name, bytes)
         .map_err(|e| BuildError::Io(format!("{}: {e}", source.display())))?;
-    let (checked, diagnostics) = check(&file);
+    let (checked, diagnostics) = inspect(&file);
     match checked {
         Some(checked) => Ok((file, checked, diagnostics)),
         None => Err(BuildError::Source {
             file: Box::new(file),
+            libraries: Vec::new(),
             diagnostics,
         }),
     }
@@ -246,7 +266,7 @@ fn build_key(
 ) -> String {
     let mut identity = String::new();
     for part in [
-        "prio-build-key-v2",
+        "prio-build-key-v3",
         language_version,
         COMPILER_VERSION,
         INTERFACE_VERSION,
@@ -273,26 +293,47 @@ fn file_hash(path: &Path) -> Option<String> {
 
 /// Whether the artifacts in an output directory are the ones the manifest
 /// describes and the manifest describes this build.
-fn is_current(manifest_path: &Path, out_dir: &Path, key: &str) -> Option<Json> {
+fn is_current(
+    manifest_path: &Path,
+    out_dir: &Path,
+    key: &str,
+    files: [(&str, &str); 5],
+) -> Option<Json> {
     let manifest: Json = serde_json::from_slice(&fs::read(manifest_path).ok()?).ok()?;
     if manifest.get("build_key")?.as_str()? != key {
         return None;
     }
     let artifacts = manifest.get("artifacts")?.as_object()?;
-    for name in ["rust", "assembly", "executable", "source_map"] {
-        let artifact = artifacts.get(name)?;
-        let file = artifact.get("file")?.as_str()?;
-        if file_hash(&out_dir.join(file))? != artifact.get("sha256")?.as_str()? {
+    for (kind, file) in files {
+        let artifact = artifacts.get(kind)?;
+        if artifact.get("file")?.as_str()? != file {
+            return None;
+        }
+        let bytes = fs::read(out_dir.join(file)).ok()?;
+        if sha256_hex(&bytes) != artifact.get("sha256")?.as_str()? {
+            return None;
+        }
+        if kind == "executable"
+            && !bytes
+                .windows(key.len())
+                .any(|window| window == key.as_bytes())
+        {
             return None;
         }
     }
     Some(manifest)
 }
 
-fn map_json(map: &[MapEntry], file: &SourceFile) -> Json {
+fn map_json(map: &[MapEntry], entry_file: &SourceFile, libraries: &[SourceFile]) -> Json {
     Json::Array(
         map.iter()
             .map(|entry| {
+                let source = entry.span.source as usize;
+                let file = if source == 0 {
+                    entry_file
+                } else {
+                    &libraries[source - 1]
+                };
                 let (line, column) = file.line_col(entry.span.start);
                 let (kind, name) = match &entry.kind {
                     MapKind::Statement => ("statement", None),
@@ -304,6 +345,8 @@ fn map_json(map: &[MapEntry], file: &SourceFile) -> Json {
                 serde_json::json!({
                     "rust": [entry.line_start, entry.col_start, entry.line_end, entry.col_end],
                     "prio": [line, column],
+                    "source_id": source,
+                    "source": file.name,
                     "span": [entry.span.start, entry.span.end],
                     "kind": kind,
                     "name": name,
@@ -334,18 +377,55 @@ pub fn build(options: &BuildOptions) -> Result<BuildOutput, BuildError> {
 /// hash in the manifest is theirs, which is what a grant pinned to that hash
 /// relies on.
 pub fn build_loaded(options: &BuildOptions, loaded: Loaded) -> Result<BuildOutput, BuildError> {
+    let _guard = lock_output(options, &loaded)?;
+    build_locked(options, loaded)
+}
+
+pub(crate) fn lock_output(options: &BuildOptions, loaded: &Loaded) -> Result<fs::File, BuildError> {
+    let agent = select(&loaded.checked, options.agent.as_deref())?;
+    let out = options
+        .out_dir
+        .clone()
+        .unwrap_or_else(|| out_dir_for(&options.source, &loaded.checked, agent));
+    lock_directory(&out)
+}
+
+fn lock_directory(dir: &Path) -> Result<fs::File, BuildError> {
+    let lock = (|| {
+        fs::create_dir_all(dir)?;
+        let file = fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .custom_flags(rustix::fs::OFlags::NOFOLLOW.bits() as i32)
+            .open(dir.join(".prio-build.lock"))?;
+        file.lock()?;
+        Ok::<_, std::io::Error>(file)
+    })();
+    lock.map_err(|why| BuildError::Io(format!("cannot lock {}: {why}", dir.display())))
+}
+
+pub(crate) fn build_locked(
+    options: &BuildOptions,
+    loaded: Loaded,
+) -> Result<BuildOutput, BuildError> {
     let Loaded {
         file,
         checked,
         mut warnings,
         bytes: source_bytes,
+        libraries,
+        package,
         sha256: source_hash,
     } = loaded;
     let agent = select(&checked, options.agent.as_deref())?;
     let toolchain = Toolchain::discover().map_err(BuildError::Toolchain)?;
     let key = build_key(
         &file,
-        &source_hash,
+        package
+            .as_ref()
+            .map_or(source_hash.as_str(), |package| package.digest.as_str()),
         checked.language_version,
         agent,
         &toolchain,
@@ -364,8 +444,27 @@ pub fn build_loaded(options: &BuildOptions, loaded: Loaded) -> Result<BuildOutpu
     let executable = out_dir.join(&name);
 
     if !options.force
-        && let Some(manifest) = is_current(&manifest_path, &out_dir, &key)
+        && let Some(mut manifest) = is_current(
+            &manifest_path,
+            &out_dir,
+            &key,
+            [
+                ("rust", &rust_file),
+                ("assembly", &assembly_file),
+                ("executable", &name),
+                ("source_map", map_file),
+                ("rustc_diagnostics", diagnostics_file),
+            ],
+        )
     {
+        if let Some(package) = &package
+            && manifest["source"]["lock_sha256"] != package.lock_digest
+        {
+            manifest["source"]["lock_sha256"] = Json::String(package.lock_digest.clone());
+            package::atomic_write(&manifest_path, &manifest_bytes(&manifest)).map_err(|why| {
+                BuildError::Io(format!("cannot update the validated lock receipt: {why}"))
+            })?;
+        }
         let raw = fs::read_to_string(out_dir.join(diagnostics_file)).unwrap_or_default();
         let map: Json = fs::read(out_dir.join(map_file))
             .ok()
@@ -386,40 +485,49 @@ pub fn build_loaded(options: &BuildOptions, loaded: Loaded) -> Result<BuildOutpu
             reused: true,
             out_dir,
             file,
+            libraries,
             source_sha256: source_hash,
         });
     }
 
-    fs::create_dir_all(&out_dir)
-        .map_err(|e| BuildError::Io(format!("cannot create {}: {e}", out_dir.display())))?;
+    // Invalidate the previous commit record and executable before starting a
+    // rebuild. The selected output directory stays locked through publication.
+    for stale in [&manifest_path, &executable, &out_dir.join(&assembly_file)] {
+        match fs::remove_file(stale) {
+            Ok(()) => {}
+            Err(why) if why.kind() == std::io::ErrorKind::NotFound => {}
+            Err(why) => {
+                return Err(BuildError::Io(format!(
+                    "cannot remove {}: {why}",
+                    stale.display()
+                )));
+            }
+        }
+    }
+    let stage = PrivateDir::create_in(&out_dir, ".prio-stage-").map_err(BuildError::Io)?;
     let runtime = runtime::ensure(&toolchain).map_err(BuildError::Toolchain)?;
     let info = BuildInfo {
         build_key: &key,
         compiler_version: COMPILER_VERSION,
         source_hash: &source_hash,
     };
-    let generated = generate(&file, &checked, agent, &info);
+    let generated = generate_with_sources(&file, &libraries, &checked, agent, &info);
     let write = |path: PathBuf, bytes: &[u8]| -> Result<(), BuildError> {
         fs::write(&path, bytes)
             .map_err(|e| BuildError::Io(format!("cannot write {}: {e}", path.display())))
     };
-    write(out_dir.join(&rust_file), generated.rust.as_bytes())?;
-    let map = map_json(&generated.map, &file);
+    write(stage.path().join(&rust_file), generated.rust.as_bytes())?;
+    let map = map_json(&generated.map, &file, &libraries);
     write(
-        out_dir.join(map_file),
+        stage.path().join(map_file),
         serde_json::to_string_pretty(&map)
             .unwrap_or_default()
             .as_bytes(),
     )?;
 
-    // A stale executable must not survive a failed compilation.
-    let _ = fs::remove_file(&executable);
-    let _ = fs::remove_file(out_dir.join(&assembly_file));
-    let _ = fs::remove_file(&manifest_path);
-
     let mut command = Command::new(&toolchain.rustc);
     command
-        .current_dir(&out_dir)
+        .current_dir(stage.path())
         .args(CODEGEN_FLAGS)
         .args(LINK_FLAGS)
         .args([
@@ -436,7 +544,7 @@ pub fn build_loaded(options: &BuildOptions, loaded: Loaded) -> Result<BuildOutpu
         .arg(format!("asm={assembly_file},link={name}"))
         .args(["--error-format", "json"])
         .arg("--remap-path-prefix")
-        .arg(format!("{}=.", out_dir.display()));
+        .arg(format!("{}=.", stage.path().display()));
     if let Some(libc) = &toolchain.static_libc {
         command.arg("-L").arg(format!("native={}", libc.display()));
     }
@@ -445,7 +553,14 @@ pub fn build_loaded(options: &BuildOptions, loaded: Loaded) -> Result<BuildOutpu
         .output()
         .map_err(|e| BuildError::Toolchain(format!("cannot run the Rust compiler: {e}")))?;
     let raw = String::from_utf8_lossy(&output.stderr).into_owned();
-    write(out_dir.join(diagnostics_file), raw.as_bytes())?;
+    write(stage.path().join(diagnostics_file), raw.as_bytes())?;
+    let publish_artifact = |file: &str| {
+        fs::rename(stage.path().join(file), out_dir.join(file))
+            .map_err(|why| BuildError::Io(format!("cannot publish {file}: {why}")))
+    };
+    for file in [&*rust_file, map_file, diagnostics_file] {
+        publish_artifact(file)?;
+    }
 
     let rustc = crate::rustc_diag::parse(&raw);
     if !output.status.success() {
@@ -454,15 +569,17 @@ pub fn build_loaded(options: &BuildOptions, loaded: Loaded) -> Result<BuildOutpu
             message,
             nearest: nearest.map(Box::new),
             file: Box::new(file),
+            libraries,
             raw: out_dir.join(diagnostics_file),
         });
     }
     warnings.extend(crate::rustc_diag::warnings(&rustc, &map, &rust_file));
 
+    publish_artifact(&assembly_file)?;
     let artifact = |file: &str, covers: Option<&str>| -> Json {
         let mut entry = serde_json::json!({
             "file": file,
-            "sha256": file_hash(&out_dir.join(file)),
+            "sha256": file_hash(&if file == name { stage.path().join(file) } else { out_dir.join(file) }),
         });
         if let (Some(covers), Some(object)) = (covers, entry.as_object_mut()) {
             object.insert("covers".to_string(), Json::String(covers.to_string()));
@@ -474,7 +591,7 @@ pub fn build_loaded(options: &BuildOptions, loaded: Loaded) -> Result<BuildOutpu
         .chain(LINK_FLAGS.iter())
         .copied()
         .collect();
-    let manifest = serde_json::json!({
+    let mut manifest = serde_json::json!({
         "manifest_version": MANIFEST_VERSION,
         "build_key": key,
         "program": {
@@ -531,14 +648,22 @@ pub fn build_loaded(options: &BuildOptions, loaded: Loaded) -> Result<BuildOutpu
         "indexes": checked.indexes.iter().map(|index| json_of(&index.to_data())).collect::<Vec<_>>(),
         "records": json_of(&checked.records_data()),
     });
-    write(
-        manifest_path.clone(),
-        format!(
-            "{}\n",
-            serde_json::to_string_pretty(&manifest).unwrap_or_default()
-        )
-        .as_bytes(),
-    )?;
+    if let Some(package) = package {
+        let source = &mut manifest["source"];
+        source["program_sha256"] = Json::String(package.digest);
+        source["lock_sha256"] = Json::String(package.lock_digest);
+        source["modules"] = Json::Array(package.modules);
+        source["import_edges"] = Json::Array(package.edges);
+        source["packages"] = Json::Array(package.packages);
+    }
+    publish_artifact(&name)?;
+    if let Err(why) = package::atomic_write(&manifest_path, &manifest_bytes(&manifest)) {
+        let _ = fs::remove_file(&executable);
+        return Err(BuildError::Io(format!(
+            "cannot write {}: {why}",
+            manifest_path.display()
+        )));
+    }
     Ok(BuildOutput {
         rust: out_dir.join(&rust_file),
         assembly: out_dir.join(&assembly_file),
@@ -549,8 +674,17 @@ pub fn build_loaded(options: &BuildOptions, loaded: Loaded) -> Result<BuildOutpu
         reused: false,
         out_dir,
         file,
+        libraries,
         source_sha256: source_hash,
     })
+}
+
+fn manifest_bytes(manifest: &Json) -> Vec<u8> {
+    format!(
+        "{}\n",
+        serde_json::to_string_pretty(manifest).expect("JSON is serializable")
+    )
+    .into_bytes()
 }
 
 /// Distinguishes the private directories of one process.
@@ -571,23 +705,7 @@ impl PrivateDir {
             .mode(0o700)
             .create(&runs)
             .map_err(|e| format!("cannot create {}: {e}", runs.display()))?;
-        let stamp = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap_or_default();
-        let path = runs.join(format!(
-            "{}-{}{:09}-{}",
-            std::process::id(),
-            stamp.as_secs(),
-            stamp.subsec_nanos(),
-            PRIVATE.fetch_add(1, Ordering::SeqCst)
-        ));
-        // Not created recursively: a directory of this name that is there
-        // already is not this one.
-        fs::DirBuilder::new()
-            .mode(0o700)
-            .create(&path)
-            .map_err(|e| format!("cannot create {}: {e}", path.display()))?;
-        let private = PrivateDir { path };
+        let private = Self::create_in(&runs, "")?;
         // Whoever may write to the directory around it could put another
         // directory in its place.
         let around = fs::symlink_metadata(&runs)
@@ -601,6 +719,24 @@ impl PrivateDir {
             ));
         }
         Ok(private)
+    }
+
+    fn create_in(parent: &Path, prefix: &str) -> Result<Self, String> {
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default();
+        let path = parent.join(format!(
+            "{prefix}{}-{}{:09}-{}",
+            std::process::id(),
+            stamp.as_secs(),
+            stamp.subsec_nanos(),
+            PRIVATE.fetch_add(1, Ordering::SeqCst)
+        ));
+        fs::DirBuilder::new()
+            .mode(0o700)
+            .create(&path)
+            .map_err(|why| format!("cannot create {}: {why}", path.display()))?;
+        Ok(Self { path })
     }
 
     pub fn path(&self) -> &Path {
@@ -625,13 +761,14 @@ pub fn publish(output: &BuildOutput, to: &Path) -> Result<(), String> {
     if is_link {
         return Err(format!("{} is a link", to.display()));
     }
+    let _guard = lock_directory(to).map_err(|why| why.render())?;
     for file in [
         output.rust.clone(),
         output.assembly.clone(),
         output.executable.clone(),
-        output.manifest_path.clone(),
         output.out_dir.join(MAP_FILE),
         output.out_dir.join(DIAGNOSTICS_FILE),
+        output.manifest_path.clone(),
     ] {
         let Some(name) = file.file_name() else {
             continue;
