@@ -1,7 +1,8 @@
 //! Checking scripts: name resolution, the rules of the supported subset and
 //! lowering to the checked representation.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
+use std::sync::Arc;
 
 use prio_rt::api::{self, HostFn};
 use prio_rt::stdlib::{self, ANY_ARGS, BuiltinDef, Constant};
@@ -10,7 +11,9 @@ use crate::diag::Diagnostic;
 use crate::doc::{Document, SectionKind};
 use crate::hir::*;
 use crate::lua::ast;
-use crate::lua::parse_chunk;
+use crate::lua::parser::parse_chunk_in;
+
+use super::imports;
 use crate::source::{SourceFile, Span};
 
 /// Library namespaces: tables in Lua, fixed names in Prio.
@@ -22,7 +25,7 @@ const UNAVAILABLE: [(&str, &str); 19] = [
     ("getmetatable", "metatables are not supported"),
     (
         "require",
-        "a program is one document; there are no modules to load",
+        "use document imports with a locked package; scripts cannot load modules dynamically",
     ),
     ("load", "code is never built from text at run time"),
     ("loadstring", "code is never built from text at run time"),
@@ -37,7 +40,7 @@ const UNAVAILABLE: [(&str, &str); 19] = [
     ("debug", "the debug library is not supported"),
     (
         "package",
-        "a program is one document; there are no modules to load",
+        "use document imports with a locked package; scripts cannot load modules dynamically",
     ),
     ("utf8", "the utf8 library is not supported"),
     ("next", "use pairs() to traverse a table"),
@@ -67,35 +70,48 @@ struct Lower<'a> {
     initial: HashMap<VarId, Literal>,
     /// Repeated top-level declarations, already reported.
     duplicates: Vec<u32>,
+    imports: BTreeMap<String, Arc<BTreeMap<String, VarId>>>,
 }
 
-/// Checks the scripts of a document and lowers them to a [`Module`].
-pub fn check_scripts(
-    file: &SourceFile,
-    document: &Document,
-    diags: &mut Vec<Diagnostic>,
-) -> Module {
-    let mut chunks = Vec::new();
-    for section in document.sections_of(SectionKind::Script) {
-        let Some(code) = &section.code else {
-            if section.code_rejected {
-                continue;
-            }
-            diags.push(Diagnostic::error(
-                "P2000",
-                section.span,
-                format!(
-                    "script '{}' has no code; add a ```lua block",
-                    section.name.text
-                ),
-            ));
-            continue;
-        };
-        match parse_chunk(&file.text, code.span.start as usize, code.span.end as usize) {
-            Ok(block) => chunks.push(block),
-            Err(diagnostic) => diags.push(diagnostic),
+/// One independently parsed script module in dependency order. A module's
+/// import bindings name the source indices of earlier modules.
+pub struct ScriptInput<'a> {
+    pub file: &'a SourceFile,
+    pub document: &'a Document,
+    pub source: u32,
+    pub library: bool,
+    pub bindings: BTreeMap<String, u32>,
+}
+
+pub(super) fn reserved_import_alias(name: &str) -> bool {
+    Lower::is_namespace(name)
+        || stdlib::builtin(name).is_some()
+        || UNAVAILABLE.iter().any(|(reserved, _)| *reserved == name)
+}
+
+fn library_statement(statement: &ast::Stmt) -> bool {
+    match &statement.kind {
+        ast::StmtKind::Function { path, method, .. } => path.len() == 1 && method.is_none(),
+        ast::StmtKind::LocalFunction { .. } => true,
+        ast::StmtKind::Local { names, exprs } if names.len() == 1 && exprs.len() == 1 => {
+            names[0].1 == Some(ast::Attrib::Const)
+                && matches!(
+                    exprs[0].kind,
+                    ast::ExprKind::Nil
+                        | ast::ExprKind::True
+                        | ast::ExprKind::False
+                        | ast::ExprKind::Int(_)
+                        | ast::ExprKind::Float(_)
+                        | ast::ExprKind::Str(_)
+                )
         }
+        _ => false,
     }
+}
+
+/// Each document gets a fresh lexical scope and shares the program's symbol
+/// arena. Explicit import edges bind to existing function variables by ID.
+pub(super) fn check_scripts(inputs: &[ScriptInput<'_>], diags: &mut Vec<Diagnostic>) -> Module {
     let mut lower = Lower {
         diags,
         vars: Vec::new(),
@@ -120,15 +136,100 @@ pub fn check_scripts(
         hoisted: HashMap::new(),
         initial: HashMap::new(),
         duplicates: Vec::new(),
+        imports: BTreeMap::new(),
     };
-    for chunk in &chunks {
-        lower.hoist(chunk);
-    }
     let mut body = Vec::new();
-    for chunk in &chunks {
-        for stmt in &chunk.stmts {
-            lower.stmt(stmt, &mut body);
+    let mut exports = BTreeMap::<u32, Arc<BTreeMap<String, VarId>>>::new();
+    for input in inputs {
+        let start = lower.vars.len();
+        let mut chunks = Vec::new();
+        for section in input.document.sections_of(SectionKind::Script) {
+            let Some(code) = &section.code else {
+                if !section.code_rejected {
+                    lower.error(
+                        "P2000",
+                        section.span.in_source(input.source),
+                        format!(
+                            "script '{}' has no code; add a ```lua block",
+                            section.name.text
+                        ),
+                    );
+                }
+                continue;
+            };
+            match parse_chunk_in(
+                &input.file.text,
+                code.span.start as usize,
+                code.span.end as usize,
+                input.source,
+            ) {
+                Ok(block) => chunks.push(block),
+                Err(diagnostic) => lower.diags.push(diagnostic),
+            }
         }
+        lower.stack[0].scopes[0].clear();
+        lower.hoisted.clear();
+        lower.duplicates.clear();
+        lower.imports = input
+            .bindings
+            .iter()
+            .filter_map(|(alias, source)| {
+                exports
+                    .get(source)
+                    .map(|vars| (alias.clone(), Arc::clone(vars)))
+            })
+            .collect();
+        for chunk in &chunks {
+            lower.hoist(chunk);
+        }
+        for chunk in &chunks {
+            for stmt in &chunk.stmts {
+                if input.library && !library_statement(stmt) {
+                    lower.error("P2034", stmt.span,
+                        "library top-level code must be a function declaration or an immutable scalar literal binding");
+                } else {
+                    lower.stmt(stmt, &mut body);
+                }
+            }
+        }
+        let diag_start = lower.diags.len();
+        let names = imports::exports(input.document, input.library, lower.diags);
+        for diagnostic in &mut lower.diags[diag_start..] {
+            diagnostic.span.source = input.source;
+        }
+        let mut public = BTreeMap::new();
+        for (name, span) in names {
+            let var = lower.hoisted.values().find_map(|&(id, _)| {
+                let var = &lower.vars[id as usize];
+                (var.name == name).then_some(id)
+            });
+            match var {
+                Some(id) => {
+                    public.insert(name.to_string(), id);
+                }
+                None => lower.error(
+                    "P0032",
+                    span.in_source(input.source),
+                    format!(
+                        "export '{name}' must name a function declared with 'function {name}(...)'"
+                    ),
+                ),
+            }
+        }
+        if input.library {
+            for var in lower.vars[start..]
+                .iter()
+                .filter(|var| var.module && var.assigned)
+            {
+                lower.diags.push(Diagnostic::error(
+                    "P2034",
+                    var.span,
+                    "an importable library cannot reassign a module binding",
+                ));
+            }
+        }
+        lower.imports.clear();
+        exports.insert(input.source, Arc::new(public));
     }
     lower.funcs[ROOT as usize].body = body;
     lower.finish()
@@ -148,6 +249,9 @@ impl Lower<'_> {
     }
 
     fn declare(&mut self, name: &str, span: Span, kind: VarKind) -> VarId {
+        if self.imports.contains_key(name) {
+            self.error("P2033", span, format!("'{name}' is reserved by an import"));
+        }
         let id = self.vars.len() as VarId;
         let module = self.at_module_level();
         let func = self.ctx().id;
@@ -201,7 +305,13 @@ impl Lower<'_> {
     }
 
     fn unknown_name(&mut self, name: &str, span: Span, assigning: bool) {
-        if let Some((_, reason)) = UNAVAILABLE.iter().find(|(n, _)| *n == name) {
+        if self.imports.contains_key(name) {
+            self.error(
+                "P2033",
+                span,
+                format!("'{name}' is an import alias; select an exported function with '.'"),
+            );
+        } else if let Some((_, reason)) = UNAVAILABLE.iter().find(|(n, _)| *n == name) {
             self.error(
                 "P2010",
                 span,
@@ -750,6 +860,18 @@ impl Lower<'_> {
         let ast::ExprKind::Name(namespace) = &object.kind else {
             return None;
         };
+        if let Some(exports) = self.imports.get(namespace) {
+            if let Some(&id) = exports.get(&member.text) {
+                self.vars[id as usize].used = true;
+                return Some(Member::Import(id));
+            }
+            self.error(
+                "P2033",
+                object.span.to(member.span),
+                format!("'{}' does not export function '{}'", namespace, member.text),
+            );
+            return Some(Member::Unknown);
+        }
         if !Self::is_namespace(namespace) || self.resolve(namespace).is_some() {
             return None;
         }
@@ -814,6 +936,7 @@ impl Lower<'_> {
                     );
                     ExprKind::Nil
                 }
+                Some(Member::Import(id)) => ExprKind::Var(id),
                 Some(Member::Unknown) => ExprKind::Nil,
                 None => {
                     let object = self.expr(object);
@@ -939,6 +1062,10 @@ impl Lower<'_> {
                     span: callee.span,
                 })
             }
+            Some(Member::Import(id)) => Callee::Value(Expr {
+                kind: ExprKind::Var(id),
+                span: callee.span,
+            }),
             Some(Member::Unknown) => Callee::Value(Expr {
                 kind: ExprKind::Nil,
                 span: callee.span,
@@ -1057,6 +1184,7 @@ enum Member {
     Builtin(&'static BuiltinDef),
     Constant(Constant),
     Host(&'static HostFn),
+    Import(VarId),
     Unknown,
 }
 
@@ -1077,7 +1205,14 @@ pub(crate) fn check_code(code: &str) -> (Module, Vec<Diagnostic>) {
     let text = format!("# T\nprio: 0.0.1\nnamespace: t\n## script main\n```lua\n{code}\n```\n");
     let file = SourceFile::new("t.prio", text);
     let (document, mut diags) = crate::doc::parse_document(&file);
-    let module = check_scripts(&file, &document, &mut diags);
+    let input = ScriptInput {
+        file: &file,
+        document: &document,
+        source: 0,
+        library: false,
+        bindings: BTreeMap::new(),
+    };
+    let module = check_scripts(&[input], &mut diags);
     (module, diags)
 }
 

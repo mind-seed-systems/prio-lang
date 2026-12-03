@@ -1,7 +1,6 @@
 //! The `prio` command.
 
 use std::io::Write;
-use std::path::PathBuf;
 use std::process::ExitCode;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
@@ -15,6 +14,7 @@ Usage: prio <command> [options]
 
 Documents (nothing is executed):
   check <file>...            Parse and check documents
+  lock --package <dir>       Verify and pin a local package graph
   fmt [--check] <file>...    Rewrite documents in canonical form
   inspect <file> [--json]    Show what a document declares
   agents [--json] <path>...  List the subagent contracts found in documents
@@ -24,6 +24,7 @@ Programs:
   run <file>                 Build if needed, then run under the host
 
 Common options:
+  --package <dir>            Use the exact local package root for check, build or run
   --agent <name>             The subagent to build or run, when a document has several
   --out-dir <dir>            Where build artifacts go (default: prio-out/<name> beside the source)
   --force                    Rebuild even if the artifacts are current
@@ -68,7 +69,8 @@ fn real_main() -> ExitCode {
             Ok(0)
         }
         "version" | "--version" | "-V" => commands::version(&mut out),
-        "check" => commands::check(&paths(&args), &mut out, &mut err),
+        "check" => commands::check_cli(&args, &mut out, &mut err),
+        "lock" => commands::lock(&args, &mut out, &mut err),
         "fmt" => commands::fmt(&args, &mut out, &mut err),
         "inspect" => commands::inspect(&args, &mut out, &mut err),
         "agents" => commands::agents(&args, &mut out, &mut err),
@@ -104,8 +106,4 @@ fn cancel_on_signals() -> Result<Arc<AtomicBool>, String> {
             .map_err(|e| format!("cannot take over the signals that cancel a run: {e}"))?;
     }
     Ok(cancel)
-}
-
-fn paths(args: &[String]) -> Vec<PathBuf> {
-    args.iter().map(PathBuf::from).collect()
 }

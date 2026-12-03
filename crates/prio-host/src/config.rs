@@ -127,6 +127,8 @@ pub struct Grant {
     /// When set, the grant holds only while the document has exactly this
     /// content: the SHA-256 of its bytes, in lower-case hexadecimal.
     pub sha256: Option<String>,
+    /// A separate pin over the source and resolved import closure.
+    pub program_sha256: Option<String>,
     /// The capabilities, each once, in the order the file lists them.
     pub capabilities: Vec<String>,
 }
@@ -341,11 +343,19 @@ impl Reader<'_> {
         let table = self.table(value, &what)?;
         let mut source = None;
         let mut sha256 = None;
+        let mut program_sha256 = None;
         let mut capabilities = None;
-        for (key, value) in self.known(table, &what, &["source", "sha256", "capabilities"])? {
+        for (key, value) in self.known(
+            table,
+            &what,
+            &["source", "sha256", "program-sha256", "capabilities"],
+        )? {
             match key.get_ref().as_ref() {
                 "source" => source = Some(self.source(value, &what)?),
-                "sha256" => sha256 = Some(self.sha256(value, &what)?),
+                "sha256" => sha256 = Some(self.sha256(value, &what, "sha256")?),
+                "program-sha256" => {
+                    program_sha256 = Some(self.sha256(value, &what, "program-sha256")?)
+                }
                 _ => capabilities = Some(self.capabilities(value)?),
             }
         }
@@ -363,6 +373,7 @@ impl Reader<'_> {
         Ok(Grant {
             source,
             sha256,
+            program_sha256,
             capabilities,
         })
     }
@@ -395,7 +406,12 @@ impl Reader<'_> {
         Ok(resolved)
     }
 
-    fn sha256(&self, value: &Spanned<DeValue<'_>>, what: &str) -> Result<String, String> {
+    fn sha256(
+        &self,
+        value: &Spanned<DeValue<'_>>,
+        what: &str,
+        field: &str,
+    ) -> Result<String, String> {
         match value.get_ref().as_str() {
             Some(text) if text.len() == 64 && text.bytes().all(|byte| byte.is_ascii_hexdigit()) => {
                 Ok(text.to_ascii_lowercase())
@@ -403,7 +419,7 @@ impl Reader<'_> {
             _ => Err(self.error(
                 value.span(),
                 format!(
-                    "the 'sha256' of {what} must be the SHA-256 of the document, in 64 hexadecimal digits"
+                    "the '{field}' of {what} must be a SHA-256 digest in 64 hexadecimal digits"
                 ),
             )),
         }
@@ -586,6 +602,17 @@ impl HostConfig {
         document: &Path,
         built: &str,
     ) -> Standing<'_> {
+        self.standing_program(namespace, name, document, built, None)
+    }
+
+    pub fn standing_program(
+        &self,
+        namespace: &str,
+        name: &str,
+        document: &Path,
+        built: &str,
+        program: Option<&str>,
+    ) -> Standing<'_> {
         let Some(grant) = self.grants.get(&format!("{namespace}/{name}")) else {
             return Standing::Nothing;
         };
@@ -621,6 +648,15 @@ impl HostConfig {
             return Standing::Withheld(format!(
                 "they are for the document with SHA-256 {pinned}, and this one has {built}"
             ));
+        }
+        if grant.program_sha256.as_deref() != program {
+            return Standing::Withheld(match program {
+                Some(_) => {
+                    "imports require a matching 'program-sha256' pin in the host configuration"
+                        .into()
+                }
+                None => "the standing grant is pinned to a linked program".into(),
+            });
         }
         Standing::Granted(grant)
     }
@@ -723,7 +759,7 @@ capabilities = ["db:main", "clock", "github.read:example/*", "db:main"]
         );
         assert_eq!(
             problem("[grants.\"a/b\"]\ncapabilities = []\ncapabilites = []\n"),
-            "3:1: unknown key 'capabilites' in the grants of 'a/b'; the keys are: source, sha256, capabilities"
+            "3:1: unknown key 'capabilites' in the grants of 'a/b'; the keys are: source, sha256, program-sha256, capabilities"
         );
         assert!(problem("title = \"x\"\n").starts_with("1:1: unknown key 'title'"));
     }
@@ -917,9 +953,9 @@ capabilities = ["db:main", "clock", "github.read:example/*", "db:main"]
             "64".to_string(),
         ] {
             assert!(
-                pin(&hash).unwrap_err().contains(
-                    "'sha256' of the grants of 'a/b' must be the SHA-256 of the document"
-                ),
+                pin(&hash)
+                    .unwrap_err()
+                    .contains("'sha256' of the grants of 'a/b' must be a SHA-256 digest"),
                 "{hash}"
             );
         }

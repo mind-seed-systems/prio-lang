@@ -3,6 +3,7 @@
 /// A range of bytes in a source file.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Hash)]
 pub struct Span {
+    pub source: u32,
     pub start: u32,
     pub end: u32,
 }
@@ -10,13 +11,21 @@ pub struct Span {
 impl Span {
     pub fn new(start: usize, end: usize) -> Span {
         Span {
+            source: 0,
             start: start as u32,
             end: end as u32,
         }
     }
 
+    pub fn in_source(mut self, source: u32) -> Self {
+        self.source = source;
+        self
+    }
+
     pub fn to(self, other: Span) -> Span {
+        debug_assert_eq!(self.source, other.source);
         Span {
+            source: self.source,
             start: self.start.min(other.start),
             end: self.end.max(other.end),
         }

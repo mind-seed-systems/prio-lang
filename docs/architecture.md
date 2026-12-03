@@ -4,7 +4,8 @@
 
 ```text
 .prio source
-  │  prio-lang: doc.rs, lua/           parse the document and its scripts
+  │  prio-cli: package.rs             verify optional local package lock
+  │  prio-lang: doc.rs, lua/           parse the documents and their scripts
   ▼
 syntax
   │  prio-lang: check/                 resolve names, apply the rules of the
@@ -83,8 +84,9 @@ disassemble the executable.
 
 The **manifest** records:
 
-- the source: file name, SHA-256, size, and the list of imported modules
-  (currently empty because a program is one document);
+- the entry source name, SHA-256 and size. Package builds record the verified
+  lock digest, linked module hashes, package identities, resolved import
+  edges and the program source digest;
 - the source document's language version and the compiler package version;
 - the Rust toolchain actually used: the full version line, release, commit;
 - dependencies: the crates linked into the program (`prio-rt`, with the hash
@@ -101,7 +103,8 @@ The manifest contains no timestamps and no absolute paths.
 ### The build key
 
 A build is identified by its **build key**: a hash over the language version,
-the compiler version, the host interface version, the source hash, the source
+the compiler version, the host interface version, the source hash (or the
+package program's source closure digest), the source
 file's name, the subagent name, the runtime package version and source hash,
 the full toolchain version and the flags. The file's name is in it because
 the program reports positions by that name and the artifacts are named after it. The same text
@@ -109,8 +112,8 @@ under another name is another build. The key is written into the manifest and
 compiled into the program.
 
 - `prio build` reuses existing artifacts only if the manifest has the key a
-  fresh build would have **and** every artifact still has the hash the
-  manifest records. Otherwise it rebuilds. A failed build leaves no
+  fresh build would have, every named artifact matches its recorded hash,
+  and the executable carries that build key. Otherwise it rebuilds. A failed build leaves no
   executable behind.
 - The host refuses to start an executable whose hash is not the manifest's,
   and a program whose compiled-in key is not the manifest's.

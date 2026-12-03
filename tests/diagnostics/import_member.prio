@@ -1,0 +1,13 @@
+# A private function stays private
+
+prio: 0.0.4
+namespace: diag.import_member
+
+## import util
+package: self
+module: library
+
+## script main
+```lua
+util.hidden()
+```

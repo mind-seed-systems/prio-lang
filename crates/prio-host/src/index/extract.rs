@@ -23,7 +23,7 @@ pub const EXTRACTORS: &[(&str, u32)] = &[
     ("markdown", 1),
     ("structured", 1),
     ("rust", 1),
-    ("prio", 3),
+    ("prio", 4),
 ];
 
 /// The most elements one extractor records for one document. A document
@@ -834,7 +834,8 @@ fn prio(path: &str, text: &str) -> Outcome {
     };
     // A document found in indexed content was written by anyone. The
     // frontend bounds the nesting it follows on a stack made for that.
-    let (checked, diagnostics) = prio_lang::with_deep_stack(|| prio_lang::check::check(&file));
+    let (checked, diagnostics) =
+        prio_lang::with_deep_stack(|| prio_lang::check::inspect_document(&file));
     let errors: Vec<&prio_lang::Diagnostic> = diagnostics
         .iter()
         .filter(|diagnostic| diagnostic.is_error())
@@ -892,6 +893,22 @@ fn prio(path: &str, text: &str) -> Outcome {
                 }
             }
             prio_lang::doc::SectionKind::Script => json!({}),
+            prio_lang::doc::SectionKind::Import | prio_lang::doc::SectionKind::Export => {
+                Json::Object(
+                    section
+                        .fields
+                        .iter()
+                        .map(|field| {
+                            let data =
+                                prio_lang::data::from_value(&field.value, &checked.namespace);
+                            (
+                                field.key.text.clone(),
+                                serde_json::from_str(&data.to_json()).expect("Prio data is JSON"),
+                            )
+                        })
+                        .collect(),
+                )
+            }
         };
         elements.push(Element {
             kind: format!("prio.{kind}"),

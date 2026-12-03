@@ -20,6 +20,7 @@ pub struct Diagnostic {
     pub message: String,
     pub span: Span,
     pub notes: Vec<String>,
+    pub related: Vec<(Span, String)>,
 }
 
 impl Diagnostic {
@@ -30,6 +31,7 @@ impl Diagnostic {
             message: message.into(),
             span,
             notes: Vec::new(),
+            related: Vec::new(),
         }
     }
 
@@ -40,6 +42,7 @@ impl Diagnostic {
             message: message.into(),
             span,
             notes: Vec::new(),
+            related: Vec::new(),
         }
     }
 
@@ -48,8 +51,35 @@ impl Diagnostic {
         self
     }
 
+    pub fn related(mut self, span: Span, message: impl Into<String>) -> Self {
+        self.related.push((span, message.into()));
+        self
+    }
+
     pub fn is_error(&self) -> bool {
         self.severity == Severity::Error
+    }
+
+    /// Render a diagnostic from a linked program's source table.
+    pub fn render_in(&self, entry: &SourceFile, libraries: &[SourceFile]) -> String {
+        let file = |span: Span| {
+            if span.source == 0 {
+                entry
+            } else {
+                &libraries[span.source as usize - 1]
+            }
+        };
+        let mut rendered = self.render(file(self.span));
+        for (span, message) in &self.related {
+            let source = file(*span);
+            let (line, column) = source.line_col(span.start);
+            rendered.push_str(&format!(
+                "  = note: {} at {}:{line}:{column}\n",
+                printable(message),
+                printable(&source.name)
+            ));
+        }
+        rendered
     }
 
     /// The diagnostic as text, with the source line it refers to.

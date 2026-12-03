@@ -23,7 +23,8 @@ use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
 use prio_lang::SourceFile;
-use prio_lang::check::check;
+use prio_lang::check::{check, check_linked, imports, script::ScriptInput};
+use prio_lang::doc::parse_document;
 
 /// A code, and the line and column it points at.
 type Finding = (String, u32, u32);
@@ -32,8 +33,16 @@ type Finding = (String, u32, u32);
 /// the toolchain itself, the Rust compiler rejecting generated code.
 const NOT_PRODUCIBLE: &[&str] = &["P9000"];
 
+#[derive(Clone, Copy)]
+enum Mode {
+    Check,
+    Build,
+    Library,
+    Linked,
+}
+
 struct Expectation {
-    build: bool,
+    mode: Mode,
     findings: Vec<Finding>,
 }
 
@@ -54,7 +63,7 @@ fn files(extension: &str) -> Vec<PathBuf> {
 fn expectation(path: &Path) -> Result<Expectation, String> {
     let text = std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
     let mut expectation = Expectation {
-        build: false,
+        mode: Mode::Check,
         findings: Vec::new(),
     };
     for (index, line) in text.lines().enumerate() {
@@ -62,8 +71,14 @@ fn expectation(path: &Path) -> Result<Expectation, String> {
         if line.is_empty() || line.starts_with('#') {
             continue;
         }
-        if line == "build" {
-            expectation.build = true;
+        let mode = match line {
+            "build" => Some(Mode::Build),
+            "library" => Some(Mode::Library),
+            "linked" => Some(Mode::Linked),
+            _ => None,
+        };
+        if let Some(mode) = mode {
+            expectation.mode = mode;
             continue;
         }
         let parsed = line.split_once(' ').and_then(|(code, position)| {
@@ -90,13 +105,50 @@ fn sorted(mut findings: Vec<Finding>) -> Vec<Finding> {
 }
 
 /// What `prio check` reports about a document.
-fn checked(path: &Path) -> Result<Vec<Finding>, String> {
+fn checked(path: &Path, mode: Mode) -> Result<Vec<Finding>, String> {
     let bytes = std::fs::read(path).map_err(|e| e.to_string())?;
     let file = SourceFile::load(&path.file_name().unwrap().to_string_lossy(), &bytes)
         .map_err(|e| e.to_string())?;
     // A case may nest code as deeply as the parser refuses to follow; the
     // frontend bounds that nesting on a stack made for it.
-    let (_, diagnostics) = prio_lang::with_deep_stack(|| check(&file));
+    let (_, diagnostics) = prio_lang::with_deep_stack(|| match mode {
+        Mode::Check => check(&file),
+        Mode::Library | Mode::Linked => {
+            let (document, mut diagnostics) = parse_document(&file);
+            let declarations = imports::declarations(&document, &mut diagnostics);
+            assert!(diagnostics.is_empty(), "{diagnostics:?}");
+            let entry = ScriptInput {
+                file: &file,
+                document: &document,
+                source: 0,
+                library: matches!(mode, Mode::Library),
+                bindings: declarations
+                    .into_iter()
+                    .map(|import| (import.alias.to_string(), 1))
+                    .collect(),
+            };
+            if matches!(mode, Mode::Library) {
+                check_linked(&[entry])
+            } else {
+                let name = path.file_name().unwrap().to_string_lossy();
+                let path = directory().join("libraries").join(name.as_ref());
+                let library = SourceFile::load(&name, &std::fs::read(path).unwrap()).unwrap();
+                let (document, diagnostics) = parse_document(&library);
+                assert!(diagnostics.is_empty(), "{diagnostics:?}");
+                check_linked(&[
+                    ScriptInput {
+                        file: &library,
+                        document: &document,
+                        source: 1,
+                        library: true,
+                        bindings: Default::default(),
+                    },
+                    entry,
+                ])
+            }
+        }
+        Mode::Build => unreachable!(),
+    });
     Ok(diagnostics
         .iter()
         .map(|diagnostic| {
@@ -140,10 +192,9 @@ fn every_case_reports_exactly_what_it_expects() {
     for case in &cases {
         let name = case.file_name().unwrap().to_string_lossy().into_owned();
         let result = expectation(&case.with_extension("expect")).and_then(|expected| {
-            let reported = if expected.build {
-                built(case, &scratch)?
-            } else {
-                checked(case)?
+            let reported = match expected.mode {
+                Mode::Build => built(case, &scratch)?,
+                mode => checked(case, mode)?,
             };
             let (reported, expected) = (sorted(reported), sorted(expected.findings));
             if reported == expected {

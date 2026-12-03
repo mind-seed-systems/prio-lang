@@ -1,0 +1,18 @@
+# The library for the import-member case
+
+prio: 0.0.4
+namespace: diag.import_member.library
+
+## export public
+functions: [exposed]
+
+## script main
+```lua
+function exposed()
+  return 42
+end
+
+local function hidden()
+  return 0
+end
+```

@@ -26,6 +26,8 @@ sha2 = "0.10"
 # of ending the process. Setting a flag from a signal handler needs `unsafe`,
 # which this workspace forbids; this crate does it behind a safe function.
 signal-hook = "0.4"
+# Descriptor-relative, no-follow package source reads.
+rustix = { version = "1", default-features = false, features = ["std", "fs"] }
 
 [build-dependencies]
 sha2 = "0.10"

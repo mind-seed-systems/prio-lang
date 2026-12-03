@@ -29,7 +29,7 @@ status changes.
 | 6 | Real `.prio` → Rust generation, retained and inspectable | done | `crates/prio-lang/src/codegen.rs`; every conformance program is generated Rust |
 | 7 | Compilation by the pinned stock rustc, assembly output, native execution | done | `crates/prio-cli/src/driver.rs`; `tests/reproducibility.rs::the_manifest_records_what_the_build_was_made_from` |
 | 8 | No interpreter in the execution path | done | The runtime contains none; `docs/decisions/0001-one-native-pipeline.md` |
-| 9 | Build manifest: source and module hashes, versions, toolchain, lockfile and features, target and flags, interface version | done | `tests/reproducibility.rs` |
+| 9 | Build manifest: source and module hashes, versions, toolchain, lockfile and features, target and flags, interface version | done | `tests/reproducibility.rs`, `crates/prio-cli/tests/packages.rs` |
 | 10 | Deterministic generation; reproducibility claimed only as verified | done | `tests/reproducibility.rs::generated_rust_is_a_function_of_the_source`; [architecture.md](architecture.md#determinism-and-reproducibility) |
 | 11 | Artifacts correspond to the checked source and runtime interface before execution | done | `tests/host.rs::stale_and_tampered_artifacts_are_never_run` |
 | 12 | Diagnostics mapped to `.prio` positions; rustc diagnostics mapped back and kept raw | done | `tests/host.rs::compiler_findings_are_reported_against_the_prio_source`; `rustc_diag` tests; [diagnostics.md](diagnostics.md) |

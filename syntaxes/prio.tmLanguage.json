@@ -147,7 +147,7 @@
     },
     "other-heading": {
       "name": "meta.heading.section.prio",
-      "match": "^(##) (index|subagent) [^\\S\\r\\n]*([A-Za-z_][A-Za-z0-9_-]*(?:\\.[A-Za-z0-9_-]+)*)[^\\S\\r\\n]*\\r?$",
+      "match": "^(##) (index|subagent|import|export) [^\\S\\r\\n]*([A-Za-z_][A-Za-z0-9_-]*(?:\\.[A-Za-z0-9_-]+)*)[^\\S\\r\\n]*\\r?$",
       "captures": {
         "1": {
           "name": "punctuation.definition.heading.prio"

@@ -40,6 +40,10 @@ Runtime errors use a kind rather than a compiler code. See
 | P0023 | An unknown field in a section whose fields are fixed. |
 | P0024 | A field whose value has the wrong kind (a list where a string is needed, …). |
 | P0025 | A required field is missing. |
+| P0030 | An import or export section requires the import-enabled document format. |
+| P0031 | An import declaration has an invalid alias or fields. |
+| P0032 | A library's explicit export or document surface is invalid. |
+| P0033 | An import has no matching resolved package module. |
 | P0101 | A value is expected (an empty list item, an empty bullet). |
 | P0102 | A number that is out of range. |
 | P0103 | A malformed quoted string. |
@@ -87,6 +91,8 @@ Runtime errors use a kind rather than a compiler code. See
 | P2021 | An assignment to a module function. |
 | P2031 | A library function called with too few or too many arguments. |
 | P2032 | A host function called with too few or too many arguments. |
+| P2033 | An import alias or its exported function is invalid in this expression or binding. |
+| P2034 | An importable library has invalid top-level initialization or state. |
 
 ## P3xxx — contracts, schemas, records, index declarations
 

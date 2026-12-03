@@ -112,6 +112,7 @@ namespace and name in one document, every time `prio run` runs it.
 | --- | --- | --- |
 | `source` | yes | The document, by its absolute path. |
 | `sha256` | no | The SHA-256 of the document, in 64 hexadecimal digits (what `sha256sum` prints). With it, the grant holds only while the document has exactly that content. |
+| `program-sha256` | for linked programs | The program source digest from `source.program_sha256` in the build manifest, in 64 hexadecimal digits. It pins the entry and its resolved import closure. |
 | `capabilities` | yes | A list of capabilities, written as in a contract: `db:main`, `clock`, `github.read:example/*`. |
 
 A run gets the capabilities of a grant when all of this holds:
@@ -121,7 +122,10 @@ A run gets the capabilities of a grant when all of this holds:
 - the document still holds what was built: a document that changed while it
   was being built gets nothing;
 - the subagent being run has the namespace and the name of the table;
-- the document has the `sha256` of the grant, when the grant has one.
+- the document has the `sha256` of the grant, when the grant has one;
+- an imported program has a matching `program-sha256`; Prio rechecks the
+  linked source snapshot before launch. A single-document run uses the
+  single-document grant rules.
 
 When the grant applies, `prio run` says on standard error, before the program
 starts, which capabilities came from the configuration:

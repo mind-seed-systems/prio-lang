@@ -1,7 +1,7 @@
 //! What a document declares, as data. Nothing is executed to produce it.
 
 use crate::check::Checked;
-use crate::data::Data;
+use crate::data::{Data, from_value};
 use crate::diag::printable;
 use crate::doc::SectionKind;
 use crate::hir::{ROOT, VarKind};
@@ -51,6 +51,14 @@ pub fn describe(file: &SourceFile, checked: &Checked) -> Data {
         ("language", Data::str(checked.language_version)),
         ("namespace", Data::str(&checked.namespace)),
         ("records", checked.records_data()),
+        (
+            "imports",
+            Data::List(sections_data(checked, SectionKind::Import)),
+        ),
+        (
+            "exports",
+            Data::List(sections_data(checked, SectionKind::Export)),
+        ),
         ("schemas", checked.schemas_data()),
         (
             "indexes",
@@ -85,6 +93,23 @@ pub fn describe(file: &SourceFile, checked: &Checked) -> Data {
             ]),
         ),
     ])
+}
+
+fn sections_data(checked: &Checked, kind: SectionKind) -> Vec<Data> {
+    checked
+        .document
+        .sections_of(kind)
+        .map(|section| {
+            let mut fields = vec![("name", Data::str(&section.name.text))];
+            fields.extend(section.fields.iter().map(|field| {
+                (
+                    field.key.text.as_str(),
+                    from_value(&field.value, &checked.namespace),
+                )
+            }));
+            Data::record(fields)
+        })
+        .collect()
 }
 
 fn list(data: Option<&Data>) -> &[Data] {
@@ -136,6 +161,20 @@ pub fn render(description: &Data) -> String {
         text(description, "namespace"),
         text(description, "language")
     ));
+    for import in list(description.get("imports")) {
+        out.push_str(&format!(
+            "  import {} from {} / {}\n",
+            text(import, "name"),
+            text(import, "package"),
+            text(import, "module")
+        ));
+    }
+    for export in list(description.get("exports")) {
+        out.push_str(&format!(
+            "  export functions {}\n",
+            joined(export.get("functions"))
+        ));
+    }
     let records = list(description.get("records"));
     out.push_str(&format!("\nrecords ({})\n", records.len()));
     for record in records {

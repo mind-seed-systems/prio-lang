@@ -27,7 +27,8 @@ no fallback to one.
 
 **[v0.0.3 — The Index](docs/indexing.md)** is the latest project milestone.
 The experimental compiler package is `0.3.0`. Use `prio: 0.0.3` in new
-documents. The compiler also reads `prio: 0.0.1` and the earlier short headers.
+single-document programs and `prio: 0.0.4` for [locked local function imports](docs/spec/packages.md).
+The compiler also reads `prio: 0.0.1` and the earlier short headers.
 The [documentation map](docs/README.md#current-state) identifies the compiler,
 host, storage and milestone versions and the status of native block syntax.
 
