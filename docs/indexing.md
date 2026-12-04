@@ -18,6 +18,9 @@ indexed content, or gives scripts authority to act on those instructions.
 | Filesystem acquisition and path selection | Implemented and exercised against local file fixtures |
 | GitHub acquisition | Implemented and exercised against scripted transport fixtures |
 | PostgreSQL store, declaration application, search and rebuild | Implemented and exercised against disposable PostgreSQL |
+| Retained identities, revisions and evidence | PostgreSQL ledger with resumable import of recoverable step-1 data |
+| Retained queries and graph | Single-source capability-scoped exact, structured, full-text, history and Markdown graph reads |
+| Named reconciliation requests | Explicit synchronous claim, bounded retry and atomic committed-result replay |
 | The `index.*` host functions | Implemented and specified in the [host interface](spec/host-interface.md#the-index) |
 
 ## Store and authority
@@ -31,14 +34,26 @@ the host's reserved connection, outside any guest `db` transaction. Even
 when a program applies records and scans a source in one invocation, those
 calls commit independently.
 
-The database must exist before the host connects. The database role applies
-the `prio_index` migration set and needs privileges for its schema and
-migration objects. Step `1` creates the initial schema for sources, scan
-attempts, documents, extracts, records, schemas and work observations.
-Migration steps are versioned independently of the language, compiler and
-host protocol. Each step runs once in its own transaction. The host refuses
-changed migration history and an index at a schema version newer than it
-supports. Rebuilding extracted data is a separate operation.
+The database must exist before the host connects. Initialize or upgrade it
+with a trusted local writer before serving retained reads. The database role
+that performs initialization needs privileges for its schema and migration
+objects. Step 1 is the original store. Later steps add the retained evidence
+schema, resumable import and explicit reconciliation requests. Versioned DDL
+commits separately from the bounded backfill batches. The host checks the
+migration ledger and refuses changed or newer history.
+
+For an existing store, take a PostgreSQL backup and verify a restore before
+cutover. Stop legacy host writers. If an active legacy transaction blocks the
+migration fence, stop that writer and retry. A crash during import leaves the
+resume point at the last committed batch. Re-run a trusted host operation to
+continue. Old connected writers are refused by the database after the fence
+is installed. Retire access from old readers separately because legacy reads
+retain their compatibility behavior. Once a new writer has produced retained
+evidence, recovery to the old host requires a planned restore of the pre-cutover
+backup. Switching binaries alone would discard the meaning of new evidence.
+The import preserves recoverable payload, hashes, locator state and available
+timestamps. It marks imported evidence and starts history from what step 1
+actually retained. It cannot restore text previously discarded by deletion.
 
 The subagent contract must request the capabilities below and the host must
 grant them. The [host interface](spec/host-interface.md#the-index) defines
@@ -46,7 +61,9 @@ the filters, result fields and errors for each operation.
 
 | Operation | Capabilities |
 | --- | --- |
-| Read sources, document metadata or text, search hits, extracts, observations, or applied records | `index.read` |
+| Legacy sources, document metadata or text, search hits, extracts, observations, or applied records | `index.read` |
+| Retained resource, scoped queries and current relationships | `index.query:<namespace>/<source>` |
+| Retained content revisions and acquisitions | `index.history:<namespace>/<source>` |
 | Apply checked records and schemas or rebuild the store's derived data | `index.write` |
 | Scan a filesystem source | `index.write` and `fs.read` covering the root |
 | Scan named GitHub repositories | `index.write` and `github.read:<owner>/<repo>` for every repository |
@@ -58,13 +75,34 @@ The index sends reads only, and the host's `gh` process handles authentication.
 A later query of stored observations or files uses only `index.read` and
 works with the acquisition connector disabled.
 
-Source queries and rebuilds use the namespace of the calling document.
-`index.records` can read declarations across namespaces. `visibility` is
-descriptive metadata. Use separate configured stores for data that must be
-isolated from different index readers. Give guest SQL connections separate
+Legacy source queries and rebuilds use the namespace of the calling document.
+`index.records` can read declarations across namespaces. Keep the legacy
+whole-store grant for trusted local programs. Scoped calls check only the
+explicit configured source before looking up IDs or returning results.
+`visibility` remains descriptive metadata. Give guest SQL connections separate
 roles without access to the index's schema and migration objects if they
 reach the same database. Configured index access does not confer shell,
 database SQL, source mutation or subagent-invocation powers.
+
+### Restore a retained store
+
+Restore the PostgreSQL dump into an isolated database while serving is
+stopped. Use the same supported schema and verify the restored migration
+ledger and intended database grants. Scoped readers also check the ledger
+in their read snapshot. Check exact resource IDs, retained
+payload and requests against authorized reads from the backup point. Before
+serving again, rotate the epoch as the database operator:
+
+```sql
+update prio_index.instance set serving_epoch = gen_random_uuid();
+```
+
+This preserves the Index UUID and rejects pre-restore continuations. The
+PostgreSQL backup includes the cursor authentication key and retained data.
+Protect it with the same authority as the source store. PostgreSQL dump and
+restore qualification covers the retained store and pending request state.
+It does not cover automated point-in-time recovery or reconstructing a lost
+ledger from the live sources.
 
 ## Kinds of information
 
@@ -269,6 +307,12 @@ missing or changed extracts, removes obsolete extracts and preserves
 retrieval and freshness evidence. Scans and rebuilds coordinate through
 source locks. Rebuild uses stored data and needs only `index.write`.
 Acquiring sources again requires a scan.
+
+Supply `source` and exact legacy `path` to rebuild only one stored
+locator. Add `extractor` to refresh only that registered and configured
+extractor. Targeted extraction updates the active retained projection and
+its source's cursor watermark. It leaves acquisition evidence and other
+extractors in place. The original source can be offline throughout.
 
 ## What content is
 

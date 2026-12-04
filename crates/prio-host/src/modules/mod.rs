@@ -3,6 +3,7 @@
 pub mod agent;
 pub mod core;
 pub mod db;
+pub mod git_observation;
 pub mod github;
 pub mod index;
 

@@ -175,6 +175,23 @@ described by their contracts and sample cases. See the
 | [Subagent invocation](integrations/agent-invocation.prio) | Invoke one explicitly named synthetic worker through the host adapter. | Recorded agent adapter |
 | [Repository reconciliation](reconcile/reconcile.prio) | Inspect repositories, plan corrections and read back authorized writes. | Scripted GitHub transport in the test suite |
 
+### Project catalogue
+
+| Example | Focus | Mode |
+| --- | --- | --- |
+| [Project declaration view](catalogue/project.prio) | Resolve stable project identities and aliases, apply deterministic metadata inheritance and project overrides, and return advisory placement and bounded relationships. | Offline |
+
+```console
+$ prio run examples/catalogue/project.prio --agent view --input-file examples/catalogue/request.json --report target/catalogue-report.json
+```
+
+The [synthetic request](catalogue/request.json) resolves the former name of a
+transferred project. The resulting report preserves the project ID, reports
+one inherited metadata conflict, and returns a placement candidate for the
+selected host. The [declaration contract](../docs/spec/project-catalogue.md)
+describes the operation and its authorization boundary. The `indexed` entry point
+reads one checked declaration record through a scoped Index grant.
+
 ## Persistent index
 
 Both examples use a disposable PostgreSQL server. The

@@ -22,6 +22,11 @@ author or producer said, with evidence of acquisition and derivation.
 | Retrieval | `index.read`, `search`, `documents`, `extracts`, `observations`, `records` and `sources`. Current ranked search has bounded coverage | Stable-ID, exact, structured and paged retrieval, namespace resolution, graph traversal and history |
 | Authority | Per-call host grants and a reserved PostgreSQL connection. Reads are broad within a store, source visibility is descriptive, and the database client lacks TLS | Scoped policy for every result and mutation, authenticated shared connections and separate administration |
 
+[The host interface](host-interface.md#retained-index-reads-and-reconciliation)
+specifies the implemented retained reads and named reconciliation requests.
+[The catalogue contract](project-catalogue.md) consumes a retained declaration
+from one authorized source. The rest of this document remains the target.
+
 The baseline landed in [PR #22](https://github.com/trioseed/prio-lang/pull/22).
 GitHub acquisition has scripted transport evidence. Live acquisition remains
 unverified. PNBS has an [accepted direction and proposed fixtures](../decisions/0004-native-block-syntax.md).

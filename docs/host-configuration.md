@@ -52,16 +52,22 @@ connections with `db.connect("<name>")`.
 | --- | --- | --- |
 | `url` | yes | Where the PostgreSQL server is and how to log in: a URL (`postgresql://host:port/database?user=name`) or a `key=value` string (`host=… dbname=… user=…`), with the keys `host`, `hostaddr`, `port`, `dbname`, `user`, `password`, `options`, `application_name`, `connect_timeout`, `keepalives` and the other settings of the client library. |
 | `statement_timeout_ms` | no | The longest one statement may run, in milliseconds. Default 30000. `0` means no limit. |
+| `tls_ca_file` | for verified TLS | Absolute path to a PEM bundle of trusted certificate authorities. Each TCP endpoint must have a `host` to verify. |
 
 - A host is required. It is a host name, or the directory of a Unix socket:
   `host=/run/postgresql`, or `?host=/run/postgresql` in a URL. A Unix socket
   with peer authentication needs no password in the file.
-- **Connections are not encrypted.** The PostgreSQL client lacks TLS. A
-  connection that asks for it (`sslmode=require`) is refused, and every other
-  connection is made in the clear: use a Unix socket, or a network you trust
-  with what the connection carries.
-- Opening a connection gives up after 10 seconds, unless `connect_timeout`
-  says otherwise.
+- With `tls_ca_file`, the host requires TLS 1.2 or newer and verifies both the
+  certificate chain and the server identity in `host` against the supplied
+  bundle. Provide `host` with `hostaddr` to control the network address while
+  retaining the expected certificate name. Apply the same trust configuration
+  to every host connecting to a shared Index. Cancellation reuses the established
+  session's server name and the same verifying connector.
+- Connections without `tls_ca_file` use the existing Unix socket or clear TCP
+  transport. A connection URL with `sslmode=require` needs a CA bundle. A CA
+  bundle combined with `sslmode=disable` is a configuration error.
+- The default TCP connection establishment timeout is 10 seconds. Set
+  `connect_timeout` to override it.
 - The statement timeout is set on the session when it starts. It is a
   default for well-behaved programs, not a control: a program that may use
   the connection may run any SQL the connection's role may run, including
@@ -88,11 +94,18 @@ requests `db:<name>` and the host grants it.
 `[connections]`. A name that is missing or unknown makes the configuration
 invalid. An omitted `[index]` leaves `index.*` unavailable.
 
-On the first authorized call that needs the store, the host opens the
-connection and applies the `prio_index` migrations in the configured
-database. The database must already exist. Give the index role permission to
-create and manage its schema and migration objects. The host reserves the
-connection for `index.*`, including when the run has a `db:*` grant.
+The database must already exist. A trusted operation using the legacy Index
+session applies the `prio_index` migrations. Give the migration role permission
+to create and manage its schema and ledger. Scoped retained reads use a
+read-only snapshot and require the initialized schema and read access to its
+migration ledger. The host reserves the configured connection for `index.*`,
+including when the run has a `db:*` grant.
+
+A shared Index connection over TCP uses a trusted `tls_ca_file` and PostgreSQL
+role authentication. TLS authenticates the server and protects traffic. A
+server-side rule such as `hostssl` with `scram-sha-256` authenticates the role.
+An application role, Index writer, and migration operator need separately
+managed PostgreSQL permissions. Index scope grants remain host policy.
 
 Prefer a dedicated database for the index. If a guest SQL connection reaches
 the same database, use a separate PostgreSQL role without access to the
@@ -173,6 +186,45 @@ hexadecimal digits. So is a capability that could never apply: a class the
 host does not know, or an argument where the class takes none. A class that
 takes an argument must have one; `*` matches any run of characters, so
 `db:*` grants every connection.
+
+## Git checkout bindings
+
+The optional `[git]` table enables `git.observe` for specifically approved
+checkouts. Set `program` to the absolute path of a trusted Git executable.
+`runtime_files` lists individual absolute paths to the dynamic loader and
+required shared libraries, at the paths the binary uses. A trusted static
+executable needs no `runtime_files`. Choose these files from an approved Git
+installation. The inspector also needs `bwrap` and `prlimit` on the host's
+trusted `PATH`.
+
+```toml
+[git]
+program = "/example/tools/git"
+
+[git.checkouts.sample]
+path = "/example/work/sample"
+git_dir = "/example/work/sample/.git"
+common_dir = "/example/work/sample/.git"
+
+[git.checkouts.sample-review]
+path = "/example/work/sample-review"
+git_dir = "/example/work/sample/.git/worktrees/sample-review"
+common_dir = "/example/work/sample/.git"
+```
+
+Give a trusted observer only the binding it needs, such as
+`git.read:sample-review`. The binding authorizes observation of the checkout
+and its listed administrative data, including repository refs and objects
+shared by linked worktrees. It confers no filesystem, forge, execution or
+workspace authority. Use a host account that owns the approved checkout and
+can read its metadata. The inspector does not inherit the host account's Git
+configuration, including any `safe.directory` exceptions. Use distinct,
+nonoverlapping checkout roots when they require independent disclosure.
+
+Keep the binding file outside indexed content. If a checkout moves, update
+its approved paths before the next observation. A missing or unverified
+binding yields an acquisition error. Recording absence or changing project
+lifecycle requires independent evidence and authority.
 
 ## Adapter settings
 

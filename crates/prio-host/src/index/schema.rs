@@ -191,7 +191,25 @@ create table prio_index.observations (
 "#;
 
 /// The steps of the set, in order: `(name, sql)`.
-const STEPS: &[(&str, &str)] = &[("the tables of the index", TABLES)];
+const STEPS: &[(&str, &str)] = &[
+    ("the tables of the index", TABLES),
+    (
+        "retained index identities and evidence",
+        include_str!("evidence_schema.sql"),
+    ),
+    (
+        "publish and import retained evidence",
+        include_str!("evidence_functions.sql"),
+    ),
+    (
+        "durable reconciliation requests",
+        include_str!("reconciliation.sql"),
+    ),
+    (
+        "scoped projection publication",
+        include_str!("reextract.sql"),
+    ),
+];
 
 /// The steps in the form `db.migrate` reads them.
 pub fn steps() -> Vec<Json> {
@@ -200,6 +218,16 @@ pub fn steps() -> Vec<Json> {
         .enumerate()
         .map(|(index, (name, sql))| json!({ "version": index + 1, "name": name, "sql": sql }))
         .collect()
+}
+
+pub(super) fn checksums() -> &'static [String] {
+    static CHECKSUMS: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new();
+    CHECKSUMS.get_or_init(|| {
+        STEPS
+            .iter()
+            .map(|(_, sql)| crate::modules::core::sha256_hex(sql.as_bytes()))
+            .collect()
+    })
 }
 
 #[cfg(test)]

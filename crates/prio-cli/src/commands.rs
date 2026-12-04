@@ -12,6 +12,7 @@ use prio_host::modules::Module;
 use prio_host::modules::agent::{Agent, FixtureAdapter};
 use prio_host::modules::core::Core;
 use prio_host::modules::db::Db;
+use prio_host::modules::git_observation::GitObservation;
 use prio_host::modules::github::{GhCli, GitHub};
 use prio_host::modules::index::Index;
 use prio_host::policy::resolve_directory;
@@ -685,6 +686,13 @@ pub fn run_cancellable(
     }
     if let Some(github) = github {
         modules.push(Box::new(github));
+    }
+    if let Some(git) = config.git.clone() {
+        modules.push(Box::new(GitObservation::new(
+            git.checkouts,
+            git.program,
+            git.runtime_files,
+        )));
     }
     modules.push(agent_module(&options)?);
     let mut host = Host::new(modules);

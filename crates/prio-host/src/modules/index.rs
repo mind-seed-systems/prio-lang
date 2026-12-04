@@ -27,9 +27,10 @@ use crate::config::ConnectionConfig;
 use crate::error::{HostError, arg_record, arg_str};
 use crate::index::extract;
 use crate::index::glob::Filter;
+use crate::index::query;
 use crate::index::store::{
-    self, Application, Declared, DocumentFilter, ExtractFilter, ObservationFilter, RecordFilter,
-    ScanInput, ScanPlan,
+    self, Application, Declared, DocumentFilter, ExtractFilter, ObservationFilter, RebuildFilter,
+    RecordFilter, ScanInput, ScanPlan,
 };
 use crate::policy::normalize_path;
 
@@ -45,6 +46,7 @@ pub struct Index {
     connection: ConnectionConfig,
     /// The session of the run, opened by its first call.
     session: Option<Session>,
+    retained_session: Option<Session>,
     github: Option<Rc<RefCell<GitHub>>>,
 }
 
@@ -53,6 +55,7 @@ impl Index {
         Index {
             connection,
             session: None,
+            retained_session: None,
             github: None,
         }
     }
@@ -244,9 +247,30 @@ fn strings(declaration: &Json, key: &str) -> Vec<String> {
 }
 
 impl Index {
-    fn scan(&mut self, args: &[Json], context: &mut Context<'_>) -> Result<Json, HostError> {
+    fn scan(
+        &mut self,
+        function: &str,
+        args: &[Json],
+        context: &mut Context<'_>,
+    ) -> Result<Json, HostError> {
         context.authority.require("index.write", None)?;
-        let name = arg_str(args, 0, "index.scan")?;
+        let name = arg_str(args, 0, function)?;
+        let request = if function == "index.reconcile" {
+            let key = arg_str(args, 1, function)?;
+            if !(1..=128).contains(&key.len())
+                || !key
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b"_.:-".contains(&b))
+            {
+                return Err(HostError::new(
+                    "host.bad_argument",
+                    "a reconciliation request key must use 1 to 128 ASCII letters, digits or _.:-",
+                ));
+            }
+            Some(key)
+        } else {
+            None
+        };
         let namespace = namespace(context.manifest)?;
         let declaration = context
             .manifest
@@ -309,6 +333,7 @@ impl Index {
             filter: &filter,
             max_file_bytes,
             extractors: &extractors,
+            request,
             run_id: context.run_id,
         };
         match declaration.get("source").and_then(Json::as_str) {
@@ -518,11 +543,24 @@ impl Index {
 
     fn rebuild(&mut self, args: &[Json], context: &mut Context<'_>) -> Result<Json, HostError> {
         context.authority.require("index.write", None)?;
-        let options = Options::of(args, 0, "index.rebuild", &["source"])?;
-        let source = options.text("source")?;
+        let options = Options::of(args, 0, "index.rebuild", &["source", "path", "extractor"])?;
+        let filter = RebuildFilter {
+            source: options.text("source")?,
+            path: options.text("path")?,
+            extractor: options.text("extractor")?,
+        };
+        if filter.path.is_some() && filter.source.is_none() {
+            return Err(options.wrong("source", "specified for a path-qualified rebuild"));
+        }
+        if filter
+            .extractor
+            .is_some_and(|name| extract::version_of(name).is_none())
+        {
+            return Err(options.wrong("extractor", "a registered extractor name"));
+        }
         let namespace = namespace(context.manifest)?;
         let session = session(&mut self.session, &self.connection, context.cancel)?;
-        store::rebuild(session, context.cancel, namespace, source, context.run_id)
+        store::rebuild(session, context.cancel, namespace, &filter, context.run_id)
     }
 }
 
@@ -538,9 +576,30 @@ impl Module for Index {
         context: &mut Context<'_>,
     ) -> Result<Vec<Json>, HostError> {
         let result = match function {
-            "index.scan" => self.scan(args, context),
+            "index.scan" | "index.reconcile" => self.scan(function, args, context),
             "index.apply" => self.apply(context),
             "index.rebuild" => self.rebuild(args, context),
+            "index.get" | "index.query" | "index.history" | "index.provenance"
+            | "index.related" | "index.resolve" => {
+                let request = query::Request::parse(function, args, context)?;
+                if self.retained_session.as_ref().is_some_and(Session::is_lost) {
+                    self.retained_session = None;
+                }
+                if self.retained_session.is_none() {
+                    self.retained_session =
+                        Some(Session::open(&self.connection).map_err(|_| {
+                            HostError::new("index.unavailable", "the Index could not be reached")
+                                .retryable()
+                        })?);
+                }
+                match self.retained_session.as_mut() {
+                    Some(opened) => request.execute(function, context, opened),
+                    None => Err(HostError::new(
+                        "index.unavailable",
+                        "the Index has no read session",
+                    )),
+                }
+            }
             "index.sources" | "index.documents" | "index.read" | "index.search"
             | "index.extracts" | "index.observations" | "index.records" => {
                 self.read(function, args, context)
@@ -556,6 +615,7 @@ impl Module for Index {
 
     fn finish(&mut self) {
         self.session = None;
+        self.retained_session = None;
     }
 }
 

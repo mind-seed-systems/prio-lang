@@ -15,6 +15,10 @@ prio-lang = { path = "../prio-lang" }
 # Without it the parser may be off by one unit in the last place.
 serde_json = { version = "1", features = ["preserve_order", "float_roundtrip"] }
 sha2 = "0.10"
+# Authenticate continuations in a host-authorized Index view. These versions
+# share the digest implementation already used by the PostgreSQL client.
+hmac = "0.13"
+sha2_current = { package = "sha2", version = "0.11" }
 # The `structured` extractor, `parse.toml` and the host configuration file.
 toml = { version = "1", default-features = false, features = ["std", "parse", "preserve_order"] }
 # The `structured` extractor and `parse.yaml`: the event parser, so that the
@@ -32,11 +36,16 @@ rustix = { version = "1", default-features = false, features = ["std", "fs", "pr
 # The `db` namespace: a synchronous PostgreSQL client, with the conversions it
 # offers for JSON, timestamps and UUIDs.
 postgres = { version = "0.19", features = ["with-serde_json-1", "with-time-0_3", "with-uuid-1"] }
+# Verified PostgreSQL TLS and cancellation over the same authenticated transport.
+openssl = "0.10.82"
+postgres-openssl = "0.5.3"
 # The buffer type of `postgres::types::ToSql`.
 bytes = "1"
 # Calendar arithmetic for timestamps and dates.
 time = { version = "0.3", default-features = false }
 uuid = "1"
+# Map close-on-exec checkout descriptors into the isolated Git inspector.
+command-fds = { version = "0.3.3", default-features = false }
 
 [lints]
 workspace = true

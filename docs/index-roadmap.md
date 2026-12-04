@@ -24,6 +24,24 @@ frontend qualification in [issue #20](https://github.com/trioseed/prio-lang/issu
 No phase requires PNBS. Federation and similarity retrieval have separate
 design, authority and acceptance work.
 
+## Implementation evidence to date
+
+The retained ledger, single-source native retrieval, explicit named
+reconciliation requests and checked project catalogue view are implemented.
+The original Index API remains available for trusted local programs.
+
+| Phase | Current boundary |
+| --- | --- |
+| 1 | PostgreSQL retains instance and resource identity, supported occupancy, verified revision and acquisition evidence, and normalized Markdown assertions. The resumable step-1 import preserves the evidence it can recover. |
+| 2 | Explicit requests replay committed results and recover abandoned claims under the source lock. Acquisition is still performed inside the scan transaction. Short staged publication and full failure-boundary qualification remain pending. |
+| 3 | Single-source exact, structured and full-text results, declaration resolution, history, provenance and current Markdown edge queries use scoped capabilities and signed pagination. Multi-scope policy, entity traversal and connector-specific edge populations remain pending. |
+| 4 | Existing scan selection and offline extract rebuild are available, including path- and extractor-qualified reconstruction of the current projection. Watcher and timer convergence, targeted invalidation, retained projection replay and retention policy remain pending. |
+| 5 | The retained PostgreSQL store can be dumped and restored with an operator epoch rotation. Shared policy, role provisioning, recovery objectives and representative workload qualification remain pending. |
+| 6 | The opt-in local suite indexes an archived public revision and reads retained examples offline. Live provider qualification is separate from scripted fixtures. |
+
+See the [requirements evidence](requirements.md) and [operating guide](indexing.md)
+for current entry points and test boundaries.
+
 ## Test strategy
 
 Use synthetic trees, scripted providers, disposable PostgreSQL 17 instances

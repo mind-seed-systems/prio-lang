@@ -146,7 +146,7 @@ package. Compiled runtimes are cached in `$XDG_CACHE_HOME/prio` (or
 | Host protocol, capability checks, sandbox, limits, cancellation | Implemented |
 | Conformance suite, compared with reference Lua 5.4 | Implemented |
 | Canonical formatter (`prio fmt`), `prio inspect`, subagent discovery (`prio agents`) | Implemented |
-| PostgreSQL access through the host, migrations | Implemented, without TLS |
+| PostgreSQL access through the host, migrations | Implemented, with verified TLS for configured TCP connections |
 | [Persistent index](docs/indexing.md) | PostgreSQL storage across runs, filesystem and GitHub scans, checked declarations, ranked full-text search and rebuild |
 | [GitHub](docs/spec/host-interface.md#github) | Paginated reads and ledger-backed writes. Repository tests use scripted responses |
 | Reconciliation of an owner's repositories, written in Prio ([docs/reconciliation.md](docs/reconciliation.md)) | Implemented and tested against a synthetic organisation |

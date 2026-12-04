@@ -1,6 +1,6 @@
 # The host interface
 
-Interface version 0.0.2, protocol version 1. This document is normative for the
+Interface version 0.0.3, protocol version 1. This document is normative for the
 boundary between a compiled Prio program and its host. The single definition
 of the function list is `crates/prio-rt/src/api.rs`; this document describes
 it.
@@ -16,7 +16,7 @@ the host does not hand it.
 | --- | --- |
 | Protocol, value encoding, capabilities, isolation, limits, cancellation | Implemented |
 | `parse.*`, `encode.json`, `hash.sha256`, `prio.*`, `clock.now`, `out.write` | Implemented |
-| `db.*` | Implemented for PostgreSQL. The client lacks TLS. |
+| `db.*` | Implemented for PostgreSQL with Unix sockets and configured verified TLS. |
 | `github.*`, `effects.*` | Implemented. The public verification suite uses scripted responses. A host provides the functions when configured for [GitHub access](#access). |
 | `agent.*` | Implemented with two adapters: `disabled` (the default; every call fails with `agent.unavailable`) and a recorded `fixture` for tests. There is no adapter for a live system: see [Orin integration](../orin.md). |
 | `index.*` | Implemented with a host-owned PostgreSQL store across runs. Filesystem scans use a granted root. GitHub acquisition is covered by scripted transport fixtures. |
@@ -28,7 +28,7 @@ line of JSON. The program speaks first.
 
 | From | Message | Reply |
 | --- | --- | --- |
-| program | `{"op":"hello","protocol":1,"build":KEY,"interface":"0.0.2"}` | The input, or a refusal |
+| program | `{"op":"hello","protocol":1,"build":KEY,"interface":"0.0.3"}` | The input, or a refusal |
 | program | `{"op":"call","fn":NAME,"args":[…]}` | A result |
 | program | `{"op":"print","text":TEXT}` | none |
 | program | `{"op":"finish","ok":true,"values":[…]}` | none |
@@ -85,7 +85,10 @@ declaring it.
 | Capability | Allows | Argument |
 | --- | --- | --- |
 | `db:<connection>` | Using a database connection the host has configured | The connection's name; `*` matches any run of characters |
-| `index.read` | Reading the index | — |
+| `index.read` | Legacy whole-store index reads | — |
+| `index.query` | Read a retained Index source | `namespace/source` |
+| `index.history` | Read retained revisions and evidence for a source | `namespace/source` |
+| `git.read` | Observe a host-bound Git checkout | Checkout ID |
 | `index.write` | Scanning sources, storing declarations and rebuilding derived data | — |
 | `fs.read:<directory>` | Indexing files under a directory | A path; covers everything inside it |
 | `github.read:<owner>/<repo>` | Reading a repository and its work-management state | `owner/*` covers an owner's repositories |
@@ -240,8 +243,9 @@ No capability: this is the program's own document.
 
 PostgreSQL. Capability `db:<connection>`. The host's
 [configuration](../host-configuration.md) defines each named connection; a
-program never sees an address or a credential. Connections are not encrypted:
-The PostgreSQL client lacks TLS.
+program receives an opaque connection handle. A configured TLS connection
+verifies the PostgreSQL server name and chain against an operator-selected
+CA bundle. The host uses the same verification for statement cancellation.
 
 The [transaction example](../../examples/integrations/postgres-transaction.prio)
 uses a parameterized insert and reads it back inside a transaction. The
@@ -462,6 +466,83 @@ stores for data that must be isolated from different index readers.
 | `index.observations([filter])` | `index.read` | Work-management evidence. `{source, kind, key, state, remote_version, retrieved_at, data}`, ordered by source, kind and key. |
 | `index.records([filter])` | `index.read` | Applied records. `{namespace, id, schema, data, declared_in}`, ordered by namespace and ID. |
 
+#### Retained Index reads and reconciliation
+
+The host still serves previously compiled guests using `0.0.2` or `0.2`.
+The additions below use interface `0.0.3` and wire protocol `1`.
+
+| Function | Capability | Result |
+| --- | --- | --- |
+| `index.reconcile(name, request)` | Same grants as `index.scan` | Scan result with its `request` key. A repeat of the committed request returns the stored result. |
+| `index.query(spec [, page])` | `index.query:<scope>` | Exact, structured or full-text matches in a single authorized source. |
+| `index.resolve(selector [, page])` | `index.query:<scope>` | Checked record or schema candidates and `missing`, `unique` or `ambiguous` status. |
+| `index.get(ref, options)` | `index.query:<scope>`, plus `index.history:<scope>` for an explicit revision | Metadata with optional retained payload, or `nil` when absent in the authorized source. |
+| `index.history(ref [, page])` | `index.history:<scope>` | Retained content revisions in descending sequence. |
+| `index.provenance(ref [, page])` | `index.history:<scope>` | Retained acquisition evidence in descending publication and evidence order. |
+| `index.related(ref, spec [, page])` | `index.query:<scope>` | Incident assertions or bounded traversal in the source. |
+
+A scope is `namespace/source`. Name a scan source by its declaration name.
+An applied document's source name is `applied:` followed by the lowercase
+SHA-256 of its exact host owner path. Provision it from the trusted host.
+The guest's own namespace and a source's visibility label give no authority.
+Use `index.query:<scope>` and `index.history:<scope>` in the checked contract
+and the host grant for retained reads. Never supply the legacy whole-store
+`index.read` grant to a guest whose access must be scoped.
+
+References contain `index_id` and `resource_id` as opaque UUID strings.
+Supply `scope` in the `index.get` options and in `index.query`,
+`index.resolve` and `index.related` specs. For `index.history` and
+`index.provenance`, add `scope` to the reference record itself. Any reference
+outside the selected scope is absent in that view.
+
+`index.query` accepts `mode` (`exact`, `structured`, or `full-text`), optional `kind`
+(`document`, `record`, `schema`, `observation`), `locator`, `resource_id` and
+`stale`. Exact queries require a locator or ID. Filters are conjoined and
+compared bytewise. For GitHub documents the locator is repository-relative.
+Lists order by locator and stable resource ID. Full-text mode requires a
+`text` search expression up to 1,024 bytes. It ranks current documents with an active text extraction and reports `simple-websearch-prefix-1` and search truncation.
+Equal ranks use locator and stable resource ID. Stale rows require
+`stale=true` in exact and structured modes. `index.resolve` accepts `kind` (`record` or `schema`) and
+`name` in the selected scope. `index.get` accepts `revision` (a positive
+resource-local sequence) and `payload=true`. Its payload is text when
+retained and at most 64 KiB. An oversized payload reports `payload_limited`.
+Exact history can read through deletion. A current lookup reports freshness
+and presence alongside the latest retained revision when available.
+
+List operations accept `{limit, cursor}` with a default of 20 and a maximum
+of 100 items. Responses contain `items` and `next` when there is another
+page. A cursor is authenticated and bound to the host-identified program,
+selection, serving epoch and the publication watermark for that source.
+A changed authorized publication returns `index.stale_cursor`; restart the
+query. Activity in other scopes preserves the cursor. Every page checks
+its grants again and reads a single PostgreSQL snapshot.
+
+`index.related` accepts `mode` (`incident` by default, or `traverse`),
+`direction` (`incoming`, `outgoing`, or `both` by default) and up to 16
+`predicates`. Traversal defaults to depth 2 with a maximum of 8. The call
+fails with `index.work_limit` when it encounters more than 1,000 candidate
+assertions. Current Markdown link assertions resolve relative locators in
+the asserting root. Unsupported, external and unresolved assertions retain
+their original token. Traversal follows unique, eligible in-scope targets.
+Incoming assertions, endpoint IDs and candidate counts are filtered before
+being reported. The edge includes the assertion ID and its evidence ID
+when retained. Reading the acquisition itself requires `index.history`.
+
+`index.rebuild` accepts an optional `source`, exact legacy `path` and
+registered `extractor`. `path` requires `source`. It uses stored text and
+publishes any changed retained projection without claiming a new acquisition.
+
+A reconciliation request key contains 1–128 ASCII letters, digits or
+`_.:-`. It is bound to the source, source owner and acquisition
+configuration. Reuse a key after uncertain acknowledgement. A different
+configuration with the same key returns `index.request_conflict`. An
+abandoned or retryable claim can be retried up to three attempts. A
+cancelled or terminally failed request needs a new key for a new scan.
+The current worker runs inside the active host invocation. Requests do
+not provide an unattended scheduler or ongoing source authority.
+
+#### Legacy scan and read behavior
+
 `seen` counts selected files, including entries whose contents could not be
 read. Its categories are `added`, `changed`, `unchanged` and `unreadable`.
 `deleted` and `unconfirmed` describe earlier paths the scan did not see.
@@ -517,6 +598,54 @@ database errors and failed scans are reported as errors. A committed partial
 scan returns `status = "partial"` and `complete = false`. See
 [index runtime errors](../diagnostics.md#index-runtime-errors) for the error
 kinds and how to inspect a scan attempt.
+
+### Git checkout observations
+
+| Function | Capability | Result |
+| --- | --- | --- |
+| `git.observe(checkout_id)` | `git.read:<checkout-id>` | A fresh, timestamped observation of one host-configured primary or linked checkout. |
+
+`checkout_id` selects an explicit host binding. Both the subagent and the
+host grant must cover that ID. A request cannot enter a filesystem path or
+enumerate bindings. For a linked worktree, the checked-out `.git` pointer and
+the administrative backlink and common-directory pointer all have to agree
+with the approved binding. The same filesystem path can be replaced while
+acquiring evidence, so the acquisition pins opened descriptors and verifies
+the binding and sampled metadata again before returning the observation.
+
+The result contains `checkout_id`, `checkout_kind` (`primary` or `linked`),
+`branch` (absent when detached), `revision` (absent when unborn), `dirty`,
+`shallow`, `coverage`, `started_at`, and `observed_at`. Times are UTC. It can
+also contain `divergence` with `tracking_ref`, `ahead`, and `behind` for a
+local cached tracking ref. Shallow divergence is limited to the available
+history. The report carries no host paths, remote URLs, sibling worktree
+locators, changed filenames, or subprocess diagnostics.
+
+Coverage `local-worktree-no-submodules` describes Git status for the
+approved checkout, including staged changes, ordinary in-place tracked
+edits and untracked entries. The host checks status afresh and disables
+Git's filesystem monitor and untracked cache. Git's ignore and index-entry
+rules apply. A report covers one acquisition interval. Reconcilers use a
+new observation after checkout invalidation.
+
+The host runs the approved Git binary in a read-only Bubblewrap namespace
+with network isolation, resource limits and a bounded deadline. The
+mounts expose the checkout, the administrative files needed by this
+operation and the exact trusted runtime files. The checkout's `.git` entry
+and the object store's `info` directory, which can contain external alternate
+paths, are masked in the status namespace. A separate bounded config read
+disables includes and passes
+only permitted data settings to status. Git's ownership check is kept.
+Hooks, aliases, filesystem monitors, filter commands and inherited Git
+configuration cannot configure the inspector.
+
+Unavailable tools, mutable bindings, malformed metadata and failed
+acquisition produce `git.unavailable`. Checkout forms outside the
+isolated profile, including configured filter drivers, config includes,
+sparse or split-index operation, external object alternates, reftable and
+worktree config extensions, can produce `git.unsupported`. These results
+leave the last verified observation available to an authorized reconciler.
+See [host Git bindings](../host-configuration.md#git-checkout-bindings).
 
 ### GitHub
 
@@ -837,7 +966,8 @@ a host refuses a program built for another version rather than guess.
 | Version | Change |
 | --- | --- |
 | 0.0.1 | The first interface |
-| 0.0.2 | Current function table, including `github.tree` and the persistent implementation of the `index.*` API. |
+| 0.0.2 | `github.tree` and the baseline persistent `index.*` API. |
+| 0.0.3 | Scoped retained Index queries, named reconciliation requests and `git.observe`. |
 
 The interface version is independent of the document format, wire protocol,
 index schema and project milestones. See the [version map](../README.md#current-state).

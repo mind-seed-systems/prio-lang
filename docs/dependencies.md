@@ -18,9 +18,12 @@ on the Rust standard library only.
 | `bumpalo` | 3.20.4 | MIT OR Apache-2.0 |
 | `byteorder` | 1.5.0 | Unlicense OR MIT |
 | `bytes` | 1.12.2 | MIT |
+| `cc` | 1.13.0 | MIT OR Apache-2.0 |
 | `cfg-if` | 1.0.5 | MIT OR Apache-2.0 |
+| `cfg_aliases` | 0.2.2 | MIT |
 | `chacha20` | 0.10.2 | MIT OR Apache-2.0 |
 | `cmov` | 0.5.4 | Apache-2.0 OR MIT |
+| `command-fds` | 0.3.3 | Apache-2.0 |
 | `const-oid` | 0.10.3 | Apache-2.0 OR MIT |
 | `cpufeatures` | 0.2.17 | MIT OR Apache-2.0 |
 | `cpufeatures` | 0.3.1 | MIT OR Apache-2.0 |
@@ -33,7 +36,10 @@ on the Rust standard library only.
 | `equivalent` | 1.0.3 | Apache-2.0 OR MIT |
 | `errno` | 0.3.15 | MIT OR Apache-2.0 |
 | `fallible-iterator` | 0.2.0 | MIT/Apache-2.0 |
+| `find-msvc-tools` | 0.1.17 | MIT OR Apache-2.0 |
 | `foldhash` | 0.2.0 | Zlib |
+| `foreign-types` | 0.3.2 | MIT/Apache-2.0 |
+| `foreign-types-shared` | 0.1.1 | MIT/Apache-2.0 |
 | `futures-channel` | 0.3.34 | MIT OR Apache-2.0 |
 | `futures-core` | 0.3.34 | MIT OR Apache-2.0 |
 | `futures-sink` | 0.3.34 | MIT OR Apache-2.0 |
@@ -55,16 +61,22 @@ on the Rust standard library only.
 | `md-5` | 0.11.0 | MIT OR Apache-2.0 |
 | `memchr` | 2.8.3 | Unlicense OR MIT |
 | `mio` | 1.2.5 | MIT |
+| `nix` | 0.31.4 | MIT |
 | `num-conv` | 0.2.2 | MIT OR Apache-2.0 |
 | `objc2-core-foundation` | 0.3.2 | Zlib OR Apache-2.0 OR MIT |
 | `objc2-system-configuration` | 0.3.2 | Zlib OR Apache-2.0 OR MIT |
+| `openssl` | 0.10.82 | Apache-2.0 |
+| `openssl-macros` | 0.1.1 | MIT/Apache-2.0 |
+| `openssl-sys` | 0.9.118 | MIT |
 | `parking_lot` | 0.12.5 | MIT OR Apache-2.0 |
 | `parking_lot_core` | 0.9.12 | MIT OR Apache-2.0 |
 | `percent-encoding` | 2.3.2 | MIT OR Apache-2.0 |
 | `phf` | 0.13.1 | MIT |
 | `phf_shared` | 0.13.1 | MIT |
 | `pin-project-lite` | 0.2.18 | Apache-2.0 OR MIT |
+| `pkg-config` | 0.3.34 | MIT OR Apache-2.0 |
 | `postgres` | 0.19.14 | MIT OR Apache-2.0 |
+| `postgres-openssl` | 0.5.3 | MIT OR Apache-2.0 |
 | `postgres-protocol` | 0.6.12 | MIT OR Apache-2.0 |
 | `postgres-types` | 0.2.14 | MIT OR Apache-2.0 |
 | `powerfmt` | 0.2.1 | MIT OR Apache-2.0 |
@@ -85,6 +97,7 @@ on the Rust standard library only.
 | `serde_spanned` | 1.1.3 | MIT OR Apache-2.0 |
 | `sha2` | 0.10.9 | MIT OR Apache-2.0 |
 | `sha2` | 0.11.2 | MIT OR Apache-2.0 |
+| `shlex` | 2.0.1 | MIT OR Apache-2.0 |
 | `signal-hook` | 0.4.6 | MIT OR Apache-2.0 |
 | `signal-hook-registry` | 1.4.8 | MIT OR Apache-2.0 |
 | `siphasher` | 1.0.4 | MIT OR Apache-2.0 |
@@ -92,6 +105,7 @@ on the Rust standard library only.
 | `smallvec` | 1.16.6 | MIT OR Apache-2.0 |
 | `socket2` | 0.6.5 | MIT OR Apache-2.0 |
 | `stringprep` | 0.1.5 | MIT/Apache-2.0 |
+| `syn` | 2.0.119 | MIT OR Apache-2.0 |
 | `syn` | 3.0.10 | MIT OR Apache-2.0 |
 | `thiserror` | 2.0.21 | MIT OR Apache-2.0 |
 | `thiserror-impl` | 2.0.21 | MIT OR Apache-2.0 |
@@ -99,6 +113,7 @@ on the Rust standard library only.
 | `time-core` | 0.1.9 | MIT OR Apache-2.0 |
 | `tinyvec` | 1.13.3 | Zlib OR Apache-2.0 OR MIT |
 | `tokio` | 1.54.1 | MIT |
+| `tokio-openssl` | 0.6.5 | MIT/Apache-2.0 |
 | `tokio-postgres` | 0.7.18 | MIT OR Apache-2.0 |
 | `tokio-util` | 0.7.20 | MIT |
 | `toml` | 1.2.3+spec-1.1.0 | MIT OR Apache-2.0 |
@@ -111,6 +126,7 @@ on the Rust standard library only.
 | `unicode-normalization` | 0.1.26 | (MIT OR Apache-2.0) AND Unicode-3.0 |
 | `unicode-properties` | 0.1.5 | (MIT OR Apache-2.0) AND Unicode-3.0 |
 | `uuid` | 1.29.3 | Apache-2.0 OR MIT |
+| `vcpkg` | 0.2.15 | MIT/Apache-2.0 |
 | `version_check` | 0.9.5 | MIT/Apache-2.0 |
 | `wasi` | 0.11.1+wasi-snapshot-preview1 | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT |
 | `wasi` | 0.14.7+wasi-0.2.4 | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT |

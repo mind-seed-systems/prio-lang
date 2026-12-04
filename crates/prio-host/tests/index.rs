@@ -4,6 +4,8 @@
 //! workspace's `target/`, and calls the `index` namespace the way the host
 //! does: through the `Module` trait, with the context of a run.
 
+#[path = "index/evidence.rs"]
+mod evidence;
 mod support;
 
 use std::os::unix::fs::PermissionsExt;
@@ -163,7 +165,10 @@ impl Fixture {
 
     /// What `psql` prints for a query on the test's database.
     fn sql(&self, sql: &str) -> String {
-        self.pg.psql(&self.database, sql)
+        self.pg.psql(
+            &self.database,
+            &format!("set prio_index.writer_format = '2'; {sql}"),
+        )
     }
 
     /// The capabilities to scan and read the directory `root` of the
@@ -1669,17 +1674,29 @@ fn the_tables_are_made_by_their_migrations_and_a_newer_index_is_left_alone() {
     });
     assert_eq!(
         fixture.sql("select set_name, version, name from prio_migrations order by version"),
-        "prio_index|1|the tables of the index"
+        "prio_index|1|the tables of the index\nprio_index|2|retained index identities and evidence\nprio_index|3|publish and import retained evidence
+prio_index|4|durable reconciliation requests\nprio_index|5|scoped projection publication"
     );
     // A new session finds them made.
     let mut again = fixture.run(json!([]), json!([]), &fixture.grants("."));
     assert_eq!(again.ok("index.records", json!([])), json!([]));
-    assert_eq!(fixture.sql("select count(*) from prio_migrations"), "1");
+    assert_eq!(fixture.sql("select count(*) from prio_migrations"), "5");
     // An index that a newer host set up may hold what this one does not
     // know.
     fixture.sql(
-        "insert into prio_migrations (set_name, version, name, checksum) values ('prio_index', 2, 'later', 'x')",
+        "insert into prio_migrations (set_name, version, name, checksum) values ('prio_index', 6, 'later', 'x')",
     );
+    let mut scoped = fixture.run(
+        json!([]),
+        json!([]),
+        &["index.query:test.notes/notes".to_string()],
+    );
+    let error = scoped.error(
+        "index.query",
+        json!([{"scope":"test.notes/notes","mode":"structured"}]),
+    );
+    assert_eq!(error.kind, "index.unavailable");
+    assert!(error.message.contains("newer host"), "{}", error.message);
     let mut newer = fixture.run(json!([]), json!([]), &fixture.grants("."));
     let error = newer.error("index.sources", json!([]));
     assert_eq!(error.kind, "index.unavailable");
@@ -1861,4 +1878,558 @@ fn unsupported_prio_formats_are_text_without_checked_structure() {
     assert_eq!(rebuilt.unwrap(), json!({"documents": 1, "rebuilt": 1}));
     assert_eq!(run.ok("index.extracts", filter), expected);
     assert_eq!(run.ok("index.records", json!([])), json!([]));
+}
+
+#[test]
+fn retained_queries_bind_pages_and_evidence_to_the_authorized_source() {
+    let Some(pg) = support::server() else { return };
+    let fixture = Fixture::new(pg, "index_scoped_queries");
+    let root = fixture.dir.join("tree");
+    write(&root, "a.txt", "first revision");
+    write(&root, "b.txt", "second document");
+    let mut writer = fixture.run(
+        json!([
+            declaration("notes", "tree", json!({})),
+            declaration("hidden", "tree", json!({}))
+        ]),
+        json!([]),
+        &fixture.grants("tree"),
+    );
+    writer.ok("index.scan", json!(["notes"]));
+    writer.ok("index.scan", json!(["hidden"]));
+    let scope = "test.notes/notes";
+    let mut reader = fixture.run(
+        json!([]),
+        json!([]),
+        &[
+            format!("index.query:{scope}"),
+            format!("index.history:{scope}"),
+        ],
+    );
+    let spec = json!({"scope":scope,"mode":"structured"});
+    let first = reader.ok("index.query", json!([spec, {"limit":1}]));
+    assert_eq!(first["items"][0]["locator"], "a.txt");
+    let reference = first["items"][0]["ref"].clone();
+    let cursor = first["next"].as_str().expect("another page");
+    assert_eq!(
+        reader.error("index.search", json!(["first"])).kind,
+        "capability.denied"
+    );
+    assert_eq!(
+        reader
+            .error(
+                "index.query",
+                json!([{"scope":"test.notes/hidden","mode":"structured"}])
+            )
+            .kind,
+        "capability.denied"
+    );
+    let hidden = fixture.sql("select id from prio_index.resource where source_id = (select id from prio_index.source where binding = 'hidden') order by id limit 1");
+    let forged = json!({"index_id":reference["index_id"],"resource_id":hidden.trim()});
+    assert!(
+        reader
+            .ok("index.get", json!([forged, {"scope":scope,"payload":true}]))
+            .is_null()
+    );
+
+    write(&root, "a.txt", "replacement text");
+    writer.ok("index.scan", json!(["hidden"]));
+    let second = reader.ok("index.query", json!([spec,{"limit":1,"cursor":cursor}]));
+    assert_eq!(second["items"][0]["locator"], "b.txt");
+    assert!(second["next"].is_null());
+    writer.ok("index.scan", json!(["notes"]));
+    assert_eq!(
+        reader
+            .error("index.query", json!([spec,{"limit":1,"cursor":cursor}]))
+            .kind,
+        "index.stale_cursor"
+    );
+
+    let evidence = json!({"scope":scope,"index_id":reference["index_id"],"resource_id":reference["resource_id"]});
+    let history = reader.ok("index.history", json!([evidence,{"limit":1}]));
+    assert_eq!(history["items"][0]["revision"], 2);
+    let history = reader.ok(
+        "index.history",
+        json!([evidence,{"cursor":history["next"]}]),
+    );
+    assert_eq!(history["items"][0]["revision"], 1);
+    let acquisition = reader.ok("index.provenance", json!([evidence,{"limit":1}]));
+    assert_eq!(acquisition["items"][0]["revision"], 2);
+    let acquisition = reader.ok(
+        "index.provenance",
+        json!([evidence,{"cursor":acquisition["next"]}]),
+    );
+    assert_eq!(acquisition["items"][0]["revision"], 1);
+
+    std::fs::rename(&root, fixture.dir.join("offline")).unwrap();
+    assert_eq!(
+        writer.error("index.scan", json!(["notes"])).kind,
+        "index.scan_failed"
+    );
+    let old = reader.ok(
+        "index.get",
+        json!([reference,{"scope":scope,"revision":1,"payload":true}]),
+    );
+    assert_eq!(old["payload"], "first revision");
+    assert_eq!(old["stale"], true);
+
+    reader.authority.granted = Capabilities::parse(&[format!("index.query:{scope}")]);
+    assert_eq!(
+        reader.error("index.history", json!([evidence])).kind,
+        "capability.denied"
+    );
+    assert_eq!(
+        reader
+            .error(
+                "index.get",
+                json!([reference,{"scope":scope,"revision":1,"payload":true}])
+            )
+            .kind,
+        "capability.denied"
+    );
+}
+
+#[test]
+fn scoped_relationship_pages_follow_only_verified_endpoints_in_the_same_source() {
+    let Some(pg) = support::server() else { return };
+    let fixture = Fixture::new(pg, "index_scoped_graph");
+    let root = fixture.dir.join("tree");
+    write(
+        &root,
+        "a.md",
+        "[b](sub/b.md)\n\n[missing](missing.md)\n\n[external](https://example.test/a)\n",
+    );
+    write(&root, "sub/b.md", "[a](../a.md)\n");
+    let mut writer = fixture.run(
+        json!([declaration(
+            "notes",
+            "tree",
+            json!({"extract":["markdown"]})
+        )]),
+        json!([]),
+        &fixture.grants("tree"),
+    );
+    writer.ok("index.scan", json!(["notes"]));
+    let scope = "test.notes/notes";
+    let mut reader = fixture.run(json!([]), json!([]), &[format!("index.query:{scope}")]);
+    let a = reader.ok(
+        "index.query",
+        json!([{"scope":scope,"mode":"exact","locator":"a.md"}]),
+    );
+    let reference = &a["items"][0]["ref"];
+    let outgoing = json!({"scope":scope,"mode":"incident","direction":"outgoing"});
+    let incident = reader.ok("index.related", json!([reference, outgoing]));
+    let statuses: std::collections::BTreeSet<_> = incident["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|edge| edge["status"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        statuses,
+        std::collections::BTreeSet::from(["resolved", "unresolved", "external"])
+    );
+    let incoming = reader.ok(
+        "index.related",
+        json!([reference,{"scope":scope,"direction":"incoming"}]),
+    );
+    assert_eq!(incoming["items"].as_array().unwrap().len(), 1);
+    assert_eq!(incoming["items"][0]["to"], *reference);
+    let spec = json!({"scope":scope,"mode":"traverse","direction":"outgoing","depth":8});
+    let first = reader.ok("index.related", json!([reference,spec,{"limit":1}]));
+    assert_eq!(first["items"][0]["from"], *reference);
+    let second = reader.ok(
+        "index.related",
+        json!([reference,spec,{"cursor":first["next"]}]),
+    );
+    assert_eq!(second["items"][0]["to"], *reference);
+    assert!(second["next"].is_null());
+
+    fixture.sql("delete from prio_index.active_extraction where resource_id = (select resource_id from prio_index.resource_current where locator = 'a.md')");
+    std::fs::rename(&root, fixture.dir.join("offline")).unwrap();
+    let rebuilt = writer.ok(
+        "index.rebuild",
+        json!([{"source":"notes","path":"a.md","extractor":"markdown"}]),
+    );
+    assert_eq!(rebuilt, json!({"documents":1,"rebuilt":0}));
+    assert_eq!(
+        reader
+            .error(
+                "index.related",
+                json!([reference,spec,{"cursor":first["next"]}])
+            )
+            .kind,
+        "index.stale_cursor"
+    );
+    let clean = reader.ok("index.related", json!([reference, spec]));
+    assert_eq!(clean["items"].as_array().unwrap().len(), 2);
+    assert_eq!(
+        fixture.sql("select count(*) from prio_index.acquisition"),
+        "2"
+    );
+    std::fs::rename(fixture.dir.join("offline"), &root).unwrap();
+
+    std::fs::remove_file(root.join("sub/b.md")).unwrap();
+    writer.ok("index.scan", json!(["notes"]));
+    let next = reader.ok("index.related", json!([reference, outgoing]));
+    assert!(
+        next["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|edge| edge["to"].is_null())
+    );
+}
+
+#[test]
+fn a_committed_reconciliation_request_replays_and_an_abandoned_claim_is_recovered() {
+    let Some(pg) = support::server() else { return };
+    let fixture = Fixture::new(pg, "index_reconciliation_requests");
+    let root = fixture.dir.join("tree");
+    write(&root, "data.txt", "first");
+    let declarations = json!([declaration("notes", "tree", json!({}))]);
+    let mut writer = fixture.run(declarations.clone(), json!([]), &fixture.grants("tree"));
+    let original = writer.ok("index.reconcile", json!(["notes", "one"]));
+    assert_eq!(original["request"], "one");
+    assert_eq!(original["added"], 1);
+    // A caller can retry an uncertain acknowledgement on another session.
+    std::fs::rename(&root, fixture.dir.join("offline")).unwrap();
+    let mut retry = fixture.run(declarations.clone(), json!([]), &fixture.grants("tree"));
+    assert_eq!(
+        retry.ok("index.reconcile", json!(["notes", "one"])),
+        original
+    );
+    assert_eq!(fixture.sql("select count(*) from prio_index.scans"), "1");
+    assert_eq!(
+        fixture.sql("select count(*) from prio_index.acquisition"),
+        "1"
+    );
+    let mut conflicting = fixture.run(
+        json!([declaration(
+            "notes",
+            "tree",
+            json!({"extract":["text","markdown"]})
+        )]),
+        json!([]),
+        &fixture.grants("tree"),
+    );
+    assert_eq!(
+        conflicting
+            .error("index.reconcile", json!(["notes", "one"]))
+            .kind,
+        "index.request_conflict"
+    );
+
+    std::fs::rename(fixture.dir.join("offline"), &root).unwrap();
+    write(&root, "data.txt", "after restart");
+    fixture.sql("with attempt as (
+        insert into prio_index.scans (source, run_id, status, configuration)
+        select source, 'old-process', 'running', configuration from prio_index.scans order by id limit 1
+        returning source, id, configuration
+    ) insert into prio_index.reconciliation_request (source, request_key, configuration, state, attempts, attempt)
+      select source, 'resume', configuration, 'claimed', 1, id from attempt");
+    let resumed = retry.ok("index.reconcile", json!(["notes", "resume"]));
+    assert_eq!(resumed["changed"], 1);
+    assert_eq!(fixture.sql("select state || ':' || attempts from prio_index.reconciliation_request where request_key = 'resume'"), "complete:2");
+    assert_eq!(
+        fixture.sql("select status from prio_index.scans where run_id = 'old-process'"),
+        "failed"
+    );
+    assert_eq!(
+        fixture.sql("select count(*) from prio_index.acquisition"),
+        "2"
+    );
+}
+
+#[test]
+fn scoped_full_text_search_paginates_ties_without_hidden_matches() {
+    let Some(pg) = support::server() else { return };
+    let fixture = Fixture::new(pg, "index_scoped_search");
+    for path in ["b.txt", "a.txt", "c.txt"] {
+        write(&fixture.dir.join("tree"), path, "a lantern in a garden");
+    }
+    write(
+        &fixture.dir.join("hidden"),
+        "first.txt",
+        "lantern lantern lantern lantern",
+    );
+    let grants = [fixture.grants("tree"), fixture.grants("hidden")].concat();
+    let mut writer = fixture.run(
+        json!([
+            declaration("notes", "tree", json!({})),
+            declaration("hidden", "hidden", json!({})),
+        ]),
+        json!([]),
+        &grants,
+    );
+    writer.ok("index.scan", json!(["notes"]));
+    writer.ok("index.scan", json!(["hidden"]));
+    let mut reader = fixture.run(
+        json!([]),
+        json!([]),
+        &["index.query:test.notes/notes".to_string()],
+    );
+    let spec = json!({"scope":"test.notes/notes","mode":"full-text","text":"lantern"});
+    let first = reader.ok("index.query", json!([spec,{"limit":1}]));
+    assert_eq!(first["items"][0]["locator"], "a.txt");
+    assert_eq!(first["ranking_profile"], "simple-websearch-prefix-1");
+    let second = reader.ok("index.query", json!([spec,{"cursor":first["next"]}]));
+    let matches: Vec<_> = second["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|hit| hit["locator"].as_str().unwrap())
+        .collect();
+    assert_eq!(matches, ["b.txt", "c.txt"]);
+    assert!(second["next"].is_null());
+    let mut scoped_without_text = fixture.run(
+        json!([declaration(
+            "notes",
+            "tree",
+            json!({"extract":["markdown"]})
+        )]),
+        json!([]),
+        &fixture.grants("tree"),
+    );
+    scoped_without_text.ok("index.scan", json!(["notes"]));
+    let no_matches = reader.ok("index.query", json!([spec]));
+    assert_eq!(no_matches["items"], json!([]));
+}
+
+#[test]
+#[ignore = "reports measurements on a synthetic corpus; run explicitly"]
+fn measure_retained_index_scan_and_query_costs() {
+    let Some(pg) = support::server() else { return };
+    let fixture = Fixture::new(pg, "index_measured_corpus");
+    let root = fixture.dir.join("tree");
+    let size = 2_000;
+    let mut corpus_bytes = 0;
+    for id in 0..size {
+        let path = format!("section-{}/document-{id}.txt", id % 20);
+        let body = format!(
+            "reference item {id}: {}\n",
+            "catalogue evidence ".repeat(12)
+        );
+        corpus_bytes += body.len();
+        write(&root, &path, body);
+    }
+    let mut writer = fixture.run(
+        json!([declaration("notes", "tree", json!({}))]),
+        json!([]),
+        &fixture.grants("tree"),
+    );
+    let elapsed_scan = |writer: &mut Run, request: &str| {
+        let start = Instant::now();
+        let result = writer.ok("index.reconcile", json!(["notes", request]));
+        (start.elapsed(), result)
+    };
+    let (fresh, first) = elapsed_scan(&mut writer, "first");
+    let (repeat, second) = elapsed_scan(&mut writer, "repeat");
+    write(
+        &root,
+        "section-0/document-0.txt",
+        "updated catalogue evidence\n",
+    );
+    let (edit, third) = elapsed_scan(&mut writer, "changed");
+    assert_eq!(first["added"], size);
+    assert_eq!(second["unchanged"], size);
+    assert_eq!(third["changed"], 1);
+    let scope = "test.notes/notes";
+    let mut reader = fixture.run(json!([]), json!([]), &[format!("index.query:{scope}")]);
+    let exact = json!({"scope":scope,"mode":"exact","locator":"section-0/document-0.txt"});
+    let search = json!({"scope":scope,"mode":"full-text","text":"catalogue evidence"});
+    let _ = reader.ok("index.query", json!([exact]));
+    let latency = |reader: &mut Run, spec: Json| {
+        let mut results: Vec<_> = (0..30)
+            .map(|_| {
+                let start = Instant::now();
+                let page = reader.ok("index.query", json!([spec]));
+                assert!(!page["items"].as_array().unwrap().is_empty());
+                start.elapsed().as_micros()
+            })
+            .collect();
+        results.sort_unstable();
+        (results[14], results[28])
+    };
+    let exact = latency(&mut reader, exact);
+    let search = latency(&mut reader, search);
+    let bytes = fixture.sql("select sum(pg_total_relation_size(c.oid)) from pg_class c join pg_namespace n on c.relnamespace = n.oid where n.nspname = 'prio_index' and c.relkind = 'r'");
+    eprintln!(
+        "{size} files / {corpus_bytes} input bytes, one worker; cold/repeated/one-edit reconciliation {} / {} / {} ms; exact p50/p95 {} / {} µs; full-text p50/p95 {} / {} µs; {bytes} PostgreSQL bytes",
+        fresh.as_millis(),
+        repeat.as_millis(),
+        edit.as_millis(),
+        exact.0,
+        exact.1,
+        search.0,
+        search.1
+    );
+}
+
+#[test]
+fn a_database_restore_preserves_retained_identity_and_rotating_the_epoch_rejects_old_cursors() {
+    let Some(pg) = support::server() else { return };
+    let original = Fixture::new(pg, "index_backup_original");
+    let tree = original.dir.join("tree");
+    write(&tree, "one.txt", "stored one");
+    write(&tree, "two.txt", "stored two");
+    let mut writer = original.run(
+        json!([declaration("notes", "tree", json!({}))]),
+        json!([]),
+        &original.grants("tree"),
+    );
+    writer.ok("index.reconcile", json!(["notes", "backup-fixture"]));
+    let scope = "test.notes/notes";
+    let capabilities = [
+        format!("index.query:{scope}"),
+        format!("index.history:{scope}"),
+    ];
+    let spec = json!({"scope":scope,"mode":"structured"});
+    let mut reader = original.run(json!([]), json!([]), &capabilities);
+    let before = reader.ok("index.query", json!([spec,{"limit":1}]));
+    assert!(before["next"].is_string());
+
+    let restored = Fixture::new(pg, "index_backup_restored");
+    let dump = restored.dir.join("index.dump");
+    let postgres_tool = |program: &str| {
+        let mut command = std::process::Command::new(program);
+        for (name, _) in std::env::vars_os() {
+            if name.to_string_lossy().starts_with("PG") {
+                command.env_remove(name);
+            }
+        }
+        command
+    };
+    let result = postgres_tool("pg_dump")
+        .args(["--format=custom", "--dbname", &original.url, "--file"])
+        .arg(&dump)
+        .output()
+        .unwrap();
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    let result = postgres_tool("pg_restore")
+        .args(["--exit-on-error", "--dbname", &restored.url])
+        .arg(&dump)
+        .output()
+        .unwrap();
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    restored.sql("update prio_index.instance set serving_epoch = gen_random_uuid()");
+    std::fs::rename(&tree, original.dir.join("offline")).unwrap();
+
+    let mut reader = restored.run_of(
+        &original.document,
+        "test.notes",
+        json!([]),
+        json!([]),
+        &capabilities,
+    );
+    assert_eq!(
+        reader
+            .error("index.query", json!([spec,{"cursor":before["next"]}]))
+            .kind,
+        "index.stale_cursor"
+    );
+    let after = reader.ok("index.query", json!([spec,{"limit":1}]));
+    assert_eq!(after["items"], before["items"]);
+    let reference = &after["items"][0]["ref"];
+    let retained = reader.ok(
+        "index.get",
+        json!([reference,{"scope":scope,"revision":1,"payload":true}]),
+    );
+    assert_eq!(retained["payload"], "stored one");
+    assert_eq!(
+        restored.sql("select state from prio_index.reconciliation_request"),
+        "complete"
+    );
+}
+
+#[test]
+#[ignore = "indexes a public Git revision; run explicitly in a worktree with origin/main"]
+fn self_index_retains_public_source_after_the_snapshot_goes_offline() {
+    let Some(pg) = support::server() else { return };
+    let fixture = Fixture::new(pg, "index_public_self_index");
+    let tree = fixture.dir.join("tree");
+    std::fs::create_dir(&tree).unwrap();
+    let archive = fixture.dir.join("public-source.tar");
+    let result = std::process::Command::new("git")
+        .current_dir(Path::new(env!("CARGO_MANIFEST_DIR")).join("../.."))
+        .args(["archive", "--format=tar", "--output"])
+        .arg(&archive)
+        .arg("origin/main")
+        .output()
+        .unwrap();
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    let result = std::process::Command::new("tar")
+        .args(["-xf"])
+        .arg(&archive)
+        .arg("-C")
+        .arg(&tree)
+        .output()
+        .unwrap();
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    let selection = json!({
+        "include":["**/*.md","**/*.prio","**/*.rs","**/*.toml"],
+        "extract":["text","markdown","prio","rust","structured"],
+    });
+    let mut writer = fixture.run(
+        json!([declaration("notes", "tree", selection)]),
+        json!([]),
+        &fixture.grants("tree"),
+    );
+    let started = Instant::now();
+    let result = writer.ok("index.reconcile", json!(["notes", "public-main"]));
+    assert_eq!(result["complete"], true);
+    assert!(result["seen"].as_i64().unwrap() >= 100);
+    let scope = "test.notes/notes";
+    let paths = [
+        "README.md",
+        "examples/greeting.prio",
+        "crates/prio-lang/src/lib.rs",
+        "Cargo.toml",
+    ];
+    let content = paths.map(|path| std::fs::read_to_string(tree.join(path)).unwrap());
+    std::fs::rename(&tree, fixture.dir.join("offline")).unwrap();
+    let mut reader = fixture.run(
+        json!([]),
+        json!([]),
+        &[
+            format!("index.query:{scope}"),
+            format!("index.history:{scope}"),
+        ],
+    );
+    for (path, expected) in paths.into_iter().zip(content) {
+        let page = reader.ok(
+            "index.query",
+            json!([{"scope":scope,"mode":"exact","kind":"document","locator":path}]),
+        );
+        let reference = &page["items"][0]["ref"];
+        let retained = reader.ok(
+            "index.get",
+            json!([reference,{"scope":scope,"revision":1,"payload":true}]),
+        );
+        assert_eq!(retained["payload"], expected);
+        let evidence = reader.ok("index.provenance", json!([{"scope":scope,"index_id":reference["index_id"],"resource_id":reference["resource_id"]}]));
+        assert_eq!(evidence["items"][0]["origin"], "connector");
+        assert_eq!(evidence["items"][0]["locator"], path);
+    }
+    eprintln!(
+        "{} selected public Prio files, scan and offline sample readback {} ms",
+        result["seen"],
+        started.elapsed().as_millis()
+    );
 }
