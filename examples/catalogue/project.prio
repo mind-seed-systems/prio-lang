@@ -40,6 +40,14 @@ from: string
 predicate: "depends-on" | "child-of" | "fork-of" | "related-to"
 to: string
 
+## schema Checkout
+id: string
+project: string
+host: string
+volume: string
+kind: "primary" | "linked"
+parent: string?
+
 ## schema Declarations
 organizations: [Defaults]?
 categories: [Defaults]?
@@ -48,6 +56,7 @@ overrides: [Override]?
 aliases: [Alias]?
 placements: [Placement]?
 relations: [Relation]?
+checkouts: [Checkout]?
 
 ## schema Traversal
 predicate: ("depends-on" | "child-of" | "fork-of" | "related-to")?
@@ -125,6 +134,93 @@ relationships: [Related]
 diagnostics: [Diagnostic]
 evidence: IndexEvidence?
 
+## schema AvailabilityObservation
+kind: "availability"
+project: string
+subject: "host" | "volume" | "checkout"
+host: string
+volume: string?
+checkout: string?
+availability: "available" | "unavailable" | "unknown"
+observed_at: integer
+expires_at: integer
+
+## schema GitDivergence
+tracking_ref: string
+ahead: integer
+behind: integer
+
+## schema GitObservation
+kind: "git"
+project: string
+checkout: string
+branch: string?
+revision: string?
+dirty: boolean
+shallow: boolean
+divergence: GitDivergence?
+source_time: string?
+observed_at: integer
+expires_at: integer
+
+## schema ForgeObservation
+kind: "forge"
+project: string
+item: "branch" | "issue" | "pull" | "run"
+key: string
+state: string?
+revision: string?
+observed_at: integer
+expires_at: integer
+
+## schema SessionObservation
+kind: "session"
+project: string
+checkout: string
+session: string
+task: string?
+state: "active" | "paused" | "completed" | "failed" | "unknown"
+observed_at: integer
+expires_at: integer
+
+## schema ObservationBatch
+version: "catalogue-observation/1"
+kind: "availability" | "git" | "forge" | "session"
+state: "available" | "unavailable"
+checked_at: integer
+observations: [AvailabilityObservation | GitObservation | ForgeObservation | SessionObservation]
+
+## schema ObservationReference
+scope: string
+reference: IndexReference
+max_age_seconds: integer?
+
+## schema ObservationRequest
+scope: string
+reference: IndexReference
+selector: string
+host: string?
+traversal: Traversal?
+sources: [ObservationReference]
+
+## schema ObservationView
+value: AvailabilityObservation | GitObservation | ForgeObservation | SessionObservation
+freshness: "fresh" | "stale" | "unavailable" | "conflicting"
+checked_at: integer
+evidence: IndexEvidence
+
+## schema ObservedResult
+catalogue: Result
+checkouts: [Checkout]
+observations: [ObservationView]
+
+## schema CaptureGitRequest
+scope: string
+reference: IndexReference
+selector: string
+checkout: string
+max_age_seconds: integer
+
 ## subagent view
 version: 0.1.0
 purpose: Resolve and project selected project declarations without performing effects
@@ -139,7 +235,25 @@ entry: catalogue_indexed
 input: IndexRequest
 output: Result
 capabilities: ["index.query:*"]
-errors: [capability.denied, catalogue.invalid_declaration, catalogue.unavailable, host.bad_argument, index.unavailable, parse.error, schema.mismatch]
+errors: [capability.denied, catalogue.invalid_declaration, catalogue.unavailable, host.bad_argument, index.policy_denied, index.unavailable, parse.error, schema.mismatch]
+
+## subagent observed
+version: 0.1.0
+purpose: Compose checked project declarations with independently scoped retained observations
+entry: catalogue_observed
+input: ObservationRequest
+output: ObservedResult
+capabilities: ["index.query:*", clock]
+errors: [capability.denied, catalogue.invalid_declaration, catalogue.invalid_observation, catalogue.unavailable, catalogue.work_limit, host.bad_argument, index.policy_denied, index.unavailable, parse.error, schema.mismatch]
+
+## subagent capture-git
+version: 0.1.0
+purpose: Capture targeted read-only Git evidence for an independently authorized publisher
+entry: capture_git
+input: CaptureGitRequest
+output: ObservationBatch
+capabilities: ["index.query:*", "git.read:*", clock]
+errors: [capability.denied, catalogue.invalid_declaration, catalogue.invalid_observation, catalogue.unavailable, git.unavailable, git.unsupported, host.bad_argument, index.policy_denied, index.unavailable, parse.error, schema.mismatch]
 
 ## script declarations
 ```lua
@@ -399,7 +513,7 @@ function catalogue_view(input)
   return result
 end
 
-function catalogue_indexed(input)
+local function indexed_projection(input)
   local record = index.get(input.reference, {scope = input.scope, payload = true})
   if not record then
     return {status = "missing", origin = "declaration", candidates = {}, proposals = {},
@@ -420,6 +534,253 @@ function catalogue_indexed(input)
                                     host = input.host, traversal = input.traversal})
   projected.evidence = {scope = input.scope, reference = input.reference,
                         revision = record.revision, stale = record.stale}
+  return projected, declarations
+end
+
+function catalogue_indexed(input)
+  local projected = indexed_projection(input)
   return projected
+end
+
+local function observation_error(message)
+  error({kind = "catalogue.invalid_observation", message = message})
+end
+
+local function work_limit(message)
+  error({kind = "catalogue.work_limit", message = message})
+end
+
+local function checkout_view(declarations, project, host)
+  local all, output, selected, hosts, volumes = {}, {}, {}, {}, {}
+  for _, checkout in ipairs(declarations.checkouts or {}) do
+    if not valid_key(checkout.id) or not valid_project_id(checkout.project)
+       or not valid_key(checkout.host) or not valid_key(checkout.volume)
+       or all[checkout.id] then
+      observation_error("the declarations contain an invalid or duplicate checkout identity")
+    end
+    all[checkout.id] = checkout
+  end
+  for _, id in ipairs(ordered_keys(all)) do
+    local checkout = all[id]
+    if checkout.kind == "linked" then
+      local parent = all[checkout.parent]
+      if not parent or parent.kind ~= "primary" or parent.project ~= checkout.project
+         or parent.host ~= checkout.host then
+        observation_error("a linked checkout needs a primary checkout for the same project and host")
+      end
+    elseif checkout.parent then
+      observation_error("a primary checkout has no parent")
+    end
+    if checkout.project == project and (not host or checkout.host == host) then
+      table.insert(output, checkout)
+      selected[id] = checkout
+      hosts[checkout.host] = true
+      volumes[checkout.host .. ":" .. checkout.volume] = true
+    end
+  end
+  return output, selected, hosts, volumes
+end
+
+local function observation_subject(value, checkouts, hosts, volumes)
+  local kind = value.kind
+  if kind == "availability" then
+    local host, volume, checkout = value.host, value.volume, value.checkout
+    if value.subject == "host" and not volume and not checkout and hosts[host] then
+      return "availability:host:" .. host
+    elseif value.subject == "volume" and volume and not checkout and volumes[host .. ":" .. volume] then
+      return "availability:volume:" .. host .. ":" .. volume
+    elseif value.subject == "checkout" and checkout and volume then
+      local target = checkouts[checkout]
+      if target and target.host == host and target.volume == volume then
+        return "availability:checkout:" .. checkout
+      end
+    end
+  elseif kind == "git" and checkouts[value.checkout] then
+    local divergence = value.divergence
+    if divergence and (divergence.ahead < 0 or divergence.behind < 0) then
+      observation_error("Git divergence cannot be negative")
+    end
+    return "git:" .. value.checkout
+  elseif kind == "session" and checkouts[value.checkout] then
+    if not valid_key(value.session) or (value.task and not valid_key(value.task)) then
+      observation_error("a session or task key is invalid")
+    end
+    return "session:" .. value.checkout .. ":" .. value.session
+  elseif kind == "forge" then
+    if #value.key == 0 or #value.key > 256 or string.match(value.key, "%c") then
+      observation_error("a forge item key is invalid")
+    end
+    return "forge:" .. value.item .. ":" .. value.key
+  end
+  return nil
+end
+
+local function valid_age(age)
+  return age and age >= 1 and age <= 86400
+end
+
+local function raw_forge_batch(source, record, envelope, project)
+  local data = type(envelope) == "table" and envelope.data
+  if type(data) ~= "table" or math.type(data.repository_id) ~= "integer" or data.repository_id < 1 then
+    observation_error("the retained forge item lacks a verified repository identity")
+  end
+  local id = "forge:github.com:" .. tostring(data.repository_id)
+  if project ~= id then return nil end
+  local item, key = string.match(record.locator, "^([^:]+):(.+)$")
+  local state, revision = envelope.state, nil
+  if item == "branch" then
+    revision = data.sha
+  elseif item == "pull" then
+    if data.merged then state = "merged" end
+    if data.head then revision = data.head.sha end
+  elseif item == "run" then
+    revision = data.head_sha
+  elseif item ~= "issue" then
+    return nil
+  end
+  if not valid_age(source.max_age_seconds) then
+    observation_error("retained forge items need a freshness window of 1 to 86400 seconds")
+  end
+  local received = record.acquired_at
+  if not received then
+    error({kind = "catalogue.unavailable", message = "the authorized forge evidence has no recoverable acquisition time"})
+  end
+  local value = prio.check("ForgeObservation", {kind = "forge", project = id, item = item, key = key,
+                         state = state, revision = revision, observed_at = received,
+                         expires_at = received + source.max_age_seconds})
+  return {kind = "forge", state = "available", checked_at = received, observations = {value}}
+end
+
+local function observation_batch(source, project)
+  local ok, record = pcall(function()
+    return index.get(source.reference, {scope = source.scope, payload = true})
+  end)
+  if not ok then
+    if type(record) == "table" and (record.kind == "capability.denied" or record.kind == "index.policy_denied") then
+      return nil
+    end
+    error(record)
+  end
+  if not record then return nil end
+  if not record.payload then
+    error({kind = "catalogue.unavailable", message = "the authorized observation payload is unavailable"})
+  end
+  local envelope = parse.json(record.payload)
+  local evidence = {scope = source.scope, reference = source.reference, revision = record.revision, stale = record.stale}
+  if record.kind == "observation" then
+    return raw_forge_batch(source, record, envelope, project), evidence
+  end
+  if record.kind ~= "record" then observation_error("the Index reference must name an observation record") end
+  if type(envelope) ~= "table" or envelope.schema ~= "ObservationBatch" then
+    observation_error("the Index reference must name a checked ObservationBatch record")
+  end
+  local batch = prio.check("ObservationBatch", envelope.data)
+  if #batch.observations > 64 then work_limit("an observation source returned more than 64 claims") end
+  if batch.checked_at < 0 then observation_error("the source verification time is invalid") end
+  return batch, evidence
+end
+
+local function freshness(batch, value, evidence, now)
+  if value.observed_at < 0 or value.observed_at > batch.checked_at or value.expires_at <= value.observed_at
+     or not valid_age(value.expires_at - value.observed_at) then
+    observation_error("the observation times do not form a valid acquisition interval")
+  end
+  if batch.state == "unavailable" then return "unavailable" end
+  if evidence.stale or now < batch.checked_at or now >= value.expires_at then return "stale" end
+  return "fresh"
+end
+
+local function flag_availability_conflicts(rows)
+  local comparable = {}
+  for _, row in ipairs(rows) do
+    local value = row.view.value
+    if row.view.freshness == "fresh" and value.kind == "availability" and value.availability ~= "unknown" then
+      local key = row.subject .. ":" .. tostring(value.observed_at)
+      local group = comparable[key]
+      if not group then group = {}; comparable[key] = group end
+      table.insert(group, row.view)
+    end
+  end
+  for _, group in pairs(comparable) do
+    local available, unavailable = false, false
+    for _, view in ipairs(group) do
+      if view.value.availability == "available" then available = true else unavailable = true end
+    end
+    if available and unavailable then
+      for _, view in ipairs(group) do view.freshness = "conflicting" end
+    end
+  end
+end
+
+function catalogue_observed(input)
+  local project, declarations = indexed_projection(input)
+  local result = {catalogue = project, checkouts = {}, observations = {}}
+  if project.status ~= "resolved" then return result end
+  if #input.sources > 16 then work_limit("select at most 16 observation records") end
+  local id = project.project.id
+  local output, checkouts, hosts, volumes = checkout_view(declarations, id, input.host)
+  result.checkouts = output
+  if #input.sources == 0 then return result end
+  local seen, rows, now = {}, {}, clock.now().unix
+  for _, source in ipairs(input.sources) do
+    local source_key = source.scope .. "\0" .. source.reference.index_id .. "\0" .. source.reference.resource_id
+    local selection = seen[source_key]
+    if selection and selection.max_age_seconds ~= source.max_age_seconds then
+      observation_error("a repeated source has conflicting freshness windows")
+    end
+    if not selection then
+      seen[source_key] = source
+      local batch, evidence = observation_batch(source, id)
+      if batch then
+        local subjects = {}
+        for _, value in ipairs(batch.observations) do
+          if value.project == id then
+            if value.kind ~= batch.kind then observation_error("a source batch may publish only one evidence kind") end
+            local subject = observation_subject(value, checkouts, hosts, volumes)
+            if subject then
+              if subjects[subject] then observation_error("a source batch has duplicate claims for one subject") end
+              subjects[subject] = true
+              table.insert(rows, {subject = subject, source = source_key,
+                                  view = {value = value, evidence = evidence, checked_at = batch.checked_at,
+                                          freshness = freshness(batch, value, evidence, now)}})
+            end
+          end
+        end
+      end
+    end
+  end
+  if #rows > 256 then work_limit("the selected project has more than 256 authorized claims") end
+  flag_availability_conflicts(rows)
+  table.sort(rows, function(left, right)
+    if left.subject ~= right.subject then return left.subject < right.subject end
+    return left.source < right.source
+  end)
+  for _, row in ipairs(rows) do table.insert(result.observations, row.view) end
+  return result
+end
+
+function capture_git(input)
+  if not valid_key(input.checkout) or not valid_age(input.max_age_seconds) then
+    observation_error("capture requires a checkout key and a freshness window of 1 to 86400 seconds")
+  end
+  local project, declarations = indexed_projection(input)
+  if project.status ~= "resolved" or project.evidence.stale then
+    observation_error("capture needs a current, resolved project declaration")
+  end
+  local id = project.project.id
+  local _, checkouts = checkout_view(declarations, id)
+  local checkout = checkouts[input.checkout]
+  if not checkout then observation_error("capture needs a declared checkout for the selected project") end
+  local report = git.observe(checkout.id)
+  if report.checkout_id ~= checkout.id or report.checkout_kind ~= checkout.kind then
+    observation_error("the Git binding and checkout declaration do not agree")
+  end
+  local received = clock.now().unix
+  return {version = "catalogue-observation/1", kind = "git", state = "available", checked_at = received,
+          observations = {{kind = "git", project = id, checkout = checkout.id,
+                           branch = report.branch, revision = report.revision, dirty = report.dirty,
+                           shallow = report.shallow, divergence = report.divergence,
+                           source_time = report.observed_at, observed_at = received,
+                           expires_at = received + input.max_age_seconds}}}
 end
 ```

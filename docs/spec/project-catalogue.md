@@ -32,6 +32,7 @@ contains synthetic identities and host scopes only.
 | `Alias` | A `current` or `former` alias or forge locator identifying a candidate stable project ID. |
 | `Placement` | Advisory host, storage volume and relative path with optional exact project, organization and category selectors. |
 | `Relation` | An assertion ID, source project, predicate and target project. Supported predicates are `depends-on`, `child-of`, `fork-of`, and `related-to`. |
+| `Checkout` | Declared checkout ID, project, host, volume and kind. A linked checkout names its primary checkout on the same host and project. |
 
 A local project uses `local:<declared-key>`. A forge-backed project uses
 `forge:<issuer>:<immutable-key>` with an issuer configured by the host and
@@ -103,24 +104,85 @@ scope. Split declarations across separately classified Index scopes when
 readers differ. Persist authored declarations and overrides separately from
 acquisitions so an incomplete refresh cannot replace an override.
 
-Filesystem discovery, Git checkout state, forge work and development session
-observations require independent acquisition grants. Store each with its
-source and observed-at time. A host-specific checkout has a host key and a
-checkout key distinct from the project key. Repeated checkouts and worktrees
-can share a project identity without conflating paths, volumes, availability
-or development state. A missing or unreadable volume retains its last
-verified observations and an unavailable/stale outcome. A filesystem hint
-for an ordinary working-tree path can invalidate dirty state even when HEAD,
-the index and refs have not changed. Missed or coalesced hints converge via
-the Index reconciliation procedure when a scope is again available.
+### Observations and freshness
 
-Apply authorized authored records using Index publication. Refresh and
-recovery require the corresponding Index operations and source adapters.
-A multi-scope catalogue needs an authorized view for the full selection.
-The `indexed` entry accepts a single authorized declaration record and
-projects only its assertions. A migration can first
-map declarations to stable IDs and compare their selected views using the
-same authorization scopes. Persist host evidence separately and retain its
-last-known state until each connector can verify coverage. Readback of alias
-ambiguity, overrides, and unavailable mounts is required before switching an
-existing consumer to the native results.
+The native `observed` entry reads the selected declaration record and
+resolves the project before opening any observation source. Its `sources`
+input lists exact Index references and their scopes. It returns the existing
+declaration view, selected declared checkouts, and a list of typed, scoped
+observations. The checkout key is unique in the declaration set. Multiple
+hosts and linked worktrees can use the same project ID. The optional host
+selector limits checkout, host, volume, Git and session results to that host.
+Forge evidence concerns the repository and remains project-wide.
+
+| Observation | Evidence carried |
+| --- | --- |
+| Availability | Separate host, volume and checkout states for visible bindings. Host availability can be current while an observed volume is unavailable. Neither changes project lifecycle. |
+| Local Git | Selected checkout, branch, revision, dirty state, shallow status, and optional divergence from a named cached tracking ref. |
+| Forge | Branch, issue, pull request or workflow run key, optional state and revision. A retained GitHub Index item binds to `forge:github.com:<repository_id>` using the connector's verified repository ID. The current Index acquisition time supplies the observation timestamp. Provider names and item update timestamps do not supply this binding or timestamp. |
+| Session | Selected checkout, stable session key, status, and an optional task key. State comes from the source that owns the session evidence. |
+
+Read the authorized resource before parsing its data. A denied observation
+source, absent reference, or reference outside its selected scope produces
+no row, marker or count. An authorized malformed batch or unavailable Index
+fails the operation. Result rows name the authorized source scope, resource
+reference and supplying revision. The source scope comes from the exact
+authorized read. The batch cannot supply its own issuer. The operation reads
+each source independently and exposes the revision supplying each result.
+
+An authored `ObservationBatch` is a checked record with a version, one
+evidence kind, source acquisition state and check time. Every observation
+has its own acquisition and expiry times in Unix seconds. A freshness
+window is 1 to 86,400 seconds. For raw retained GitHub items, supply the
+window in the source selection. A verified claim before its expiry is
+`fresh`. Expired, future-dated or Index-stale claims are `stale`. When a
+source records an unavailable acquisition, its claims remain visible with
+their original acquisition times and `unavailable` freshness. The row also
+names the most recent source check time. Contradictory fresh availability
+values for the same subject and acquisition second are `conflicting`. The
+view retains both authorized claims. A fresh measurement that reports a
+volume as unavailable is distinct from an unavailable evidence source.
+
+The view accepts up to 16 selected resources and 64 claims per authored
+batch. It returns at most 256 authorized claims, ordered by subject and
+exact source key. Repeated identical source selections coalesce. A source
+with duplicate visible claims for one subject or a selection with conflicting
+freshness windows fails. Declared checkout relationships and source claims
+contain opaque keys and no physical locator field.
+
+### Acquisition, publication and recovery
+
+Register declarations and overrides using checked Index application. A
+separately scoped publisher owns each `ObservationBatch` record and needs an
+explicit `index.write` grant for its checked document. Schema validation
+checks shape. The operator authorizes that owner and reviews the source's
+acquisition grants and report handling. A publisher cannot establish an
+issuer by adding a string to its batch. Publish the evidence from one source
+in its own scope, since a grant can disclose the whole retained resource.
+
+`capture-git` reads the authorized project declaration and verifies that the
+selected project has the requested checkout. It separately requires
+`git.read` for the checkout binding and calls the isolated Git observer.
+The result is a checked batch to give to the approved publisher. Capture
+performs no publication. The GitHub bridge reads connector evidence that
+was already acquired with the corresponding GitHub grant. Filesystem,
+host, storage and session publishers supply checked batches under their own
+source authority. The catalogue query never probes a host, opens a checkout
+or invokes a session.
+
+A source publisher preserves its last verified rows when acquisition fails
+or storage is unreachable. It can publish the new unavailable state and
+check time while preserving original values and timestamps. Apply the
+completed checked record atomically and replay the same record after an
+uncertain acknowledgement. Keep each source's publication owner stable.
+Authored declarations and overrides remain independent of observations.
+Watcher hints for ordinary working-tree changes can trigger a new scoped
+Git capture even when HEAD and Git metadata do not change. The reconciler
+handles missed hints through a scheduled revisit and captures again after
+an unavailable scope returns.
+
+For migration, first map authored declarations and stable IDs, then persist
+host and development evidence in independent scopes. Compare alias
+ambiguity, overrides, checkout selection and unavailable volumes in the
+authorized views before switching a consumer. Keep workspace permission and
+physical placement enforcement at their existing host boundary.
