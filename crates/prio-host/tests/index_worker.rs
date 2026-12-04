@@ -2,7 +2,7 @@
 
 mod support;
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 
@@ -26,8 +26,8 @@ struct Fixture {
 
 impl Fixture {
     fn new(db: &'static support::Server, name: &str) -> Self {
-        let root = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../target/prio-tests/worker")
+        let root = support::scratch_root()
+            .join("worker")
             .join(name)
             .join(std::process::id().to_string());
         std::fs::create_dir_all(root.join("tree/nested")).unwrap();

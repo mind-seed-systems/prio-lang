@@ -546,3 +546,49 @@ fn github_example_persists_the_fixture_snapshot_for_a_query_without_github() {
     assert_eq!(coverage["files_complete"], true);
     assert_eq!(coverage["work"]["issue"], true);
 }
+
+#[test]
+fn a_native_program_reads_large_retained_payload_parts_at_utf8_boundaries() {
+    let Some(pg) = postgres_server::server() else {
+        return;
+    };
+    let url = pg.database("index_native_payload");
+    let dir = common::scratch("index-native-payload");
+    std::fs::create_dir_all(dir.join("notes")).unwrap();
+    let mut body = "a".repeat(65_535);
+    body.push_str("🙂é水");
+    std::fs::write(dir.join("notes/large.md"), body).unwrap();
+    let source = common::write_document(
+        &dir,
+        "payload.prio",
+        &document(
+            &[
+                "index.write",
+                "fs.read:./notes",
+                "index.query:test.knowledge/notes",
+                "index.history:test.knowledge/notes",
+            ],
+            r#"
+function main()
+  local scope = "test.knowledge/notes"
+  index.scan("notes")
+  local item = index.query({scope = scope, mode = "exact", locator = "large.md"}).items[1]
+  local old = index.get(item.ref, {scope = scope, payload = true})
+  local first = index.payload(item.ref, {scope = scope, revision = item.revision})
+  local next = index.payload(item.ref, {scope = scope, revision = item.revision, cursor = first.next})
+  return {limited = old.payload_limited, first_bytes = #first.text,
+          next_offset = next.offset, rest = next.text, finished = next.next == nil,
+          total = next.bytes}
+end
+"#,
+        ),
+    );
+    let config = example_config(&dir, &url);
+    let ran = prio_process(&dir, &source, &config, &["--grant-requested"]);
+    assert_eq!(ran.code, Ok(0), "{}\n{}", ran.err, ran.report);
+    assert_eq!(ran.report["status"], "completed");
+    assert_eq!(
+        ran.report["detail"]["values"][0],
+        json!({"limited":true,"first_bytes":65535,"next_offset":65535,"rest":"🙂é水","finished":true,"total":65544})
+    );
+}

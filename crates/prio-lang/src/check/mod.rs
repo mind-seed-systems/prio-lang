@@ -1095,8 +1095,16 @@ impl Checker<'_> {
                 continue;
             }
             used_classes.insert(class);
-            if host_use.function.name == "index.get" {
+            if matches!(host_use.function.name, "index.get" | "index.payload") {
                 used_classes.insert("index.history");
+            }
+            if host_use.function.name == "index.payload"
+                && !requested.iter().any(|(class, _)| *class == "index.history")
+            {
+                self.diags.push(missing_request(host_use, format!(
+                    "'index.payload' needs the capability 'index.history:<...>', which subagent '{}' does not request",
+                    subagent.name
+                )));
             }
             let matching: Vec<Option<&str>> = requested
                 .iter()

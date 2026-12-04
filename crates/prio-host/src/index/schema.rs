@@ -222,6 +222,10 @@ const STEPS: &[(&str, &str)] = &[
         "revision-bound entities and references",
         include_str!("relationships.sql"),
     ),
+    (
+        "durable catalogue observation publishers",
+        include_str!("catalogue_publishers.sql"),
+    ),
 ];
 
 /// The steps in the form `db.migrate` reads them.

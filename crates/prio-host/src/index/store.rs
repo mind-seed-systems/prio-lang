@@ -66,7 +66,7 @@ fn stored(mut error: HostError) -> HostError {
 }
 
 /// A lock that one session of the index holds at a time, named by a text.
-fn lock_key(name: &str) -> i64 {
+pub(crate) fn lock_key(name: &str) -> i64 {
     let digest = Sha256::digest(format!("prio.index/{name}").as_bytes());
     let mut key = [0u8; 8];
     key.copy_from_slice(&digest[..8]);

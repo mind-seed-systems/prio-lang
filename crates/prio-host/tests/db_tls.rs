@@ -70,9 +70,7 @@ fn tls_fixture() -> Option<&'static TlsFixture> {
 }
 
 fn start_tls_fixture() -> TlsFixture {
-    let dir = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../target/prio-tests")
-        .join(format!("db-tls-{}", std::process::id()));
+    let dir = support::scratch_root().join(format!("db-tls-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let dir = dir.canonicalize().unwrap();
     authority(&dir, "trusted");

@@ -18,3 +18,7 @@ pub mod structured;
 pub mod maintenance;
 pub mod watch;
 pub mod worker;
+
+pub mod catalogue_capture;
+pub mod catalogue_git;
+pub mod catalogue_publish;

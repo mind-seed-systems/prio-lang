@@ -16,6 +16,9 @@
 
 #![allow(dead_code)]
 
+mod scratch;
+pub(crate) use scratch::scratch_root;
+
 use std::io::Write;
 use std::net::{Ipv4Addr, TcpListener};
 use std::os::unix::fs::DirBuilderExt;
@@ -175,7 +178,7 @@ fn start(tls: Option<(&Path, &Path)>) -> Result<Server, String> {
     let psql = on_path("psql")?;
     let process = std::process::id();
 
-    let clusters = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/prio-tests/postgres");
+    let clusters = scratch_root().join("postgres");
     std::fs::create_dir_all(&clusters)
         .map_err(|e| format!("cannot create {}: {e}", clusters.display()))?;
     let clusters = clusters

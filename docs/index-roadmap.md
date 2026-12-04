@@ -27,16 +27,16 @@ design, authority and acceptance work.
 ## Implementation evidence to date
 
 The retained ledger, bounded staged reconciliation, durable workers,
-scoped native reads and checked project catalogue views are implemented.
+scoped native reads and independently authorized catalogue publishers are implemented.
 The original Index API remains available in local compatibility mode.
 
 | Phase | Current boundary |
 | --- | --- |
 | 1 | PostgreSQL retains instance and resource identity, supported occupancy, verified revision and acquisition evidence, and normalized Markdown assertions. The resumable step-1 import preserves the evidence it can recover. |
 | 2 | Bounded session staging keeps acquisition outside the publication transaction. Request replay, session loss, prior-view visibility and revocation are exercised at controlled boundaries. |
-| 3 | Scoped exact, structured and full-text results, declaration resolution, history, provenance and status use signed continuations. Entity traversal covers Markdown, checked typed references and containment. Explicit additional sources are authorized before graph resolution. |
+| 3 | Scoped exact, structured and full-text results, declaration resolution, history, provenance and status use signed continuations. Large payload parts preserve a pinned revision and return exact bounded UTF-8 bytes. Entity traversal covers Markdown, checked typed references and containment. Explicit additional sources are authorized before graph resolution. |
 | 4 | Durable worker grants, coalesced hints, filesystem subscriptions and scheduled sweeps share the staged pipeline. Operators can version policy, pin evidence, expire eligible payloads and replay retained extraction and search projections. Source-level notifications and explicitly qualified re-extraction bound the work. |
-| 5 | Shared role and TLS checks exercise pinned scoped readers, hidden-scope cursor isolation and guest SQL denial. The retained store supports dump, restore and operator epoch rotation. Deployment recovery objectives and representative multi-worker performance remain operational qualification. |
+| 5 | Shared role and TLS checks exercise pinned scoped readers, hidden-scope cursor isolation and guest SQL denial. The retained store supports dump, restore and operator epoch rotation. An opt-in qualification measures independent staged workers and backup/restore at a recorded synthetic workload and verifies the recovered authorized view. Deployment budgets and recovery objectives are chosen for the target installation. |
 | 6 | The opt-in local suite indexes an archived public revision and reads retained examples offline. Live provider qualification is separate from scripted fixtures. |
 
 See the [requirements evidence](requirements.md) and [operating guide](indexing.md)
@@ -75,10 +75,9 @@ independent in the requirements evidence. Run the existing
 - Establish query, traversal, staging and retention budgets on representative
   workloads before enabling unattended work. Document recovery objectives
   and an acceptable pagination restart rate before promoting shared use.
-- Select a supported TLS integration for the existing PostgreSQL client.
-  Verify certificate validation, cancellation, connection reset and role
-  provisioning with the selected transport. This is a dependency of shared
-  use, including secure cancellation.
+- Production shared deployments provision authenticated PostgreSQL TLS,
+  explicit scoped reader and worker roles and a tested recovery policy.
+  The disposable TLS and role suites qualify this boundary independently.
 - Specify each connector's completeness and retry contract before using
   targeted scans for deletion. Set watcher backend and scheduling defaults
   using measured churn and batch costs.

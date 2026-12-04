@@ -480,8 +480,8 @@ mod tests {
     use std::path::PathBuf;
 
     fn tree(name: &str) -> PathBuf {
-        let dir = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../target/prio-tests/scan-fs")
+        let dir = crate::test_scratch::scratch_root()
+            .join("scan-fs")
             .join(name);
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();

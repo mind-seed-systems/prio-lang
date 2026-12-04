@@ -44,6 +44,19 @@ pub struct Ticket {
 }
 
 impl Ticket {
+    /// Recheck the exact independent acquisition grant for an operator publisher.
+    pub fn require_acquisition(&self, capability: &str) -> Result<(), HostError> {
+        if self
+            .capabilities
+            .to_strings()
+            .iter()
+            .any(|grant| grant == capability)
+        {
+            return Ok(());
+        }
+        Err(denied())
+    }
+
     pub(crate) fn require_binding(&self, binding: &Binding<'_>) -> Result<(), HostError> {
         if binding.document.to_str() != Some(self.doc.as_str()) || binding.digest != self.digest {
             return Err(denied());
@@ -143,7 +156,11 @@ fn ticket(db: &mut impl GenericClient, binding: &Binding<'_>) -> Result<Ticket, 
         .iter()
         .any(|grant| match grant.split_once(':') {
             Some(("fs.read", path)) => !Path::new(path).is_absolute(),
-            Some(("github.read", repo)) => repo.is_empty(),
+            Some((
+                "github.read" | "git.read" | "catalogue.host" | "catalogue.storage"
+                | "catalogue.session",
+                subject,
+            )) => subject.is_empty(),
             _ => true,
         })
     {
@@ -401,6 +418,17 @@ pub fn confirm(
     cancel: &Arc<AtomicBool>,
 ) -> Result<(), HostError> {
     authorize(config, binding, cancel).map(drop)
+}
+
+/// Reauthorize observation of one publisher's acquisition source before a
+/// watched hint is read. A queue grant alone confers no acquisition access.
+pub fn confirm_acquisition(
+    config: &ConnectionConfig,
+    binding: &Binding<'_>,
+    capability: &str,
+    cancel: &Arc<AtomicBool>,
+) -> Result<(), HostError> {
+    authorize(config, binding, cancel)?.require_acquisition(capability)
 }
 
 /// Publish a coalesced invalidation without accessing the source. It may

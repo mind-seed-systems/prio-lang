@@ -44,6 +44,7 @@ Options of run:
   --ledger <path>            The effect ledger; required with --github gh
   --agents <path>            A recorded fixture that answers agent.* (default: none is reachable)
 
+  catalogue-publish <definition>  Publish one operator-bound catalogue source
   index-worker <document>    Reconcile a configured durable source
   index-admin <operation>    Maintain an Index under an operator role
 
@@ -78,6 +79,10 @@ fn real_main() -> ExitCode {
         "inspect" => commands::inspect(&args, &mut out, &mut err),
         "agents" => commands::agents(&args, &mut out, &mut err),
         "build" => commands::build(&args, &mut out, &mut err),
+        "catalogue-publish" => match cancel_on_signals() {
+            Ok(cancel) => prio_cli::catalogue_publisher::run(&args, &mut out, cancel),
+            Err(message) => Err(message),
+        },
         "index-worker" => match cancel_on_signals() {
             Ok(cancel) => prio_cli::index_worker::run(&args, &mut out, cancel),
             Err(message) => Err(message),

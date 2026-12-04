@@ -1,6 +1,6 @@
 # The host interface
 
-Interface version 0.0.4, protocol version 1. This document is normative for the
+Interface version 0.0.5, protocol version 1. This document is normative for the
 boundary between a compiled Prio program and its host. The single definition
 of the function list is `crates/prio-rt/src/api.rs`; this document describes
 it.
@@ -28,7 +28,7 @@ line of JSON. The program speaks first.
 
 | From | Message | Reply |
 | --- | --- | --- |
-| program | `{"op":"hello","protocol":1,"build":KEY,"interface":"0.0.4"}` | The input, or a refusal |
+| program | `{"op":"hello","protocol":1,"build":KEY,"interface":"0.0.5"}` | The input, or a refusal |
 | program | `{"op":"call","fn":NAME,"args":[…]}` | A result |
 | program | `{"op":"print","text":TEXT}` | none |
 | program | `{"op":"finish","ok":true,"values":[…]}` | none |
@@ -468,8 +468,8 @@ stores for data that must be isolated from different index readers.
 
 #### Retained Index reads and reconciliation
 
-The compatibility aliases `0.0.3`, `0.0.2` and `0.2` remain accepted.
-The current retained interface is `0.0.4` over wire protocol `1`.
+The compatibility versions `0.0.4`, `0.0.3`, `0.0.2` and `0.2` remain accepted.
+The current retained interface is `0.0.5` over wire protocol `1`.
 
 | Function | Capability | Result |
 | --- | --- | --- |
@@ -478,6 +478,7 @@ The current retained interface is `0.0.4` over wire protocol `1`.
 | `index.resolve(selector [, page])` | `index.query:<scope>` | Checked record or schema candidates and `missing`, `unique` or `ambiguous` status. |
 | `index.status(filter [, page])` | `index.query:<scope>` | Published terminal scan summaries with opaque attempt IDs. |
 | `index.get(ref, options)` | `index.query:<scope>`, plus `index.history:<scope>` for an explicit revision | Metadata with optional retained payload, or `nil` when absent in the authorized source. |
+| `index.payload(ref, options)` | `index.query:<scope>` and `index.history:<scope>` | One byte-bounded part of an exact retained revision and an optional continuation. |
 | `index.history(ref [, page])` | `index.history:<scope>` | Retained content revisions in descending sequence. |
 | `index.provenance(ref [, page])` | `index.history:<scope>` | Retained acquisition evidence in descending publication and evidence order. |
 | `index.related(ref, spec [, page])` | `index.query:<scope>` | Incident assertions or bounded traversal in the source. |
@@ -564,6 +565,32 @@ work uses `prio index-worker` and a separate operator-provisioned grant.
 With shared policy enabled, filesystem and forge acquisition use this
 worker path. A checked author can still apply an explicitly pinned document
 under its own operator-granted authority.
+
+##### Continuing a retained payload
+
+Call `index.payload` with a resource reference (`index_id` and `resource_id`)
+and options containing `scope` and a positive `revision`. `limit` is a byte
+budget from 4 to 65,536 and defaults to 65,536. The first call leaves out
+`cursor`. Each call returns `ref`, `revision`, `content_state`, `bytes`,
+`offset`, `text` and `next`. For retained text, `bytes` is the total UTF-8 byte
+length and `offset` is the zero-based byte position of this part. Parts
+contain whole UTF-8 scalar values and advance without overlap. Concatenate
+`text` in offset order. A final part has no `next`.
+
+To continue, pass `next` as `cursor` with the same reference, scope, revision
+and effective limit. The host checks both grants and the effective policy
+again and reads one PostgreSQL snapshot per call. The continuation is
+bound to the authenticated database role, checked program, serving epoch,
+effective policy, disclosed payload identity and exact revision. An ordinary
+source update allows the retained revision to continue. Changes to its
+disclosure context, policy, identity or serving epoch make the cursor stale.
+Retention policy can expire the payload during a continuation.
+
+An absent or out-of-scope revision returns `nil` on an initial request.
+A known `metadata-only` or `expired` revision reports that state and its
+available byte count with no `text` or `next`. A continuation for unavailable
+or changed retained content returns `index.stale_cursor`. Missing grants
+return capability or policy denial.
 
 #### Legacy scan and read behavior
 
@@ -993,6 +1020,7 @@ a host refuses a program built for another version rather than guess.
 | 0.0.2 | `github.tree` and the baseline persistent `index.*` API. |
 | 0.0.3 | Scoped retained Index queries, named reconciliation requests and `git.observe`. |
 | 0.0.4 | Scoped attempt status, acquisition timestamps, entity-aware relationships and authoritative shared read policy. |
+| 0.0.5 | Pinned retained payload continuation reads. |
 
 The interface version is independent of the document format, wire protocol,
 index schema and project milestones. See the [version map](../README.md#current-state).

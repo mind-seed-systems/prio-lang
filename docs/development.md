@@ -25,6 +25,12 @@ profile that allows it.
 where the static C library is not on the linker's default path,
 `PRIO_STATIC_LIBC` pointing at its directory. The development shell sets both.
 
+Tests put generated fixture data in `target/prio-tests` by default. Set
+`PRIO_TEST_SCRATCH` to an absolute, dedicated directory on another filesystem
+when that volume cannot hold the fixtures. `CARGO_TARGET_DIR` and
+`PRIO_CACHE_DIR` can place Cargo output and the compiled guest runtime there
+as well. The test scratch root carries synthetic data only.
+
 ## Checks
 
 ```sh
