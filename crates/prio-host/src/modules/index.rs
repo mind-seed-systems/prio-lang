@@ -640,8 +640,8 @@ impl Module for Index {
             "index.scan" | "index.reconcile" => self.scan(function, args, context, None),
             "index.apply" => self.apply(context),
             "index.rebuild" => self.rebuild(args, context),
-            "index.get" | "index.query" | "index.history" | "index.provenance"
-            | "index.related" | "index.resolve" | "index.status" => {
+            "index.get" | "index.payload" | "index.query" | "index.history"
+            | "index.provenance" | "index.related" | "index.resolve" | "index.status" => {
                 let request = query::Request::parse(function, args, context)?;
                 if self.retained_session.as_ref().is_some_and(Session::is_lost) {
                     self.retained_session = None;

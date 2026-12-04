@@ -8,6 +8,8 @@
 mod evidence;
 #[path = "index/maintenance.rs"]
 mod maintenance;
+#[path = "index/payload.rs"]
+mod payload;
 mod support;
 
 use std::os::unix::fs::PermissionsExt;

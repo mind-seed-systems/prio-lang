@@ -12,6 +12,8 @@ use crate::error::{HostError, arg_record};
 use crate::modules::Context;
 use crate::modules::db::{Failure, Session};
 
+mod payload;
+
 const MAX_PAGE: i64 = 100;
 const MAX_PAYLOAD_BYTES: usize = 64 * 1024;
 const MAX_LOCATOR_BYTES: usize = 4096;
@@ -273,6 +275,17 @@ impl<'a> Cursor<'a> {
         criteria: &Json,
         context: &Context<'_>,
     ) -> Result<Self, HostError> {
+        Self::bind_at(view, scope, operation, criteria, context, view.generation)
+    }
+
+    fn bind_at(
+        view: &'a View,
+        scope: &Scope<'_>,
+        operation: &str,
+        criteria: &Json,
+        context: &Context<'_>,
+        generation: Option<i64>,
+    ) -> Result<Self, HostError> {
         let document = context
             .document
             .and_then(std::path::Path::to_str)
@@ -287,7 +300,7 @@ impl<'a> Cursor<'a> {
             view.index.to_string(),
             view.epoch.to_string(),
             view.source.to_string(),
-            view.generation,
+            generation,
             view.policy_mode.to_string(),
             view.reader_policy.map(|revision| revision.to_string()),
             scope.requested,
@@ -803,6 +816,7 @@ pub(crate) struct Request<'a> {
 
 enum Operation<'a> {
     Get(related::Root, Option<i64>, bool),
+    Payload(payload::Request<'a>),
     Query(Filter<'a>, Page<'a>),
     Search(Filter<'a>, &'a str, Page<'a>),
     Resolve(&'a str, String, Page<'a>),
@@ -893,6 +907,19 @@ impl<'a> Request<'a> {
                     Operation::Get(target, revision, flag(options, "payload")?),
                 )
             }
+            payload::CALL => {
+                let reference =
+                    Reference::parse(record(args, 0, call, &["index_id", "resource_id"])?)?;
+                let options = record(args, 1, call, &["scope", "revision", "limit", "cursor"])?;
+                let scope = Scope::authorize(options, "index.query", context)?;
+                context
+                    .authority
+                    .require("index.history", Some(scope.requested))?;
+                (
+                    scope,
+                    Operation::Payload(payload::Request::parse(reference, options)?),
+                )
+            }
             "index.related" => {
                 let root = record(args, 0, call, &["index_id", "resource_id", "entity_id"])?;
                 let root = related::Root {
@@ -979,8 +1006,11 @@ impl<'a> Request<'a> {
                     .isolation_level(IsolationLevel::RepeatableRead)
                     .start()?;
                 let history_only = matches!(&self.operation, Operation::Evidence(..));
-                let requested_history =
-                    history_only || matches!(&self.operation, Operation::Get(_, Some(_), _));
+                let requested_history = history_only
+                    || matches!(
+                        &self.operation,
+                        Operation::Get(_, Some(_), _) | Operation::Payload(_)
+                    );
                 let view = View::open(
                     &mut db,
                     &self.scope,
@@ -993,6 +1023,10 @@ impl<'a> Request<'a> {
                         get(&mut db, &view, reference, revision, payload)?
                     }
                     (Operation::Get(..), None) => Json::Null,
+                    (Operation::Payload(request), Some(view)) => {
+                        request.read(&mut db, &view, &self.scope, context)?
+                    }
+                    (Operation::Payload(request), None) => request.absent()?,
                     (Operation::Query(filter, page), Some(view)) => {
                         let cursor =
                             Cursor::bind(&view, &self.scope, call, &filter.criteria(), context)?;
