@@ -152,13 +152,11 @@ contain opaque keys and no physical locator field.
 
 ### Acquisition, publication and recovery
 
-Register declarations and overrides using checked Index application. A
-separately scoped publisher owns each `ObservationBatch` record and needs an
-explicit `index.write` grant for its checked document. Schema validation
-checks shape. The operator authorizes that owner and reviews the source's
-acquisition grants and report handling. A publisher cannot establish an
-issuer by adding a string to its batch. Publish the evidence from one source
-in its own scope, since a grant can disclose the whole retained resource.
+Register declarations and overrides using checked Index application. An
+operator may also authorize a manually authored `ObservationBatch` through
+its own checked document and `index.write` grant. Automated acquisition uses
+a separately provisioned publisher scope. The authorized source supplies the
+issuer; batch data carries no issuer field.
 
 `capture-git` reads the authorized project declaration and verifies that the
 selected project has the requested checkout. It separately requires
@@ -167,7 +165,8 @@ The result is a checked batch to give to the approved publisher. Capture
 performs no publication. The GitHub bridge reads connector evidence that
 was already acquired with the corresponding GitHub grant. Filesystem,
 host, storage and session publishers supply checked batches under their own
-source authority. The catalogue query never probes a host, opens a checkout
+source authority. See the [operator acquisition bindings](catalogue-acquisition.md).
+The catalogue query never probes a host, opens a checkout
 or invokes a session.
 
 A source publisher preserves its last verified rows when acquisition fails
@@ -176,10 +175,64 @@ check time while preserving original values and timestamps. Apply the
 completed checked record atomically and replay the same record after an
 uncertain acknowledgement. Keep each source's publication owner stable.
 Authored declarations and overrides remain independent of observations.
-Watcher hints for ordinary working-tree changes can trigger a new scoped
-Git capture even when HEAD and Git metadata do not change. The reconciler
-handles missed hints through a scheduled revisit and captures again after
-an unavailable scope returns.
+### Run an operator publisher
+
+`prio catalogue-publish definition.json --config host.toml --worker principal`
+runs one due or dirty worker claim. A definition is a bounded JSON document
+with `namespace`, `source` and exactly one `acquire` binding. The worker
+publishes to `namespace/catalogue:<source>`. Provision its canonical
+definition path and SHA-256, authenticated database login, the exact
+independent acquisition grant and the finite worker budgets in
+`prio_index.worker_grant`. Use the reserved Index connection and worker
+publisher role. An acquisition binding cannot use wildcard authority.
+
+For Git, an example `acquire` record is:
+
+```json
+{
+  "kind": "git",
+  "project": "local:survey",
+  "checkout": "beech-review",
+  "checkout_kind": "linked",
+  "binding_sha256": "1111111111111111111111111111111111111111111111111111111111111111",
+  "max_age_seconds": 300
+}
+```
+
+The host configuration supplies the checkout paths, executable and runtime
+files. Obtain their pin with
+`prio catalogue-publish --config host.toml --git-binding-sha256 beech-review`,
+put it in `binding_sha256` and authorize the completed definition's digest.
+The publisher checks the physical pin and `git.read:beech-review` before
+opening the checkout. Capture uses the confined Git observer. Use the [acquisition binding reference](catalogue-acquisition.md)
+for host, storage and session definitions. Use one scope per independent
+source so a reader can select exactly the evidence it is granted.
+
+With `--watch`, the same worker starts with a sweep and uses the configured
+schedule for all sources. Git additionally subscribes to the approved
+working tree and selected metadata, including shared refs that affect the
+selected checkout. Sibling working trees stay outside its subscriptions. An ordinary nested tracked edit
+invalidates the source even when HEAD and the Git index are unchanged. A
+unavailable checkout preserves the last verified observations and is retried
+on the durable schedule. Reattachment requests a catch-up capture after the
+new subscription is in place. `--hint` enqueues one coalesced wakeup under
+the exact grant. It performs no acquisition.
+
+Each atomic publication returns an Index reference and supplying revision
+for the persisted `ObservationBatch`. Pass that reference and scope to the
+`observed` entry. The worker commits the receipt with the evidence and can
+replay the receipt after a lost acknowledgement without acquiring again.
+An unavailable acquisition retains earlier values and their observation
+and expiry times. An observed availability change gets its own timestamps.
+The publisher checks ownership, subject and authorization before reading a
+source, then rechecks the grant before commit. Authored declarations and
+overrides use separate scopes and never enter the publisher's write path.
+
+A publisher's source binds to its logical observation subject. A reviewed
+change to its refresh settings or the physical binding can be re-pinned by the
+operator while retaining the same subject. A different project or subject
+requires its own scope. The external source operator is responsible for
+approving any physical checkout rebind as continuity of the same subject.
 
 For migration, first map authored declarations and stable IDs, then persist
 host and development evidence in independent scopes. Compare alias

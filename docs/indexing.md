@@ -176,6 +176,24 @@ ordered by their PostgreSQL row lock. Read pages use the policy and retained
 view from the same snapshot. A change to an unrelated grant leaves an
 otherwise valid cursor usable.
 
+### Provision a catalogue worker
+
+Configure each source in its own pinned `catalogue-publish` definition.
+The worker grant covers one `namespace/catalogue:<source>` and one exact
+acquisition capability. The publisher role selects its worker grant, queue,
+migration ledger and readiness rows. It updates its worker queue and can
+execute `prio_index.worker_policy_fence`. The reserved Index connection
+also has the retained publisher privileges for `instance`, `publication`,
+`source`, `root`, `resource`, `location`, `payload`, `revision`, `acquisition`,
+`resource_current` and `catalogue_receipt`. The publisher uses that connection
+for its source transaction and never lends it to a guest.
+
+Catalogue publishers commit one private `ObservationBatch` and its request
+receipt through the retained Index ledger. Use the resulting explicit scope
+and stable record reference in the native catalogue. Migration 10 adds the
+publisher source type and receipts. See the [publisher contract](spec/project-catalogue.md#run-an-operator-publisher)
+for the definition, lifecycle and recovery rules.
+
 ### Retain and rebuild under the operator role
 
 Provision the exact authenticated operator role and its current OID in

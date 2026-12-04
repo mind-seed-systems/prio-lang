@@ -1,5 +1,6 @@
 //! The `prio` command and the build pipeline behind it.
 
+pub mod catalogue_publisher;
 pub mod commands;
 pub mod driver;
 pub mod index_admin;

@@ -16,6 +16,10 @@ pub mod policy;
 pub mod sandbox;
 pub mod schema;
 
+#[cfg(test)]
+#[path = "../tests/support/scratch.rs"]
+mod test_scratch;
+
 pub use config::{ConnectionConfig, HostConfig};
 pub use effects::{EffectRecord, EffectState, FileLedger, Ledger, MemoryLedger};
 pub use error::HostError;

@@ -43,9 +43,7 @@ fn reopen(path: &Path) {
 /// A directory of the test's own under the workspace's `target/`, empty,
 /// with every symbolic link resolved.
 fn scratch(name: &str) -> PathBuf {
-    let dir = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../target/prio-tests/index")
-        .join(name);
+    let dir = support::scratch_root().join("index").join(name);
     reopen(&dir);
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
@@ -1679,16 +1677,16 @@ fn the_tables_are_made_by_their_migrations_and_a_newer_index_is_left_alone() {
     assert_eq!(
         fixture.sql("select set_name, version, name from prio_migrations order by version"),
         "prio_index|1|the tables of the index\nprio_index|2|retained index identities and evidence\nprio_index|3|publish and import retained evidence
-prio_index|4|durable reconciliation requests\nprio_index|5|scoped projection publication\nprio_index|6|operator policy and durable worker queues\nprio_index|7|bounded staged reconciliation\nprio_index|8|retained projection and payload maintenance\nprio_index|9|revision-bound entities and references"
+prio_index|4|durable reconciliation requests\nprio_index|5|scoped projection publication\nprio_index|6|operator policy and durable worker queues\nprio_index|7|bounded staged reconciliation\nprio_index|8|retained projection and payload maintenance\nprio_index|9|revision-bound entities and references\nprio_index|10|durable catalogue observation publishers"
     );
     // A new session finds them made.
     let mut again = fixture.run(json!([]), json!([]), &fixture.grants("."));
     assert_eq!(again.ok("index.records", json!([])), json!([]));
-    assert_eq!(fixture.sql("select count(*) from prio_migrations"), "9");
+    assert_eq!(fixture.sql("select count(*) from prio_migrations"), "10");
     // An index that a newer host set up may hold what this one does not
     // know.
     fixture.sql(
-        "insert into prio_migrations (set_name, version, name, checksum) values ('prio_index', 10, 'later', 'x')",
+        "insert into prio_migrations (set_name, version, name, checksum) values ('prio_index', 11, 'later', 'x')",
     );
     let mut scoped = fixture.run(
         json!([]),
@@ -2434,6 +2432,141 @@ fn self_index_retains_public_source_after_the_snapshot_goes_offline() {
     eprintln!(
         "{} selected public Prio files, scan and offline sample readback {} ms",
         result["seen"],
+        started.elapsed().as_millis()
+    );
+}
+
+#[test]
+#[ignore = "qualifies independent sources and measures PostgreSQL backup and recovery at a stated synthetic scale"]
+fn qualify_shared_reconciliation_and_recovery() {
+    let Some(pg) = support::server() else { return };
+    let fixture = Fixture::new(pg, "index_shared_qualified");
+    let sources = ["north", "east", "south", "west"];
+    let per_source = 1_000;
+    for name in sources {
+        let root = fixture.dir.join(name);
+        for number in 0..per_source {
+            let path = format!("section-{}/document-{number}.txt", number % 20);
+            let text = format!(
+                "{name} item {number}: {}\n",
+                "catalogue evidence ".repeat(12)
+            );
+            write(&root, &path, text);
+        }
+    }
+    // Bootstrap before measuring convergence of four independent sources.
+    let mut setup = fixture.run(json!([]), json!([]), &fixture.grants("."));
+    assert_eq!(setup.ok("index.sources", json!([])), json!([]));
+    let acquire = |retry: bool| {
+        let gate = Barrier::new(sources.len());
+        let started = Instant::now();
+        std::thread::scope(|scope| {
+            let mut workers = Vec::new();
+            for name in sources {
+                let fixture = &fixture;
+                let gate = &gate;
+                workers.push(scope.spawn(move || {
+                    let mut writer = fixture.run(
+                        json!([declaration(name, name, json!({}))]),
+                        json!([]),
+                        &fixture.grants(name),
+                    );
+                    gate.wait();
+                    let request = if retry { "again" } else { "first" };
+                    let result = writer.ok("index.reconcile", json!([name, request]));
+                    assert_eq!(result["status"], "complete");
+                    assert_eq!(
+                        result[if retry { "unchanged" } else { "added" }],
+                        per_source
+                    );
+                    result
+                }));
+            }
+            for worker in workers {
+                worker.join().unwrap();
+            }
+        });
+        started.elapsed()
+    };
+    let first = acquire(false);
+    let repeat = acquire(true);
+    let scope = "test.notes/east";
+    let spec = json!({"scope":scope,"mode":"full-text","text":"catalogue evidence"});
+    let grants = [
+        format!("index.query:{scope}"),
+        format!("index.history:{scope}"),
+    ];
+    let mut reader = fixture.run(json!([]), json!([]), &grants);
+    let proof = reader.ok("index.query", json!([spec,{"limit":1}]));
+    let reference = &proof["items"][0]["ref"];
+    let original = reader.ok(
+        "index.get",
+        json!([reference,{"scope":scope,"revision":1,"payload":true}]),
+    );
+
+    let restored = Fixture::new(pg, "index_shared_qualified_restored");
+    let archive = restored.dir.join("index.dump");
+    let pg_tool = |program: &str| {
+        let mut command = std::process::Command::new(program);
+        for (name, _) in std::env::vars_os() {
+            if name.to_string_lossy().starts_with("PG") {
+                command.env_remove(name);
+            }
+        }
+        command
+    };
+    let started = Instant::now();
+    let dump = pg_tool("pg_dump")
+        .args(["--format=custom", "--dbname", &fixture.url, "--file"])
+        .arg(&archive)
+        .output()
+        .unwrap();
+    assert!(
+        dump.status.success(),
+        "{}",
+        String::from_utf8_lossy(&dump.stderr)
+    );
+    let backup = started.elapsed();
+    let started = Instant::now();
+    let load = pg_tool("pg_restore")
+        .args(["--exit-on-error", "--dbname", &restored.url])
+        .arg(&archive)
+        .output()
+        .unwrap();
+    assert!(
+        load.status.success(),
+        "{}",
+        String::from_utf8_lossy(&load.stderr)
+    );
+    restored.sql("update prio_index.instance set serving_epoch=gen_random_uuid()");
+    let mut recovered = restored.run_of(
+        &fixture.document,
+        "test.notes",
+        json!([]),
+        json!([]),
+        &grants,
+    );
+    let result = recovered.ok(
+        "index.get",
+        json!([reference,{"scope":scope,"revision":1,"payload":true}]),
+    );
+    assert_eq!(result, original);
+    assert_ne!(
+        recovered.ok("index.query", json!([spec,{"limit":1}]))["next"],
+        proof["next"]
+    );
+    assert_eq!(
+        restored.sql("select count(*) from prio_index.documents"),
+        (sources.len() * per_source).to_string()
+    );
+    eprintln!(
+        "PostgreSQL 17, {} parallel workers / {} files: cold {} ms, unchanged {} ms, dump {} ms / {} bytes, restore and verified readback {} ms",
+        sources.len(),
+        sources.len() * per_source,
+        first.as_millis(),
+        repeat.as_millis(),
+        backup.as_millis(),
+        std::fs::metadata(archive).unwrap().len(),
         started.elapsed().as_millis()
     );
 }

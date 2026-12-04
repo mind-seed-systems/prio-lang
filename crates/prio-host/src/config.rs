@@ -831,8 +831,8 @@ common_dir = "/example/source/.git"
     /// A document under the workspace's `target/`, in a directory of the
     /// test's own. Returns its path with links resolved.
     fn document(test: &str, name: &str, text: &str) -> PathBuf {
-        let directory = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../target/prio-tests/config")
+        let directory = crate::test_scratch::scratch_root()
+            .join("config")
             .join(test);
         std::fs::create_dir_all(&directory).unwrap();
         let path = directory.join(name);

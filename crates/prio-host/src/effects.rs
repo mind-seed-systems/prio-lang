@@ -621,9 +621,7 @@ mod tests {
     /// A directory for one test, under the workspace's `target/`: the user's
     /// own and nobody else's to write in, whatever the umask is.
     fn scratch(name: &str) -> PathBuf {
-        let directory = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../target/prio-tests")
-            .join(format!("ledger-{name}"));
+        let directory = crate::test_scratch::scratch_root().join(format!("ledger-{name}"));
         let _ = std::fs::remove_dir_all(&directory);
         std::fs::create_dir_all(&directory).expect("a scratch directory");
         set_mode(&directory, 0o700);

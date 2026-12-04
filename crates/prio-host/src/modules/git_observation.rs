@@ -6,7 +6,7 @@ use std::os::fd::{AsRawFd, OwnedFd};
 use std::path::{Component, Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::Ordering;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use command_fds::{CommandFdExt, FdMapping};
 use rustix::fs::{FileType, Mode, OFlags, Stat, fstat, open, openat};
@@ -60,6 +60,34 @@ impl GitObservation {
     }
 }
 
+/// Approved descriptors for hint collection. They do not attest checkout
+/// state; the confined inspector always opens and checks the binding again.
+pub(crate) struct GitWatchRoots {
+    pub(crate) checkout: OwnedFd,
+    pub(crate) local: Option<OwnedFd>,
+    pub(crate) common: OwnedFd,
+    pub(crate) refs: OwnedFd,
+    pub(crate) info: Option<OwnedFd>,
+    pub(crate) objects: OwnedFd,
+    pub(crate) object_info: OwnedFd,
+}
+
+/// The caller checks the exact Git capability before opening any descriptors.
+pub(crate) fn watch_roots(checkout: &GitCheckout) -> Result<GitWatchRoots, HostError> {
+    let pinned = PinnedCheckout::open(checkout)?;
+    let info = open_child(&pinned.common_dir, "info", FileType::Directory)?;
+    let object_info = required_child(&pinned.objects, "info", FileType::Directory)?;
+    Ok(GitWatchRoots {
+        checkout: pinned.checkout,
+        local: pinned.linked.then_some(pinned.git_dir),
+        common: pinned.common_dir,
+        refs: pinned.refs,
+        info,
+        objects: pinned.objects,
+        object_info,
+    })
+}
+
 impl Module for GitObservation {
     fn namespaces(&self) -> &'static [&'static str] {
         &["git"]
@@ -75,6 +103,18 @@ impl Module for GitObservation {
             return Err(unavailable());
         }
         let binding = arg_str(args, 0, OPERATION)?;
+        self.observe(binding, context, None)
+            .map(|report| vec![report])
+    }
+}
+
+impl GitObservation {
+    pub(crate) fn observe(
+        &self,
+        binding: &str,
+        context: &Context<'_>,
+        deadline: Option<Instant>,
+    ) -> Result<Json, HostError> {
         if !valid_binding(binding) {
             return Err(bad_argument(OPERATION, 0, "a host Git checkout identifier"));
         }
@@ -85,7 +125,7 @@ impl Module for GitObservation {
         let checkout = self.checkouts.get(binding).ok_or_else(unavailable)?;
         let started_at = now();
         let pinned = PinnedCheckout::open(checkout)?;
-        let preferences = self.preferences(&pinned, context)?;
+        let preferences = self.preferences(&pinned, context, deadline)?;
         let (config, variables) = preferences.status_config();
         let mut command = self.command()?;
         pinned.bind(&mut command)?;
@@ -117,7 +157,7 @@ impl Module for GitObservation {
             "--no-renames",
             "-z",
         ]);
-        let output = run(command, Some(config.into_bytes()), context)?;
+        let output = run(command, Some(config.into_bytes()), context, deadline)?;
         pinned.verify(checkout)?;
         let mut report = report(&output, pinned.branch.as_deref())?;
         report["checkout_id"] = json!(binding);
@@ -129,7 +169,7 @@ impl Module for GitObservation {
         } else {
             "linked"
         });
-        Ok(vec![report])
+        Ok(report)
     }
 }
 
@@ -513,6 +553,7 @@ impl GitObservation {
         &self,
         pinned: &PinnedCheckout,
         context: &Context<'_>,
+        deadline: Option<Instant>,
     ) -> Result<Preferences, HostError> {
         let metadata = fstat(&pinned.config).map_err(|_| unavailable())?;
         if metadata.st_size > MAX_CONFIG as i64 {
@@ -536,7 +577,7 @@ impl GitObservation {
             "--null",
             "--list",
         ]);
-        Preferences::parse(&run(command, None, context)?)
+        Preferences::parse(&run(command, None, context, deadline)?)
     }
 }
 
@@ -544,14 +585,31 @@ fn run(
     command: Command,
     input: Option<Vec<u8>>,
     context: &Context<'_>,
+    deadline: Option<Instant>,
 ) -> Result<Vec<u8>, HostError> {
     let cancelled = || context.cancel.load(Ordering::Relaxed);
     if cancelled() {
         return Err(HostError::new("cancelled", "the run was cancelled"));
     }
-    let (ended, _) = run_process(command, input, TIMEOUT);
+    let now = Instant::now();
+    let timeout = deadline.map_or(TIMEOUT, |deadline| {
+        deadline.saturating_duration_since(now).min(TIMEOUT)
+    });
+    if timeout.is_zero() {
+        return Err(HostError::new(
+            "index.budget",
+            "Git observation exhausted the worker time budget",
+        ));
+    }
+    let (ended, _) = run_process(command, input, timeout);
     if cancelled() {
         return Err(HostError::new("cancelled", "the run was cancelled"));
+    }
+    if deadline.is_some_and(|deadline| Instant::now() >= deadline) {
+        return Err(HostError::new(
+            "index.budget",
+            "Git observation exhausted the worker time budget",
+        ));
     }
     match ended {
         Ended::Exited {
@@ -933,6 +991,111 @@ mod tests {
                 .kind,
             "git.unavailable"
         );
+    }
+
+    #[test]
+    fn worktree_hints_follow_nested_edits_and_recover_a_replaced_subscription() {
+        use crate::index::watch;
+
+        let fixture = Fixture::new();
+        let primary = fixture.0.join("project");
+        let linked = fixture.0.join("review");
+        fs::create_dir_all(primary.join("nested/.hg")).unwrap();
+        fixture.git(&primary, &["init", "--initial-branch=main", "--template="]);
+        fs::write(primary.join("nested/document"), "first\n").unwrap();
+        fs::write(primary.join("nested/.hg/ordinary"), "tracked by Git\n").unwrap();
+        fixture.git(&primary, &["add", "--", "nested"]);
+        fixture.git(
+            &primary,
+            &[
+                "-c",
+                "user.name=Fixture",
+                "-c",
+                "user.email=fixture@example.test",
+                "commit",
+                "-m",
+                "initial",
+            ],
+        );
+        fixture.git(
+            &primary,
+            &["worktree", "add", "-b", "review", linked.to_str().unwrap()],
+        );
+        let meta = primary.join(".git");
+        let primary_binding = GitCheckout {
+            path: primary.clone(),
+            git_dir: meta.clone(),
+            common_dir: meta.clone(),
+        };
+        let linked_binding = GitCheckout {
+            path: linked.clone(),
+            git_dir: meta.join("worktrees/review"),
+            common_dir: meta.clone(),
+        };
+        let cancel = AtomicBool::new(false);
+        let subscribe = |checkout| watch::git(watch_roots(checkout).unwrap(), &cancel).unwrap();
+        let main_watch = subscribe(&primary_binding);
+        let review_watch = subscribe(&linked_binding);
+        let metadata = [
+            meta.join("HEAD"),
+            meta.join("index"),
+            linked_binding.git_dir.join("HEAD"),
+            linked_binding.git_dir.join("index"),
+        ];
+        let before = metadata.each_ref().map(|path| fs::read(path).unwrap());
+
+        fs::write(linked.join("nested/document"), "updated independently\n").unwrap();
+        let hint = watch::wait(Some(&review_watch), 2, &cancel);
+        assert!(
+            hint.dirty && !hint.topology,
+            "a tracked edit must invalidate the linked checkout"
+        );
+        assert!(
+            !watch::pending(&main_watch),
+            "a sibling checkout edit must not wake the primary"
+        );
+        fs::write(
+            primary.join("nested/.hg/ordinary"),
+            "still a normal tracked file\n",
+        )
+        .unwrap();
+        let hint = watch::wait(Some(&main_watch), 2, &cancel);
+        assert!(
+            hint.dirty && !hint.topology,
+            "Git can track names the file index skips"
+        );
+        assert_eq!(
+            before,
+            metadata.each_ref().map(|path| fs::read(path).unwrap())
+        );
+
+        fs::create_dir(primary.join("nested/new")).unwrap();
+        assert!(watch::wait(Some(&main_watch), 2, &cancel).topology);
+        let main_watch = subscribe(&primary_binding);
+        fs::write(primary.join("nested/new/new-file"), "new nested content\n").unwrap();
+        let hint = watch::wait(Some(&main_watch), 2, &cancel);
+        assert!(
+            hint.dirty && !hint.topology,
+            "the renewed watch covers new directories"
+        );
+
+        // Ordinary ref updates are shared by both selected worktrees. A
+        // move of the linked root then invalidates only its topology.
+        fixture.git(&primary, &["update-ref", "refs/heads/another", "HEAD"]);
+        assert!(watch::wait(Some(&main_watch), 2, &cancel).dirty);
+        assert!(watch::wait(Some(&review_watch), 2, &cancel).dirty);
+        let temporarily_missing = fixture.0.join("temporarily-missing");
+        fs::rename(&linked, &temporarily_missing).unwrap();
+        assert!(watch::wait(Some(&review_watch), 2, &cancel).topology);
+        assert!(watch_roots(&linked_binding).is_err());
+        fs::rename(&temporarily_missing, &linked).unwrap();
+        let review_watch = subscribe(&linked_binding);
+        fs::write(
+            linked.join("nested/document"),
+            "edited after reattachment\n",
+        )
+        .unwrap();
+        assert!(watch::wait(Some(&review_watch), 2, &cancel).dirty);
     }
 
     #[test]

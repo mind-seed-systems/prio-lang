@@ -18,6 +18,7 @@ use rustix::io::Errno;
 use super::{glob::Filter, scan_fs, worker};
 use crate::config::ConnectionConfig;
 use crate::error::HostError;
+use crate::modules::git_observation::GitWatchRoots;
 
 const MAX_DIRECTORIES: usize = 8_192;
 const MAX_EVENTS_PER_DRAIN: usize = 4_096;
@@ -25,8 +26,43 @@ const CANCEL_POLL: Duration = Duration::from_secs(1);
 
 pub struct Watch {
     fd: OwnedFd,
-    directories: BTreeMap<i32, String>,
+    directories: BTreeMap<i32, Directory>,
     filter: Filter,
+}
+
+#[derive(Clone, Copy)]
+enum Events {
+    Index,
+    Worktree,
+    Refs,
+    Names(&'static [&'static str]),
+}
+
+impl Events {
+    fn ignores(self, name: &[u8]) -> bool {
+        match self {
+            Self::Index => scan_fs::SKIPPED_DIRECTORIES
+                .iter()
+                .any(|skip| name == skip.as_bytes()),
+            Self::Names(names) => !names.iter().any(|entry| name == entry.as_bytes()),
+            Self::Worktree | Self::Refs => false,
+        }
+    }
+
+    fn descends(self, name: &[u8]) -> bool {
+        match self {
+            Self::Index => !self.ignores(name),
+            Self::Worktree => name != b".git",
+            Self::Refs => true,
+            Self::Names(_) => false,
+        }
+    }
+}
+
+struct Directory {
+    relative: String,
+    events: Events,
+    root: bool,
 }
 
 #[derive(Default)]
@@ -65,15 +101,80 @@ pub fn subscribe_selected(
         })?;
     Ok(scan_fs::open_root(&base, root)
         .ok()
-        .and_then(|directory| open(directory, filter.clone(), cancel).ok()))
+        .and_then(|directory| open(vec![(directory, Events::Index)], filter.clone(), cancel).ok()))
 }
 
-fn open(root: OwnedFd, filter: Filter, cancel: &AtomicBool) -> rustix::io::Result<Watch> {
+/// Monitor the approved working tree and the subset of repository metadata
+/// that affects Git status. A schedule still handles lost subscriptions.
+pub(crate) fn git(roots: GitWatchRoots, cancel: &AtomicBool) -> Option<Watch> {
+    // These are directory watches so replacing a tracked metadata file by
+    // rename still invalidates. Do not follow the object or sibling trees.
+    let local = roots.local.is_some();
+    let common = if local {
+        Events::Names(&[
+            "config",
+            "packed-refs",
+            "shallow",
+            "refs",
+            "info",
+            "objects",
+        ])
+    } else {
+        Events::Names(&[
+            "HEAD",
+            "index",
+            "config",
+            "packed-refs",
+            "shallow",
+            "refs",
+            "info",
+            "objects",
+        ])
+    };
+    let mut directories = vec![
+        (roots.checkout, Events::Worktree),
+        (roots.refs, Events::Refs),
+        (roots.objects, Events::Names(&["info"])),
+        (
+            roots.object_info,
+            Events::Names(&["alternates", "http-alternates"]),
+        ),
+        (roots.common, common),
+    ];
+    if let Some(local) = roots.local {
+        directories.push((
+            local,
+            Events::Names(&["HEAD", "index", "commondir", "gitdir"]),
+        ));
+    }
+    if let Some(info) = roots.info {
+        directories.push((info, Events::Names(&["exclude", "attributes"])));
+    }
+    open(directories, Filter::default(), cancel).ok()
+}
+
+fn open(
+    roots: Vec<(OwnedFd, Events)>,
+    filter: Filter,
+    cancel: &AtomicBool,
+) -> rustix::io::Result<Watch> {
     let watcher = inotify::init(CreateFlags::CLOEXEC | CreateFlags::NONBLOCK)?;
-    let mut pending = vec![(String::new(), root)];
+    let mut pending: Vec<_> = roots
+        .into_iter()
+        .map(|(fd, events)| {
+            (
+                fd,
+                Directory {
+                    relative: String::new(),
+                    events,
+                    root: true,
+                },
+            )
+        })
+        .collect();
     let mut seen = BTreeSet::new();
     let mut directories = BTreeMap::new();
-    while let Some((relative, directory)) = pending.pop() {
+    while let Some((directory, spec)) = pending.pop() {
         if cancel.load(Ordering::Relaxed) {
             return Err(Errno::INTR);
         }
@@ -95,17 +196,26 @@ fn open(root: OwnedFd, filter: Filter, cancel: &AtomicBool) -> rustix::io::Resul
                 | WatchFlags::DELETE_SELF
                 | WatchFlags::MOVE_SELF,
         )?;
-        directories.insert(descriptor, relative.clone());
-        for entry in Dir::read_from(&directory)? {
+        if matches!(spec.events, Events::Names(_)) {
+            directories.insert(descriptor, spec);
+            continue;
+        }
+        // The Git inspector pins some directories with O_PATH. Reopen this
+        // same inode for enumeration so getdents never receives O_PATH.
+        let entries = openat(
+            &directory,
+            c".",
+            OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+            Mode::empty(),
+        )?;
+        for entry in Dir::new(entries)? {
             if cancel.load(Ordering::Relaxed) {
                 return Err(Errno::INTR);
             }
             let entry = entry?;
             let name = entry.file_name();
             if matches!(name.to_bytes(), b"." | b"..")
-                || scan_fs::SKIPPED_DIRECTORIES
-                    .iter()
-                    .any(|skip| name.to_bytes() == skip.as_bytes())
+                || !spec.events.descends(name.to_bytes())
                 || !matches!(entry.file_type(), FileType::Directory | FileType::Unknown)
             {
                 continue;
@@ -120,13 +230,26 @@ fn open(root: OwnedFd, filter: Filter, cancel: &AtomicBool) -> rustix::io::Resul
                     if seen.len() + pending.len() >= MAX_DIRECTORIES {
                         return Err(Errno::NOSPC);
                     }
-                    let name = name.to_str().map_err(|_| Errno::INVAL)?;
-                    pending.push((join(&relative, name), child));
+                    let relative = match spec.events {
+                        Events::Index => {
+                            join(&spec.relative, name.to_str().map_err(|_| Errno::INVAL)?)
+                        }
+                        _ => String::new(),
+                    };
+                    pending.push((
+                        child,
+                        Directory {
+                            relative,
+                            events: spec.events,
+                            root: false,
+                        },
+                    ));
                 }
                 Err(Errno::NOTDIR | Errno::LOOP) => continue,
                 Err(error) => return Err(error),
             }
         }
+        directories.insert(descriptor, spec);
     }
     Ok(Watch {
         fd: watcher,
@@ -153,37 +276,54 @@ impl Watch {
         for _ in 0..MAX_EVENTS_PER_DRAIN {
             match reader.next() {
                 Ok(event) => {
-                    if event.file_name().is_some_and(|name| {
-                        scan_fs::SKIPPED_DIRECTORIES
-                            .iter()
-                            .any(|skip| name.to_bytes() == skip.as_bytes())
-                    }) {
+                    let directory = self.directories.get(&event.wd());
+                    let name = event.file_name();
+                    let flags = event.events();
+                    if directory
+                        .zip(name)
+                        .is_some_and(|(directory, name)| directory.events.ignores(name.to_bytes()))
+                    {
                         continue;
                     }
-                    let flags = event.events();
-                    let topology = flags.intersects(
-                        ReadFlags::QUEUE_OVERFLOW
-                            | ReadFlags::IGNORED
-                            | ReadFlags::UNMOUNT
-                            | ReadFlags::DELETE_SELF
-                            | ReadFlags::MOVE_SELF,
-                    ) || (flags.contains(ReadFlags::ISDIR)
-                        && flags.intersects(
-                            ReadFlags::CREATE
-                                | ReadFlags::DELETE
-                                | ReadFlags::MOVED_FROM
-                                | ReadFlags::MOVED_TO,
-                        ));
+                    let binding_changed = directory.zip(name).is_some_and(|(directory, name)| {
+                        (matches!(directory.events, Events::Worktree)
+                            && directory.root
+                            && name.to_bytes() == b".git")
+                            || (matches!(directory.events, Events::Names(_))
+                                && matches!(name.to_bytes(), b"commondir" | b"gitdir"))
+                    });
+                    let topology = binding_changed
+                        || flags.intersects(
+                            ReadFlags::QUEUE_OVERFLOW
+                                | ReadFlags::IGNORED
+                                | ReadFlags::UNMOUNT
+                                | ReadFlags::DELETE_SELF
+                                | ReadFlags::MOVE_SELF,
+                        )
+                        || (flags.contains(ReadFlags::ISDIR)
+                            && flags.intersects(
+                                ReadFlags::CREATE
+                                    | ReadFlags::DELETE
+                                    | ReadFlags::MOVED_FROM
+                                    | ReadFlags::MOVED_TO,
+                            ));
                     if topology {
                         result.dirty = true;
                         result.topology = true;
-                    } else if !flags.contains(ReadFlags::ISDIR) {
-                        let path = self
-                            .directories
-                            .get(&event.wd())
-                            .zip(event.file_name().and_then(|name| name.to_str().ok()));
-                        result.dirty |=
-                            path.is_none_or(|(dir, name)| self.filter.selects(&join(dir, name)));
+                    } else if let Some(directory) = directory {
+                        match directory.events {
+                            Events::Index if !flags.contains(ReadFlags::ISDIR) => {
+                                result.dirty |=
+                                    name.and_then(|name| name.to_str().ok()).is_none_or(|name| {
+                                        self.filter.selects(&join(&directory.relative, name))
+                                    });
+                            }
+                            Events::Index => (),
+                            _ => result.dirty = true,
+                        }
+                    } else {
+                        result.dirty = true;
+                        result.topology = true;
                     }
                 }
                 Err(Errno::WOULDBLOCK) => return result,

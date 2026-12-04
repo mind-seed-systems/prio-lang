@@ -19,7 +19,13 @@ pub fn workspace() -> PathBuf {
 
 /// A scratch directory under `target/`, emptied on first use per process.
 pub fn scratch(name: &str) -> PathBuf {
-    let dir = workspace().join("target").join("prio-tests").join(name);
+    let root = std::env::var_os("PRIO_TEST_SCRATCH")
+        .map_or_else(|| workspace().join("target/prio-tests"), PathBuf::from);
+    assert!(
+        root.is_absolute(),
+        "PRIO_TEST_SCRATCH must be an absolute path"
+    );
+    let dir = root.join(name);
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).expect("a scratch directory");
     dir
