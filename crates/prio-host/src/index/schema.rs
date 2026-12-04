@@ -209,6 +209,19 @@ const STEPS: &[(&str, &str)] = &[
         "scoped projection publication",
         include_str!("reextract.sql"),
     ),
+    (
+        "operator policy and durable worker queues",
+        include_str!("worker_policy.sql"),
+    ),
+    ("bounded staged reconciliation", include_str!("staging.sql")),
+    (
+        "retained projection and payload maintenance",
+        include_str!("maintenance.sql"),
+    ),
+    (
+        "revision-bound entities and references",
+        include_str!("relationships.sql"),
+    ),
 ];
 
 /// The steps in the form `db.migrate` reads them.

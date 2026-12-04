@@ -32,6 +32,7 @@ use crate::index::store::{
     self, Application, Declared, DocumentFilter, ExtractFilter, ObservationFilter, RebuildFilter,
     RecordFilter, ScanInput, ScanPlan,
 };
+use crate::index::worker;
 use crate::policy::normalize_path;
 
 /// How many matches `index.search` returns unless it is told.
@@ -111,6 +112,20 @@ fn session<'s>(
             "the index has no session",
         )),
     }
+}
+
+fn scan_session<'s>(
+    slot: &'s mut Option<Session>,
+    connection: &ConnectionConfig,
+    cancel: &Arc<AtomicBool>,
+    ticket: Option<&worker::Ticket>,
+) -> Result<&'s mut Session, HostError> {
+    if ticket.is_none() {
+        return session(slot, connection, cancel);
+    }
+    let mut opened = Session::open(connection)?;
+    worker::enable_writer(&mut opened, cancel)?;
+    Ok(slot.insert(opened))
 }
 
 fn unavailable(message: String) -> HostError {
@@ -247,11 +262,52 @@ fn strings(declaration: &Json, key: &str) -> Vec<String> {
 }
 
 impl Index {
+    /// A trusted worker uses its operator grant, independently of any guest
+    /// contract or CLI grant. The ticket is rechecked in the store.
+    pub fn reconcile_worker(
+        &mut self,
+        ticket: &worker::Ticket,
+        binding: &worker::Binding<'_>,
+        declaration: Json,
+        request: &str,
+        cancel: &Arc<AtomicBool>,
+    ) -> Result<Json, HostError> {
+        ticket.require_binding(binding)?;
+        let manifest =
+            serde_json::json!({"program":{"namespace":binding.namespace}, "indexes":[declaration]});
+        let authority = crate::policy::Authority {
+            requested: ticket.capabilities.clone(),
+            granted: ticket.capabilities.clone(),
+        };
+        let mut context = Context {
+            authority: &authority,
+            manifest: &manifest,
+            run_id: request,
+            out_dir: None,
+            open_transactions: &mut 0,
+            cancel,
+            document: Some(binding.document),
+        };
+        let result = self.scan(
+            "index.reconcile",
+            &[
+                serde_json::json!(binding.source),
+                serde_json::json!(request),
+            ],
+            &mut context,
+            Some(ticket),
+        );
+        // A stopped worker leaves no acquisition session or its temporary stage alive.
+        self.session = None;
+        result
+    }
+
     fn scan(
         &mut self,
         function: &str,
         args: &[Json],
         context: &mut Context<'_>,
+        worker: Option<&worker::Ticket>,
     ) -> Result<Json, HostError> {
         context.authority.require("index.write", None)?;
         let name = arg_str(args, 0, function)?;
@@ -335,6 +391,7 @@ impl Index {
             extractors: &extractors,
             request,
             run_id: context.run_id,
+            worker,
         };
         match declaration.get("source").and_then(Json::as_str) {
             Some("fs") => {
@@ -359,7 +416,8 @@ impl Index {
                         .with("capability", format!("fs.read:{location}"))
                         .with("missing", "grant")
                     })?;
-                let opened = session(&mut self.session, &self.connection, context.cancel)?;
+                let opened =
+                    scan_session(&mut self.session, &self.connection, context.cancel, worker)?;
                 let input = ScanInput::FileSystem {
                     root: &root,
                     base: &base,
@@ -394,15 +452,18 @@ impl Index {
                     repos: &repos,
                     work: &work,
                     filter: &filter,
-                    max_file_bytes,
+                    max_file_bytes: max_file_bytes.min(store::MAX_SCAN_FILE_BYTES),
                 };
                 let input = ScanInput::GitHub {
                     owner,
-                    acquire: Box::new(|visit| {
-                        github.borrow_mut().scan_index(&request, context, visit)
+                    acquire: Box::new(|deadline, visit| {
+                        github
+                            .borrow_mut()
+                            .scan_index(&request, context, deadline, visit)
                     }),
                 };
-                let opened = session(&mut self.session, &self.connection, context.cancel)?;
+                let opened =
+                    scan_session(&mut self.session, &self.connection, context.cancel, worker)?;
                 store::scan(opened, &self.connection, &plan, input, context.cancel)
             }
             other => Err(bad_declaration(
@@ -576,11 +637,11 @@ impl Module for Index {
         context: &mut Context<'_>,
     ) -> Result<Vec<Json>, HostError> {
         let result = match function {
-            "index.scan" | "index.reconcile" => self.scan(function, args, context),
+            "index.scan" | "index.reconcile" => self.scan(function, args, context, None),
             "index.apply" => self.apply(context),
             "index.rebuild" => self.rebuild(args, context),
             "index.get" | "index.query" | "index.history" | "index.provenance"
-            | "index.related" | "index.resolve" => {
+            | "index.related" | "index.resolve" | "index.status" => {
                 let request = query::Request::parse(function, args, context)?;
                 if self.retained_session.as_ref().is_some_and(Session::is_lost) {
                     self.retained_session = None;

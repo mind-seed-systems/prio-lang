@@ -12,18 +12,19 @@
 //! nothing, and says how many documents it could not confirm.
 
 use std::borrow::Cow;
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Instant, SystemTime};
 
-use postgres::{Client, Statement};
+use postgres::{Client, GenericClient, Row, Statement};
 use serde_json::{Map, Value as Json, json};
 use sha2::{Digest, Sha256};
 
-use super::extract::{self, Body, Element, Extract, Outcome};
+use super::extract::{self, Element, Extract, Outcome};
 use super::glob::Filter;
-use super::scan_fs::{self, Entry, Next, Unread};
+use super::scan_fs::{self, Entry, Next};
 use super::schema;
 use crate::config::ConnectionConfig;
 use crate::error::HostError;
@@ -31,13 +32,15 @@ use crate::modules::core::sha256_hex;
 use crate::modules::db::{self, Failure, Session};
 use crate::modules::github::IndexScan;
 
+mod staging;
+
 /// How many documents one statement marks as seen or deleted.
 const BATCH: usize = 1_000;
 
 // Each batch has its own transaction and commits its resume point with the
 // imported rows. The migration fence keeps the legacy input immutable.
 const BACKFILL_BATCH: i32 = 128;
-const EVIDENCE_WRITER: &str = "SET prio_index.writer_format = '2'";
+const EVIDENCE_WRITER: &str = "SET prio_index.writer_format = '3'";
 const PUBLISH_SCAN_EVIDENCE: &str = "select prio_index.publish_scan_evidence($1)";
 
 fn cancelled() -> HostError {
@@ -94,37 +97,95 @@ fn holds_nul(value: &Json) -> bool {
 
 // ----- the tables ----------------------------------------------------------
 
-/// Creates the tables of the index, or brings them up to date. An index that
-/// a newer host set up is not used: its tables may be other than this host
-/// knows.
+/// Verifies an initialized store without taking maintenance ownership.
+/// Schema installation and resumable backfill use the exclusive lock.
 pub fn migrate(session: &mut Session, cancel: &Arc<AtomicBool>) -> Result<(), HostError> {
     let steps = schema::steps();
     let steps = db::read_steps(&steps)?;
-    let report = session
-        .migrate(cancel, schema::SET, &steps)
+    let version = steps.len() as i32;
+    let ready = session
+        .run(cancel, |client| {
+            let has_ledger: bool = client
+                .query_one("select to_regclass('prio_migrations') is not null", &[])?
+                .try_get(0)?;
+            if !has_ledger {
+                return Ok(false);
+            }
+            let current: i32 = client
+                .query_one(
+                    "select coalesce(max(version), 0) from prio_migrations where set_name = $1",
+                    &[&schema::SET],
+                )?
+                .try_get(0)?;
+            if current > version {
+                return Err(newer_store(current, version).into());
+            }
+            if current < version {
+                return Ok(false);
+            }
+            Ok(client
+                .query_one(
+                    "select b.phase = 5 and r.phase = 2 from prio_index.legacy_backfill b
+                 cross join prio_index.relationship_backfill r where b.singleton and r.singleton",
+                    &[],
+                )?
+                .try_get(0)?)
+        })
         .map_err(stored)?;
-    let current = report["current"].as_i64().unwrap_or(0);
-    if current > steps.len() as i64 {
-        return Err(HostError::new(
-            "index.unavailable",
-            format!(
-                "the index was set up by a newer host: its tables are at version {current} of '{}', and this host knows {} of them",
-                schema::SET,
-                steps.len()
-            ),
-        ));
+    let maintenance = maintenance_key();
+    if !ready {
+        session
+            .run(cancel, |client| {
+                client.execute("select pg_advisory_lock($1)", &[&maintenance])?;
+                Ok(())
+            })
+            .map_err(stored)?;
+    }
+    let result = finish_migration(session, cancel, &steps, !ready);
+    if !ready && !session.is_lost() {
+        let _ = session.client().query_one(UNLOCK, &[&maintenance]);
+    }
+    result
+}
+
+fn newer_store(current: i32, version: i32) -> HostError {
+    HostError::new(
+        "index.unavailable",
+        format!(
+            "the index was set up by a newer host: its tables are at version {current} of '{}', and this host knows {version} of them",
+            schema::SET,
+        ),
+    )
+}
+
+fn finish_migration(
+    session: &mut Session,
+    cancel: &Arc<AtomicBool>,
+    steps: &[db::MigrationStep<'_>],
+    backfill: bool,
+) -> Result<(), HostError> {
+    let report = session
+        .migrate(cancel, schema::SET, steps)
+        .map_err(stored)?;
+    let current = report["current"].as_i64().unwrap_or(0) as i32;
+    if current > steps.len() as i32 {
+        return Err(newer_store(current, steps.len() as i32));
     }
     session
         .run(cancel, |client| {
-            while !client
-                .query_one(
+            if backfill {
+                for batch in [
                     "select prio_index.backfill_evidence($1)",
-                    &[&BACKFILL_BATCH],
-                )?
-                .try_get::<_, bool>(0)?
-            {
-                if cancel.load(Ordering::SeqCst) {
-                    return Err(cancelled().into());
+                    "select prio_index.backfill_relationships($1)",
+                ] {
+                    while !client
+                        .query_one(batch, &[&BACKFILL_BATCH])?
+                        .try_get::<_, bool>(0)?
+                    {
+                        if cancel.load(Ordering::SeqCst) {
+                            return Err(cancelled().into());
+                        }
+                    }
                 }
             }
             client.batch_execute(EVIDENCE_WRITER)?;
@@ -134,6 +195,8 @@ pub fn migrate(session: &mut Session, cancel: &Arc<AtomicBool>) -> Result<(), Ho
 }
 
 // ----- scanning -------------------------------------------------------------
+
+pub(crate) const MAX_SCAN_FILE_BYTES: u64 = staging::FILE_BYTES;
 
 /// What one scan reads, and where it puts it.
 pub(crate) struct ScanPlan<'a> {
@@ -150,11 +213,12 @@ pub(crate) struct ScanPlan<'a> {
     /// The extractors of the declaration, each with its version.
     pub extractors: &'a [(&'static str, u32)],
     pub request: Option<&'a str>,
+    pub worker: Option<&'a super::worker::Ticket>,
     pub run_id: &'a str,
 }
 
 type Visit<'a> = dyn FnMut(&str, u64, &str, Entry) -> Next + 'a;
-type Acquire<'a> = dyn FnOnce(&mut Visit<'_>) -> Result<IndexScan, HostError> + 'a;
+type Acquire<'a> = dyn FnOnce(Instant, &mut Visit<'_>) -> Result<IndexScan, HostError> + 'a;
 
 pub(crate) enum ScanInput<'a> {
     FileSystem {
@@ -178,6 +242,28 @@ impl ScanInput<'_> {
 
 const TRY_LOCK: &str = "select pg_try_advisory_lock($1)";
 const UNLOCK: &str = "select pg_advisory_unlock($1)";
+const TRY_SHARED: &str = "select pg_try_advisory_lock_shared($1)";
+const UNLOCK_SHARED: &str = "select pg_advisory_unlock_shared($1)";
+const XACT_SHARED: &str = "select pg_advisory_xact_lock_shared($1)";
+
+fn maintenance_key() -> i64 {
+    lock_key("maintenance")
+}
+
+fn maintenance_busy() -> HostError {
+    HostError::new(
+        "index.busy",
+        "Index maintenance or reconciliation is in progress",
+    )
+    .retryable()
+}
+
+fn fence(client: &mut impl GenericClient, plan: &ScanPlan<'_>) -> Result<(), Failure> {
+    match plan.worker {
+        Some(ticket) => super::worker::fence(client, ticket, plan.namespace, plan.name),
+        None => super::worker::fence_legacy(client),
+    }
+}
 const UPSERT_SOURCE: &str = "insert into prio_index.sources \
      (namespace, name, kind, location, visibility, declared_in, declaration) \
      values ($1, $2, $3, $4, $5, $6, $7) \
@@ -191,48 +277,51 @@ const DECLARED_IN: &str =
 const ABANDONED: &str = "update prio_index.scans set status = 'failed', ended_at = clock_timestamp(), \
      reason = 'the scan did not finish: the host that ran it stopped before it could record an outcome' \
      where source = $1 and status = 'running' returning id";
-const START: &str = "insert into prio_index.scans (source, run_id, status, configuration) \
-     values ($1, $2, 'running', $3) returning id";
+const START: &str = "insert into prio_index.scans (source, run_id, status, configuration, base_generation) \
+     values ($1, $2, 'running', $3, (select greatest(last_publication, last_projection) \
+         from prio_index.source where legacy_id = $1)) returning id";
+const ATTEMPT_FENCE: &str = "select a.status = 'running' and a.base_generation is not distinct from \
+     greatest(s.last_publication, s.last_projection) from prio_index.scans a \
+     left join prio_index.source s on s.legacy_id = a.source \
+     where a.source = $1 and a.id = $2 for update of a";
 const FINISH: &str = "update prio_index.scans set status = $2, complete = $3, ended_at = clock_timestamp(), \
      seen = $4, added = $5, changed = $6, unchanged = $7, deleted = $8, unreadable = $9, \
      unconfirmed = $10, problems = $11, coverage = $12 where id = $1";
 const FAIL: &str = "update prio_index.scans set status = 'failed', complete = null, \
      ended_at = clock_timestamp(), reason = $2 where id = $1 and status = 'running' returning id";
-const KNOWN: &str = "select d.id, d.path, d.state = 'present', d.sha256, \
-     coalesce((select jsonb_object_agg(x.extractor, x.version) from prio_index.extracts x \
-     where x.document = d.id), '{}'::jsonb), d.scope \
-     from prio_index.documents d where d.source = $1";
+const UNSEEN: &str = "select id, path, scope from prio_index.documents \
+     where source = $1 and state = 'present' and last_seen <> $2 and id > $3 order by id limit $4";
 const INSERT_READ: &str = "insert into prio_index.documents \
      (source, path, state, status, bytes, sha256, \"binary\", text, retrieved_at, first_seen, last_seen, \
       verified_by, scope, revision, visibility, search, evidence_seen_at) \
-     values ($1, $2, 'present', 'read', $3, $4, $5, $6, clock_timestamp(), $7, $7, \
-      $7, $8, $9, $10, prio_index.search_vector($6), clock_timestamp()) returning id";
+     values ($1, $2, 'present', 'read', $3, $4, $5, $6, $11, $7, $7, \
+      $7, $8, $9, $10, prio_index.search_vector($6), $11) returning id";
 const INSERT_UNREAD: &str = "insert into prio_index.documents \
      (source, path, state, status, reason, bytes, first_seen, last_seen, scope, visibility, evidence_seen_at) \
-     values ($1, $2, 'present', $3, $4, $5, $6, $6, $7, $8, clock_timestamp())";
+     values ($1, $2, 'present', $3, $4, $5, $6, $6, $7, $8, $9)";
 // New content for a document: one that changed, or one that is seen again
 // after it was deleted, which starts anew.
 const UPDATE_CONTENT: &str = "update prio_index.documents set \
      first_seen = case when state = 'deleted' then $6 else first_seen end, \
      state = 'present', deleted_by = null, status = 'read', reason = null, bytes = $2, \
-     sha256 = $3, \"binary\" = $4, text = $5, retrieved_at = clock_timestamp(), last_seen = $6, \
+     sha256 = $3, \"binary\" = $4, text = $5, retrieved_at = $10, last_seen = $6, \
      verified_by = $6, scope = $7, revision = $8, visibility = $9, search = prio_index.search_vector($5), \
-     evidence_seen_at = clock_timestamp() where id = $1";
+     evidence_seen_at = $10 where id = $1";
 // The same bytes establish a new verification without repeating extraction.
 const UPDATE_STATUS: &str = "update prio_index.documents set status = 'read', reason = null, \
      bytes = $2, last_seen = $3, verified_by = $3, revision = $4, visibility = $5, \
-     evidence_seen_at = clock_timestamp() where id = $1";
+     evidence_seen_at = $6 where id = $1";
 // Not read this time: what was read before stays.
 const UPDATE_UNREAD: &str = "update prio_index.documents set status = $2, reason = $3, \
      bytes = coalesce($4, bytes), last_seen = $5, visibility = $6, \
-     evidence_seen_at = clock_timestamp() where id = $1";
+     evidence_seen_at = $7 where id = $1";
 // Seen again after it was deleted, and not read: it starts anew, without
 // content.
 const RENEW_UNREAD: &str = "update prio_index.documents set state = 'present', deleted_by = null, \
      first_seen = $5, last_seen = $5, status = $2, reason = $3, bytes = $4, sha256 = null, \
      \"binary\" = null, text = null, retrieved_at = null, verified_by = null, \
      scope = $6, revision = null, visibility = $7, search = null, \
-     evidence_seen_at = clock_timestamp() where id = $1";
+     evidence_seen_at = $8 where id = $1";
 // A deleted document keeps what says that it was there, not its content.
 const MARK_DELETED: &str = "update prio_index.documents set state = 'deleted', deleted_by = $1, \
      text = null, search = null where id = any($2)";
@@ -240,7 +329,8 @@ const DELETE_EXTRACTS: &str = "delete from prio_index.extracts where document = 
 const DELETE_EXTRACTS_OF: &str = "delete from prio_index.extracts where document = any($1)";
 const INSERT_EXTRACT: &str = "insert into prio_index.extracts \
      (document, extractor, version, status, note, elements, scan, run_id) \
-     values ($1, $2, $3, $4, $5, $6, $7, $8)";
+     select $1, name.extractor, name.version, name.status, name.note, name.elements, $3, $4 \
+     from jsonb_to_recordset($2) as name(extractor text, version integer, status text, note text, elements jsonb)";
 
 /// The statements of a scan, prepared once for it.
 struct Statements {
@@ -271,47 +361,6 @@ impl Statements {
             insert_extract: client.prepare(INSERT_EXTRACT)?,
         })
     }
-}
-
-/// A document of the source as the index has it before the scan.
-struct Known {
-    id: i64,
-    present: bool,
-    /// The indexed tree in which this path was last seen.
-    scope: String,
-    /// The hash of the stored content.
-    sha256: Option<String>,
-    /// The extracts stored for it: extractor and version.
-    extractors: BTreeMap<String, i32>,
-}
-
-fn known_documents(
-    client: &mut Client,
-    source: i64,
-) -> Result<HashMap<String, Known>, postgres::Error> {
-    let mut known = HashMap::new();
-    for row in client.query(KNOWN, &[&source])? {
-        let extractors: Json = row.try_get(4)?;
-        let extractors = extractors
-            .as_object()
-            .into_iter()
-            .flatten()
-            .filter_map(|(name, version)| {
-                Some((name.clone(), i32::try_from(version.as_i64()?).ok()?))
-            })
-            .collect();
-        known.insert(
-            row.try_get::<_, String>(1)?,
-            Known {
-                id: row.try_get(0)?,
-                present: row.try_get(2)?,
-                sha256: row.try_get(3)?,
-                scope: row.try_get(5)?,
-                extractors,
-            },
-        );
-    }
-    Ok(known)
 }
 
 /// How the entries of a walk were taken. Every entry seen is exactly one of
@@ -388,223 +437,143 @@ fn insert_extract(
     )
 }
 
-/// Takes the entries of one walk into the index.
+/// Publishes prepared file observations without reading source contents or
+/// running extractors in the publication transaction.
 struct Recorder<'a, 'p> {
     client: &'a mut Client,
     statements: &'a Statements,
     plan: &'a ScanPlan<'p>,
     source: i64,
     scan: i64,
-    known: HashMap<String, Known>,
     counts: Counts,
 }
 
 impl Recorder<'_, '_> {
-    fn record(
-        &mut self,
-        entry: Entry,
-        scope: &str,
-        revision: Option<&str>,
-    ) -> Result<(), postgres::Error> {
+    fn record(&mut self, row: &Row) -> Result<(), postgres::Error> {
+        let path: &str = row.try_get(0)?;
+        let scope: &str = row.try_get(1)?;
+        let revision: Option<&str> = row.try_get(2)?;
+        let observed_at: SystemTime = row.try_get(3)?;
+        let previous: Option<i64> = row.try_get(4)?;
+        let present: bool = row.try_get(5)?;
+        let comparable: bool = row.try_get(6)?;
+        let unchanged: bool = row.try_get(7)?;
+        let status: &str = row.try_get(8)?;
+        let reason: Option<&str> = row.try_get(9)?;
+        let bytes: Option<i64> = row.try_get(10)?;
+        let hash: Option<&str> = row.try_get(11)?;
+        let body: Option<&str> = row.try_get(12)?;
+        let extracts: Option<Json> = row.try_get(13)?;
+        let st = self.statements;
+        let (source, scan, class) = (self.source, self.scan, self.plan.visibility);
         self.counts.seen += 1;
-        let previous = self.known.remove(&entry.path);
-        match entry.content {
-            Ok(bytes) => self.read(&entry.path, bytes, previous, scope, revision),
-            Err(unread) => self.unread(&entry.path, entry.bytes, &unread, previous, scope),
+        if status != "read" {
+            self.counts.unreadable += 1;
+            return match previous {
+                Some(id) if comparable => self.client.execute(
+                    &st.update_unread,
+                    &[&id, &status, &reason, &bytes, &scan, &class, &observed_at],
+                ),
+                Some(id) => {
+                    self.client.execute(&st.delete_extracts, &[&id])?;
+                    self.client.execute(
+                        &st.renew_unread,
+                        &[
+                            &id,
+                            &status,
+                            &reason,
+                            &bytes,
+                            &scan,
+                            &scope,
+                            &class,
+                            &observed_at,
+                        ],
+                    )
+                }
+                None => self.client.execute(
+                    &st.insert_unread,
+                    &[
+                        &source,
+                        &path,
+                        &status,
+                        &reason,
+                        &bytes,
+                        &scan,
+                        &scope,
+                        &class,
+                        &observed_at,
+                    ],
+                ),
+            }
+            .map(|_| ());
         }
-    }
-
-    /// The extractors a document with this content is to have extracts of.
-    fn expected(&self, text: bool) -> BTreeMap<String, i32> {
-        if !text {
-            return BTreeMap::new();
-        }
-        self.plan
-            .extractors
-            .iter()
-            .map(|(name, version)| {
-                (
-                    name.to_string(),
-                    i32::try_from(*version).unwrap_or(i32::MAX),
-                )
-            })
-            .collect()
-    }
-
-    fn read(
-        &mut self,
-        path: &str,
-        bytes: Vec<u8>,
-        previous: Option<Known>,
-        scope: &str,
-        revision: Option<&str>,
-    ) -> Result<(), postgres::Error> {
-        let size = bytes.len() as i64;
-        let sha256 = sha256_hex(&bytes);
-        let body = extract::body(bytes);
-        let text = match &body {
-            Body::Text(text) => Some(text.as_str()),
-            Body::Binary => None,
-        };
-        let binary = text.is_none();
-        let statements = self.statements;
-        let visibility = self.plan.visibility;
-        match previous {
-            Some(known)
-                if known.present
-                    && known.scope == scope
-                    && known.sha256.as_deref() == Some(sha256.as_str()) =>
-            {
+        let binary = body.is_none();
+        let id = match previous {
+            Some(id) if unchanged => {
                 self.counts.unchanged += 1;
                 self.client.execute(
-                    &statements.update_status,
-                    &[&known.id, &size, &self.scan, &revision, &visibility],
+                    &st.update_status,
+                    &[&id, &bytes, &scan, &revision, &class, &observed_at],
                 )?;
-                // The content is in hand: extracts that are not the ones the
-                // declaration asks for now are made again from it.
-                if known.extractors != self.expected(text.is_some()) {
-                    self.extract(known.id, path, text, false)?;
-                }
+                id
             }
-            Some(known) => {
-                if known.present {
-                    self.counts.changed += 1;
-                } else {
-                    self.counts.added += 1;
-                }
+            Some(id) => {
+                self.counts.changed += i64::from(present);
+                self.counts.added += i64::from(!present);
                 self.client.execute(
-                    &statements.update_content,
+                    &st.update_content,
                     &[
-                        &known.id,
-                        &size,
-                        &sha256,
+                        &id,
+                        &bytes,
+                        &hash,
                         &binary,
-                        &text,
-                        &self.scan,
+                        &body,
+                        &scan,
                         &scope,
                         &revision,
-                        &visibility,
+                        &class,
+                        &observed_at,
                     ],
                 )?;
-                self.extract(known.id, path, text, false)?;
+                id
             }
             None => {
                 self.counts.added += 1;
-                let id: i64 = self
-                    .client
+                self.client
                     .query_one(
-                        &statements.insert_read,
+                        &st.insert_read,
                         &[
-                            &self.source,
+                            &source,
                             &path,
-                            &size,
-                            &sha256,
+                            &bytes,
+                            &hash,
                             &binary,
-                            &text,
-                            &self.scan,
+                            &body,
+                            &scan,
                             &scope,
                             &revision,
-                            &visibility,
+                            &class,
+                            &observed_at,
                         ],
                     )?
-                    .try_get(0)?;
-                self.extract(id, path, text, true)?;
+                    .try_get(0)?
             }
-        }
-        Ok(())
-    }
-
-    fn unread(
-        &mut self,
-        path: &str,
-        size: u64,
-        unread: &Unread,
-        previous: Option<Known>,
-        scope: &str,
-    ) -> Result<(), postgres::Error> {
-        self.counts.unreadable += 1;
-        let status = unread.status();
-        let reason = unread.detail();
-        let reason = without_nul(&reason);
-        // Only a file that is too large has a size that was looked at.
-        let size: Option<i64> = matches!(unread, Unread::TooLarge).then_some(size as i64);
-        let statements = self.statements;
-        let visibility = self.plan.visibility;
-        match previous {
-            Some(known) if known.present && known.scope == scope => self.client.execute(
-                &statements.update_unread,
-                &[&known.id, &status, &reason, &size, &self.scan, &visibility],
-            )?,
-            Some(known) => {
-                self.client
-                    .execute(&statements.delete_extracts, &[&known.id])?;
-                self.client.execute(
-                    &statements.renew_unread,
-                    &[
-                        &known.id,
-                        &status,
-                        &reason,
-                        &size,
-                        &self.scan,
-                        &scope,
-                        &visibility,
-                    ],
-                )?
-            }
-            None => self.client.execute(
-                &statements.insert_unread,
-                &[
-                    &self.source,
-                    &path,
-                    &status,
-                    &reason,
-                    &size,
-                    &self.scan,
-                    &scope,
-                    &visibility,
-                ],
-            )?,
         };
-        Ok(())
-    }
-
-    /// Replaces the extracts of a document with what the declaration's
-    /// extractors find in its text. Binary content has none.
-    fn extract(
-        &mut self,
-        document: i64,
-        path: &str,
-        text: Option<&str>,
-        fresh: bool,
-    ) -> Result<(), postgres::Error> {
-        if !fresh {
-            self.client
-                .execute(&self.statements.delete_extracts, &[&document])?;
-        }
-        let Some(text) = text else {
-            return Ok(());
-        };
-        for (name, _) in self.plan.extractors {
-            if let Some(extract) = extract::extract(name, path, text) {
-                insert_extract(
-                    self.client,
-                    &self.statements.insert_extract,
-                    document,
-                    &extract,
-                    Some(self.scan),
-                    self.plan.run_id,
-                )?;
+        if let Some(extracts) = extracts {
+            if previous.is_some() {
+                self.client.execute(&st.delete_extracts, &[&id])?;
             }
+            self.client.execute(
+                &st.insert_extract,
+                &[&id, &extracts, &scan, &self.plan.run_id],
+            )?;
         }
         Ok(())
     }
 }
 
-/// Scans a source: walks it and stores what changed, in one transaction.
-///
-/// Only one scan of a source runs at a time; another one fails with
-/// `index.busy`. A scan that fails changes nothing but its own row, which
-/// says why.
+/// Stages one attempt with the maintenance and source locks held, then
+/// publishes its result atomically on the same connection.
 pub(crate) fn scan(
     session: &mut Session,
     config: &ConnectionConfig,
@@ -616,28 +585,39 @@ pub(crate) fn scan(
         return Err(cancelled());
     }
     let key = lock_key(&format!("source/{}/{}", plan.namespace, plan.name));
+    let maintenance = maintenance_key();
+    let shared = session
+        .client()
+        .query_one(TRY_SHARED, &[&maintenance])
+        .and_then(|row| row.try_get(0));
+    match shared {
+        Ok(true) => {}
+        Ok(false) => return Err(maintenance_busy()),
+        Err(error) => return Err(stored(session.failure(&error, cancel))),
+    }
     let locked = session
         .client()
         .query_one(TRY_LOCK, &[&key])
-        .and_then(|row| row.try_get::<_, bool>(0));
-    match locked {
-        Ok(true) => {}
-        Ok(false) => {
-            return Err(HostError::new(
-                "index.busy",
-                format!(
-                    "another scan of '{}' is in progress; a source is scanned by one run at a time",
-                    plan.name
-                ),
-            )
-            .retryable()
-            .with("source", plan.name));
-        }
-        Err(error) => return Err(stored(session.failure(&error, cancel))),
-    }
-    let outcome = scan_locked(session, config, plan, input, cancel);
+        .and_then(|row| row.try_get(0));
+    let has_source = matches!(&locked, Ok(true));
+    let outcome = match locked {
+        Ok(true) => scan_locked(session, config, plan, input, cancel),
+        Ok(false) => Err(HostError::new(
+            "index.busy",
+            format!(
+                "another scan of '{}' is in progress; a source is scanned by one run at a time",
+                plan.name,
+            ),
+        )
+        .retryable()
+        .with("source", plan.name)),
+        Err(error) => Err(stored(session.failure(&error, cancel))),
+    };
     if !session.is_lost() {
-        let _ = session.client().query_one(UNLOCK, &[&key]);
+        if has_source {
+            let _ = session.client().query_one(UNLOCK, &[&key]);
+        }
+        let _ = session.client().query_one(UNLOCK_SHARED, &[&maintenance]);
     }
     outcome
 }
@@ -665,21 +645,57 @@ fn scan_locked(
             return Err(stored(error));
         }
     };
-    let error = match session.run(cancel, |client| {
-        walk_into(client, plan, input, attempt, cancel)
-    }) {
+    let outcome = session.run(cancel, |client| {
+        let mut stage = staging::Stage::open(client, plan, attempt.source)?;
+        let filesystem = match &input {
+            ScanInput::FileSystem { root, base } => Some((*root, *base)),
+            ScanInput::GitHub { .. } => None,
+        };
+        let coverage = match input {
+            ScanInput::FileSystem { root, base } => {
+                walk_filesystem(&mut stage, plan, root, base, cancel)?
+            }
+            ScanInput::GitHub { acquire, .. } => walk_github(&mut stage, acquire, cancel)?,
+        };
+        let (batches, budget) = stage.finish(cancel)?;
+        if let Some((root, base)) = filesystem {
+            let failed = |problem: String| filesystem_error(plan.name, &problem);
+            let current = scan_fs::open_root(base, root).map_err(&failed)?;
+            if !coverage
+                .scopes
+                .contains(&filesystem_scope(&current, root).map_err(failed)?)
+            {
+                return Err(filesystem_error(
+                    plan.name,
+                    "the filesystem root was replaced during the scan",
+                )
+                .into());
+            }
+        }
+        let prepared = Prepared {
+            coverage,
+            batches,
+            budget,
+        };
+        publish(client, plan, attempt, prepared, (kind, &location), cancel)
+    });
+    if !session.is_lost() {
+        if outcome.is_err() {
+            session.end_transaction();
+        }
+        let _ = session.client().batch_execute(staging::DISCARD);
+    }
+    let error = match outcome {
         Ok(result) => return Ok(result),
         Err(error) => stored(error),
     };
-    // Nothing of the walk stays.
-    session.end_transaction();
     let reason = if error.kind == "cancelled" {
         "the run was cancelled".to_string()
     } else {
         error.message.clone()
     };
     let key = lock_key(&format!("source/{}/{}", plan.namespace, plan.name));
-    record_failure(session, config, key, attempt.id, &reason, &error);
+    record_failure(session, config, plan, key, attempt.id, &reason, &error);
     Err(error.with("scan", attempt.id).with("source", plan.name))
 }
 
@@ -701,6 +717,10 @@ const REGISTER_REQUEST: &str = "insert into prio_index.reconciliation_request
 const REQUEST: &str =
     "select state, result, configuration = $3 from prio_index.reconciliation_request
      where source = $1 and request_key = $2";
+const RECOVER_REQUEST: &str = "update prio_index.reconciliation_request r
+     set state = case when r.attempts >= 3 then 'exhausted' else 'queued' end
+     from prio_index.scans a where r.source = $1 and r.request_key = $2 and r.state = 'claimed'
+     and a.id = r.attempt and a.status = 'failed' returning r.state";
 const CLAIM_REQUEST: &str = "update prio_index.reconciliation_request
      set state = 'claimed', attempts = attempts + 1, attempt = $3 where source = $1 and request_key = $2
      and state = 'queued'";
@@ -721,6 +741,7 @@ fn begin_scan(
     configuration: &Json,
 ) -> Result<Claim, Failure> {
     let mut tx = client.transaction()?;
+    fence(&mut tx, plan)?;
     let row = tx.query_opt(
         UPSERT_SOURCE,
         &[
@@ -739,6 +760,13 @@ fn begin_scan(
         let existing = tx.query_one(DECLARED_IN, &[&plan.namespace, &plan.name])?;
         let owner: &str = existing.try_get(1)?;
         if owner != plan.declared_in {
+            if plan.worker.is_some() {
+                return Err(HostError::new(
+                    "index.conflict",
+                    "the worker does not own this Index source",
+                )
+                .into());
+            }
             return Err(HostError::new(
                 "index.conflict",
                 format!("the source '{}' of namespace '{}' is declared by another document, {owner}; a name is declared once in a namespace", plan.name, plan.namespace),
@@ -754,13 +782,18 @@ fn begin_scan(
     if let Some(request) = plan.request {
         tx.execute(REGISTER_REQUEST, &[&source, &request, configuration])?;
         let recorded = tx.query_one(REQUEST, &[&source, &request, configuration])?;
-        let state: String = recorded.try_get(0)?;
+        let mut state: String = recorded.try_get(0)?;
         if !recorded.try_get::<_, bool>(2)? {
             return Err(HostError::new(
                 "index.request_conflict",
                 "the request key is bound to another acquisition configuration",
             )
             .into());
+        }
+        if state == "claimed"
+            && let Some(recovered) = tx.query_opt(RECOVER_REQUEST, &[&source, &request])?
+        {
+            state = recovered.try_get(0)?;
         }
         let terminal = match state.as_str() {
             "queued" => None,
@@ -805,34 +838,51 @@ fn begin_scan(
 /// and still selected by the current declaration.
 struct Coverage {
     complete: bool,
+    // Holding the source descriptor prevents inode reuse before publication.
+    _filesystem_root: Option<std::os::fd::OwnedFd>,
     scopes: BTreeSet<String>,
     problems: Vec<String>,
     detail: Json,
 }
 
+fn filesystem_error(name: &str, problem: &str) -> HostError {
+    HostError::new(
+        "index.scan_failed",
+        format!("the scan of '{name}' failed: {problem}"),
+    )
+}
+
+fn filesystem_scope(dir: &std::os::fd::OwnedFd, root: &Path) -> Result<String, String> {
+    let stat = rustix::fs::fstat(dir).map_err(|error| error.to_string())?;
+    Ok(format!(
+        "fs:{}:{}:{}",
+        root.display(),
+        stat.st_dev,
+        stat.st_ino
+    ))
+}
+
 fn walk_filesystem(
-    recorder: &mut Recorder<'_, '_>,
+    stage: &mut staging::Stage<'_, '_>,
+    plan: &ScanPlan<'_>,
     root: &Path,
     base: &Path,
     cancel: &AtomicBool,
 ) -> Result<Coverage, Failure> {
-    let name = recorder.plan.name;
-    let failed = |problem: String| {
-        HostError::new(
-            "index.scan_failed",
-            format!("the scan of '{name}' failed: {problem}"),
-        )
-    };
+    let failed = |problem: String| filesystem_error(plan.name, &problem);
     let directory = scan_fs::open_root(base, root).map_err(&failed)?;
-    let stat = rustix::fs::fstat(&directory).map_err(|error| failed(error.to_string()))?;
-    let scope = format!("fs:{}:{}:{}", root.display(), stat.st_dev, stat.st_ino);
+    let scope = filesystem_scope(&directory, root).map_err(failed)?;
+    let pin = directory
+        .try_clone()
+        .map_err(|error| filesystem_error(plan.name, &error.to_string()))?;
     let mut failure = None;
+    let deadline = stage.budget.deadline();
     let walk = scan_fs::walk_open_until(
         directory,
-        recorder.plan.filter,
-        recorder.plan.max_file_bytes,
-        &|| cancel.load(Ordering::SeqCst),
-        &mut |entry| match recorder.record(entry, &scope, None) {
+        plan.filter,
+        plan.max_file_bytes.min(MAX_SCAN_FILE_BYTES),
+        &|| cancel.load(Ordering::SeqCst) || Instant::now() >= deadline,
+        &mut |entry| match stage.record(entry, &scope, None, cancel) {
             Ok(()) => Next::Continue,
             Err(error) => {
                 failure = Some(error);
@@ -841,63 +891,53 @@ fn walk_filesystem(
         },
     );
     if let Some(error) = failure {
-        return Err(error.into());
+        return Err(error);
     }
-    if cancel.load(Ordering::SeqCst) {
-        return Err(cancelled().into());
-    }
-    let current = scan_fs::open_root(base, root).map_err(&failed)?;
-    let current = rustix::fs::fstat(&current).map_err(|error| failed(error.to_string()))?;
-    if (stat.st_dev, stat.st_ino) != (current.st_dev, current.st_ino) {
-        return Err(failed("the filesystem root was replaced during the scan".to_string()).into());
-    }
+    stage.budget.check(cancel)?;
     Ok(Coverage {
         complete: walk.complete,
+        _filesystem_root: Some(pin),
         detail: json!({"root": root, "scope": scope, "complete": walk.complete}),
         scopes: BTreeSet::from([scope]),
         problems: walk.problems,
     })
 }
 
-const OBSERVE: &str = "insert into prio_index.observations \
-     (source, repository_id, kind, remote_key, key, state, remote_version, retrieved_at, scan, data) \
-     values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10) \
-     on conflict (source, repository_id, kind, remote_key) do update set \
-     key = excluded.key, state = excluded.state, remote_version = excluded.remote_version, \
-     retrieved_at = excluded.retrieved_at, scan = excluded.scan, data = excluded.data";
-
 fn walk_github(
-    recorder: &mut Recorder<'_, '_>,
+    stage: &mut staging::Stage<'_, '_>,
     acquire: Box<Acquire<'_>>,
     cancel: &AtomicBool,
 ) -> Result<Coverage, Failure> {
     let mut failure = None;
-    let fetched = acquire(&mut |repository, repository_id, revision, mut entry| {
-        if cancel.load(Ordering::SeqCst) {
-            return Next::Stop;
-        }
-        let scope = format!("github:{repository_id}");
-        entry.path = format!("{repository}/{}", entry.path);
-        match recorder.record(entry, &scope, Some(revision)) {
-            Ok(()) => Next::Continue,
-            Err(error) => {
-                failure = Some(error);
-                Next::Stop
+    let fetched = acquire(
+        stage.budget.deadline(),
+        &mut |repository, repository_id, revision, mut entry| {
+            if cancel.load(Ordering::SeqCst) {
+                return Next::Stop;
             }
-        }
-    });
+            let scope = format!("github:{repository_id}");
+            entry.path = format!("{repository}/{}", entry.path);
+            match stage.record(entry, &scope, Some(revision), cancel) {
+                Ok(()) => Next::Continue,
+                Err(error) => {
+                    failure = Some(error);
+                    Next::Stop
+                }
+            }
+        },
+    );
     if let Some(error) = failure {
-        return Err(error.into());
+        return Err(error);
     }
     let scanned = fetched?;
     let mut coverage = Coverage {
         complete: scanned.discovery_complete,
+        _filesystem_root: None,
         scopes: BTreeSet::new(),
         problems: scanned.problems,
         detail: Json::Null,
     };
     let mut repositories = Vec::new();
-    let observe = recorder.client.prepare(OBSERVE)?;
     for repo in scanned.repos {
         let repository_id = repo.repository_id.map(|id| id.to_string());
         coverage.complete &= repo.files_complete;
@@ -928,21 +968,7 @@ fn walk_github(
                         "a GitHub work observation has no repository-qualified key",
                     )
                 })?;
-                recorder.client.execute(
-                    &observe,
-                    &[
-                        &recorder.source,
-                        &id,
-                        &work.kind,
-                        &remote_key,
-                        &item.key,
-                        &item.state,
-                        &item.remote_version,
-                        &item.retrieved_at,
-                        &recorder.scan,
-                        &item.data,
-                    ],
-                )?;
+                stage.observation(id, work.kind, remote_key, &item, cancel)?;
             }
         }
         repositories.push(json!({
@@ -957,61 +983,93 @@ fn walk_github(
     Ok(coverage)
 }
 
-/// The walk, and what it changes, in one transaction that commits only when
-/// everything was recorded.
-fn walk_into(
+struct Prepared {
+    coverage: Coverage,
+    batches: i64,
+    budget: staging::Budget,
+}
+
+/// The final transaction changes visible data. It runs only after acquisition
+/// and extraction have stopped, on the connection that owns the claim locks.
+fn publish(
     client: &mut Client,
     plan: &ScanPlan<'_>,
-    input: ScanInput<'_>,
     attempt: Attempt,
+    prepared: Prepared,
+    (kind, location): (&str, &str),
     cancel: &AtomicBool,
 ) -> Result<Json, Failure> {
     let Attempt { source, id: scan } = attempt;
-    let (kind, location) = input.identity();
-    let location = location.into_owned();
+    let Prepared {
+        coverage,
+        batches,
+        budget,
+    } = prepared;
     client.batch_execute("BEGIN")?;
+    fence(client, plan)?;
+    let valid = client
+        .query_opt(ATTEMPT_FENCE, &[&source, &scan])?
+        .map(|row| row.try_get(0))
+        .transpose()?
+        .unwrap_or(false);
+    if !valid {
+        return Err(HostError::new(
+            "index.stale_attempt",
+            "the reconciliation attempt or its source generation changed",
+        )
+        .retryable()
+        .into());
+    }
+    budget.check(cancel)?;
     let statements = Statements::prepare(client)?;
-    let known = known_documents(client, source)?;
+    let staged = staging::prepare_rows(client)?;
     let mut recorder = Recorder {
         client,
         statements: &statements,
         plan,
         source,
         scan,
-        known,
         counts: Counts::default(),
     };
-    let coverage = match input {
-        ScanInput::FileSystem { root, base } => walk_filesystem(&mut recorder, root, base, cancel)?,
-        ScanInput::GitHub { acquire, .. } => walk_github(&mut recorder, acquire, cancel)?,
-    };
-    if cancel.load(Ordering::SeqCst) {
-        return Err(cancelled().into());
-    }
-    let Recorder {
-        client,
-        known,
-        mut counts,
-        ..
-    } = recorder;
-    let mut deleted = Vec::new();
-    for (path, prior) in known.into_iter().filter(|(_, known)| known.present) {
-        let relative = match kind {
-            "github" => path.splitn(3, '/').nth(2).unwrap_or(&path),
-            _ => &path,
-        };
-        if coverage.complete
-            && coverage.scopes.contains(&prior.scope)
-            && plan.filter.selects(relative)
-        {
-            deleted.push(prior.id);
-        } else {
-            counts.unconfirmed += 1;
+    for batch in 0..batches {
+        budget.check(cancel)?;
+        for row in staging::rows(recorder.client, &staged, batch)? {
+            recorder.record(&row)?;
         }
     }
-    for chunk in deleted.chunks(BATCH) {
-        client.execute(&statements.delete_extracts_of, &[&chunk])?;
-        counts.deleted += client.execute(&statements.mark_deleted, &[&scan, &chunk])? as i64;
+    let Recorder {
+        client, mut counts, ..
+    } = recorder;
+    client.execute(staging::PUBLISH_OBSERVATIONS, &[&source, &scan])?;
+    // Stream prospective absences from the committed base rather than
+    // holding every known path and extractor set in host memory.
+    let mut after = 0i64;
+    loop {
+        budget.check(cancel)?;
+        let rows = client.query(UNSEEN, &[&source, &scan, &after, &(BATCH as i64)])?;
+        if rows.is_empty() {
+            break;
+        }
+        let mut deleted = Vec::new();
+        for row in rows {
+            after = row.try_get(0)?;
+            let path: &str = row.try_get(1)?;
+            let scope: &str = row.try_get(2)?;
+            let relative = match kind {
+                "github" => path.splitn(3, '/').nth(2).unwrap_or(path),
+                _ => path,
+            };
+            if coverage.complete && coverage.scopes.contains(scope) && plan.filter.selects(relative)
+            {
+                deleted.push(after);
+            } else {
+                counts.unconfirmed += 1;
+            }
+        }
+        if !deleted.is_empty() {
+            client.execute(&statements.delete_extracts_of, &[&deleted])?;
+            counts.deleted += client.execute(&statements.mark_deleted, &[&scan, &deleted])? as i64;
+        }
     }
     let status = if coverage.complete {
         "complete"
@@ -1053,8 +1111,7 @@ fn walk_into(
     if cancel.load(Ordering::SeqCst) {
         return Err(cancelled().into());
     }
-    // A statement in front of the COMMIT keeps a failed transaction from
-    // being taken for a committed one.
+    budget.check(cancel)?;
     client.execute(PUBLISH_SCAN_EVIDENCE, &[&scan])?;
     let mut result = json!({
         "scan": scan,
@@ -1079,6 +1136,9 @@ fn walk_into(
             .into());
         }
     }
+    budget.check(cancel)?;
+    // A statement in front of the COMMIT keeps a failed transaction from
+    // being taken for a committed one.
     client.batch_execute("SELECT 1; COMMIT")?;
     Ok(result)
 }
@@ -1090,22 +1150,37 @@ fn walk_into(
 fn record_failure(
     session: &mut Session,
     config: &ConnectionConfig,
+    plan: &ScanPlan<'_>,
     key: i64,
     scan: i64,
     reason: &str,
     error: &HostError,
 ) {
-    let close = |client: &mut Client| -> Result<(), postgres::Error> {
+    let close = |client: &mut Client| -> Result<(), Failure> {
         let state = if error.kind == "cancelled" {
             "cancelled"
         } else {
             "failed"
         };
-        let reason = without_nul(reason);
         let mut transaction = client.transaction()?;
+        let revoked = if error.kind == "index.policy_denied" {
+            true
+        } else {
+            match fence(&mut transaction, plan) {
+                Ok(()) => false,
+                Err(Failure::Host(error)) if error.kind == "index.policy_denied" => true,
+                Err(failure) => return Err(failure),
+            }
+        };
+        let reason = if revoked {
+            Cow::Borrowed("the attempt could not publish under the current Index policy")
+        } else {
+            without_nul(reason)
+        };
         if transaction
             .query_opt(FAIL, &[&scan, &reason.as_ref()])?
             .is_some()
+            && !revoked
         {
             transaction.execute(PUBLISH_SCAN_EVIDENCE, &[&scan])?;
             transaction.execute(
@@ -1113,22 +1188,33 @@ fn record_failure(
                 &[&scan, &(error.retryable && state != "cancelled"), &state],
             )?;
         }
-        transaction.commit()
+        Ok(transaction.commit()?)
     };
     if !session.is_lost() {
         match close(session.client()) {
             Ok(()) => return,
-            Err(error) => {
+            Err(Failure::Server(error)) => {
                 session.failure(&error, &AtomicBool::new(false));
+                if !session.is_lost() {
+                    return;
+                }
             }
+            Err(Failure::Host(_)) => return,
         }
     }
+    // PostgreSQL can report a terminated backend before that backend finishes
+    // rolling back and releases its session locks. Wait briefly in the same
+    // lock order on the recovery connection. A competing claim can settle the
+    // attempt itself, in which case the guarded FAIL statement is a no-op.
     if let Ok(mut client) = db::open_client(config)
         && client.batch_execute(EVIDENCE_WRITER).is_ok()
+        && client.batch_execute("SET lock_timeout = '2s'").is_ok()
         && client
-            .query_one(TRY_LOCK, &[&key])
-            .and_then(|row| row.try_get(0))
-            .is_ok_and(|locked: bool| locked)
+            .query_one("select pg_advisory_lock_shared($1)", &[&maintenance_key()])
+            .is_ok()
+        && client
+            .query_one("select pg_advisory_lock($1)", &[&key])
+            .is_ok()
     {
         let _ = close(&mut client);
     }
@@ -1213,6 +1299,8 @@ pub fn apply(
         .collect();
     let outcome = session.run(cancel, |client| {
         client.batch_execute("BEGIN")?;
+        client.execute(XACT_SHARED, &[&maintenance_key()])?;
+        super::worker::fence_author(client, namespace, document, source_revision)?;
         // Runs that apply documents of one namespace, or one document, do so
         // one after the other.
         client.execute(LOCK, &[&lock_key(&format!("records/{namespace}"))])?;
@@ -1329,6 +1417,8 @@ pub fn rebuild(
 ) -> Result<Json, HostError> {
     let outcome = session.run(cancel, |client| {
         client.batch_execute("BEGIN")?;
+        client.execute(LOCK, &[&maintenance_key()])?;
+        super::worker::fence_legacy(client)?;
         let mut sources: Vec<i64> = Vec::new();
         for row in client.query(REBUILD_SOURCES, &[&namespace, &filter.source])? {
             let name: &str = row.try_get(1)?;
@@ -1434,9 +1524,17 @@ fn rows(
 ) -> Result<Vec<Map<String, Json>>, HostError> {
     let result = session
         .run(cancel, |client| {
-            let statement = client.prepare(sql)?;
-            let rows = client.query(&statement, params)?;
-            Ok(db::rows_to_json(statement.columns(), &rows)?)
+            let mut view = client
+                .build_transaction()
+                .read_only(true)
+                .isolation_level(postgres::IsolationLevel::RepeatableRead)
+                .start()?;
+            super::worker::legacy_enabled(&mut view)?;
+            let statement = view.prepare(sql)?;
+            let rows = view.query(&statement, params)?;
+            let value = db::rows_to_json(statement.columns(), &rows)?;
+            view.commit()?;
+            Ok(value)
         })
         .map_err(stored)?;
     Ok(match result {

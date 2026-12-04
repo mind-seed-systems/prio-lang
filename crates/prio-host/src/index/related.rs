@@ -94,63 +94,132 @@ impl<'a> Spec<'a> {
 }
 
 const EDGES: &str = "with visible as not materialized (
-         select c.* from prio_index.resource_current c
+         select c.*, r.kind, s.namespace
+         from prio_index.resource_current c
+         join prio_index.resource r on r.id = c.resource_id
          join prio_index.source s on s.id = c.source_id
          left join prio_index.acquisition a on a.id = c.last_verified_acquisition
-         where c.source_id = $1 and c.presence = 'present' and c.fresh
+         where c.source_id = any($1) and c.presence = 'present' and c.fresh
              and (s.connector = 'checked-document' or a.publication = s.last_publication)
+     ), nodes as not materialized (
+         select v.resource_id, null::uuid as entity_id, v.root_id, v.locator,
+             case when v.kind = 'record' then namespace end as record_namespace,
+             case when v.kind = 'record' then substring(locator from 8) end as record_name
+         from visible v
+         union all
+         select v.resource_id, e.entity_id, null::uuid, null::text,
+             case when e.kind = 'prio.record' then e.namespace end,
+             case when e.kind = 'prio.record' then e.name end
+         from visible v join prio_index.active_extraction a on a.resource_id = v.resource_id
+             and a.extractor = 'prio'
+         join prio_index.entity_version e on e.extraction_id = a.extraction_id
+     ), seed as (
+         select * from nodes where resource_id = $2 and entity_id is not distinct from $3::uuid
      )
      select rel.id, rel.from_resource, rel.predicate, rel.target_kind, rel.original_token,
-         rel.target_spec ? 'locator', cardinality(matches.ids), matches.ids[1], rel.asserting_resource,
-         evidence.acquisition_id, evidence.line
-     from visible seed
+         rel.target_spec ?| array['locator','record_name'], matches.count, matches.resources[1],
+         rel.asserting_resource, evidence.acquisition_id, evidence.line, rel.from_entity, matches.entities[1],
+         case when rel.extraction_id is null then 'manually-authored' else 'source-derived' end
+     from seed
      join prio_index.relationship rel on (
-         ($3 and rel.from_resource = seed.resource_id)
-         or ($4 and (rel.to_resource = seed.resource_id or (
-             rel.target_kind = 'selector' and rel.target_spec ->> 'root_id' = seed.root_id::text
-             and rel.target_spec ->> 'locator' = seed.locator collate \"C\"))))
-     join visible endpoint on endpoint.resource_id = rel.from_resource
+         ($4 and rel.from_resource = seed.resource_id and rel.from_entity is not distinct from seed.entity_id)
+         or ($5 and ((rel.to_resource = seed.resource_id and rel.to_entity is not distinct from seed.entity_id)
+             or (rel.target_kind = 'selector' and (
+                 (rel.target_spec ->> 'root_id' = seed.root_id::text
+                     and rel.target_spec ->> 'locator' = seed.locator collate \"C\")
+                 or (rel.target_spec ->> 'record_namespace' = seed.record_namespace collate \"C\"
+                     and rel.target_spec ->> 'record_name' = seed.record_name collate \"C\"))))))
+     join nodes endpoint on endpoint.resource_id = rel.from_resource
+         and endpoint.entity_id is not distinct from rel.from_entity
      join visible assertion on assertion.resource_id = rel.asserting_resource
          and assertion.revision_sequence = rel.asserting_sequence
-     left join lateral (
-         select array(select target.resource_id from visible target
-             where (rel.target_kind = 'exact' and target.resource_id = rel.to_resource)
-             or (rel.target_kind = 'selector' and target.root_id::text = rel.target_spec ->> 'root_id'
-                 and target.locator = rel.target_spec ->> 'locator' collate \"C\")
-             order by target.resource_id limit 2) as ids
-     ) matches on true
+     cross join lateral (
+         select count(*)::integer as count, array_agg(target.resource_id) as resources,
+             array_agg(target.entity_id) as entities
+         from (
+             select n.resource_id, n.entity_id from nodes n
+             where (rel.target_kind = 'exact' and n.resource_id = rel.to_resource
+                     and n.entity_id is not distinct from rel.to_entity)
+                 or (rel.target_kind = 'selector' and (
+                     (n.root_id::text = rel.target_spec ->> 'root_id'
+                         and n.locator = rel.target_spec ->> 'locator' collate \"C\")
+                     or (n.record_namespace = rel.target_spec ->> 'record_namespace' collate \"C\"
+                         and n.record_name = rel.target_spec ->> 'record_name' collate \"C\")))
+             order by n.resource_id, n.entity_id limit 2
+         ) target
+     ) matches
      left join lateral (
          select proof.acquisition_id, proof.line from prio_index.relationship_evidence proof
          where proof.relationship_id = rel.id and proof.resource_id = rel.asserting_resource
          order by proof.acquisition_id limit 1
      ) evidence on true
-     where seed.resource_id = $2 and ($5::text[] is null or rel.predicate = any($5))
+     where ($6::text[] is null or rel.predicate = any($6))
          and (rel.extraction_id is null or exists (
              select from prio_index.active_extraction a
              where a.resource_id = rel.asserting_resource and a.extraction_id = rel.extraction_id))
-         and (($3 and rel.from_resource = $2) or ($4 and cardinality(matches.ids) = 1 and matches.ids[1] = $2))
-     limit $6";
+         and (($4 and rel.from_resource = $2 and rel.from_entity is not distinct from $3)
+             or ($5 and matches.count = 1 and matches.resources[1] = $2
+                 and matches.entities[1] is not distinct from $3))
+     limit $7";
+
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+struct Node {
+    resource: Uuid,
+    entity: Option<Uuid>,
+}
+
+impl Node {
+    fn value(self, index: Uuid) -> Json {
+        let mut reference = Reference {
+            index,
+            resource: self.resource,
+        }
+        .value();
+        if let Some(entity) = self.entity {
+            reference["entity_id"] = json!(entity.to_string());
+        }
+        reference
+    }
+}
+
+pub(super) struct Root {
+    pub(super) reference: Reference,
+    pub(super) entity: Option<Uuid>,
+}
+
+impl Root {
+    fn node(&self) -> Node {
+        Node {
+            resource: self.reference.resource,
+            entity: self.entity,
+        }
+    }
+
+    pub(super) fn value(&self) -> Json {
+        self.node().value(self.reference.index)
+    }
+}
 
 struct Edge {
     id: Uuid,
-    from: Uuid,
+    from: Node,
     predicate: String,
     status: &'static str,
     token: Option<String>,
-    to: Option<Uuid>,
+    to: Option<Node>,
     asserting: Uuid,
     evidence: Option<Uuid>,
     line: Option<i32>,
+    origin: String,
 }
 
 impl Edge {
     fn value(&self, index: Uuid, direction: Direction, depth: u8) -> Json {
-        let reference = |resource| Reference { index, resource }.value();
         json!({
-            "assertion_id":self.id.to_string(), "asserting_ref":reference(self.asserting),
-            "from":reference(self.from), "to":self.to.map(reference), "predicate":self.predicate,
+            "assertion_id":self.id.to_string(), "asserting_ref":Reference {index, resource:self.asserting}.value(),
+            "from":self.from.value(index), "to":self.to.map(|to| to.value(index)), "predicate":self.predicate,
             "status":self.status, "token":self.token, "direction":direction.name(), "depth":depth,
-            "evidence_id":self.evidence.map(|id| id.to_string()), "line":self.line,
+            "evidence_id":self.evidence.map(|id| id.to_string()), "line":self.line, "origin":self.origin,
         })
     }
 }
@@ -165,16 +234,17 @@ fn budget() -> Failure {
 
 fn edges(
     db: &mut impl GenericClient,
-    view: &View,
-    resource: Uuid,
+    sources: &[Uuid],
+    seed: Node,
     spec: &Spec<'_>,
     remaining: usize,
 ) -> Result<Vec<Edge>, Failure> {
     let rows = db.query(
         EDGES,
         &[
-            &view.source,
-            &resource,
+            &sources,
+            &seed.resource,
+            &seed.entity,
             &spec.outgoing,
             &spec.incoming,
             &spec.predicates,
@@ -198,14 +268,25 @@ fn edges(
             };
             Ok(Edge {
                 id: row.try_get(0)?,
-                from: row.try_get(1)?,
+                from: Node {
+                    resource: row.try_get(1)?,
+                    entity: row.try_get(11)?,
+                },
                 predicate: row.try_get(2)?,
                 status,
                 token: row.try_get(4)?,
-                to: if matches == 1 { row.try_get(7)? } else { None },
+                to: if matches == 1 {
+                    Some(Node {
+                        resource: row.try_get(7)?,
+                        entity: row.try_get(12)?,
+                    })
+                } else {
+                    None
+                },
                 asserting: row.try_get(8)?,
                 evidence: row.try_get(9)?,
                 line: row.try_get(10)?,
+                origin: row.try_get(13)?,
             })
         })
         .collect::<Result<Vec<_>, postgres::Error>>()
@@ -215,10 +296,10 @@ fn edges(
 #[derive(PartialEq, Eq, PartialOrd, Ord)]
 struct Order {
     depth: u8,
-    seed: Uuid,
+    seed: Node,
     incident_direction: Option<Direction>,
     predicate: String,
-    other: Option<Uuid>,
+    other: Option<Node>,
     direction: Direction,
     id: Uuid,
 }
@@ -226,23 +307,31 @@ struct Order {
 pub(super) fn related(
     db: &mut impl GenericClient,
     view: &View,
-    reference: Reference,
+    root: Root,
+    sources: &[Uuid],
     spec: &Spec<'_>,
     page: &Page<'_>,
     cursor: &Cursor<'_>,
 ) -> Result<Json, Failure> {
-    if reference.index != view.index {
+    if root.reference.index != view.index
+        || !db
+            .query_one(
+                "select exists (select from prio_index.resource where id = $1 and source_id = $2)",
+                &[&root.reference.resource, &view.source],
+            )?
+            .try_get::<_, bool>(0)?
+    {
         return super::query::empty_page(page.cursor);
     }
     let position = page.cursor.map(|token| cursor.decode(token)).transpose()?;
     let mut total_work = 0;
     let mut entries = Vec::new();
-    let mut visited = BTreeSet::from([reference.resource]);
+    let mut visited = BTreeSet::from([root.node()]);
     let mut emitted = BTreeSet::new();
-    let mut todo = BTreeSet::from([(0, reference.resource)]);
+    let mut todo = BTreeSet::from([(0, root.node())]);
     while let Some((depth, seed)) = todo.pop_first() {
         let mut incident = Vec::new();
-        for edge in edges(db, view, seed, spec, MAX_EDGE_WORK - total_work)? {
+        for edge in edges(db, sources, seed, spec, MAX_EDGE_WORK - total_work)? {
             total_work += 1;
             for (enabled, direction, applies, other) in [
                 (

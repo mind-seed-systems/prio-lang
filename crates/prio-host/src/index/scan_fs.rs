@@ -98,6 +98,10 @@ pub enum Next {
 /// end, and the walk says so.
 pub const MAX_DIRECTORY_DEPTH: usize = 256;
 
+// Bound the directory names retained for bytewise traversal, including
+// entries outside the filter and pending names at ancestor levels.
+const WALK_ENTRY_LIMIT: usize = 100_000;
+
 /// A directory being read: itself, opened, and the directories in it that
 /// are still to read, in reverse order.
 struct Level {
@@ -221,6 +225,7 @@ pub(crate) fn walk_open_until(
         problems: Vec::new(),
     };
     let mut levels: Vec<Level> = Vec::new();
+    let mut remaining = WALK_ENTRY_LIMIT;
     let mut next = Some((directory, String::new()));
     loop {
         if cancelled() {
@@ -235,7 +240,7 @@ pub(crate) fn walk_open_until(
                 &path,
                 filter,
                 max_file_bytes,
-                &mut state,
+                (&mut state, &mut remaining),
                 cancelled,
                 visit,
             ) {
@@ -325,7 +330,7 @@ fn files(
     path: &str,
     filter: &Filter,
     max_file_bytes: u64,
-    state: &mut Walk,
+    (state, remaining): (&mut Walk, &mut usize),
     cancelled: &dyn Fn() -> bool,
     visit: &mut dyn FnMut(Entry) -> Next,
 ) -> Result<Option<Vec<String>>, String> {
@@ -337,10 +342,16 @@ fn files(
         }
         let entry = entry.map_err(|e| e.to_string())?;
         match entry.file_name().to_str() {
-            Ok("." | "..") => {}
+            Ok("." | "..") => continue,
             Ok(name) => names.push((name.to_string(), entry.file_type())),
             Err(_) => unnamed += 1,
         }
+        if *remaining == 0 {
+            return Err(format!(
+                "the walk exceeded its {WALK_ENTRY_LIMIT}-entry directory budget"
+            ));
+        }
+        *remaining -= 1;
     }
     if unnamed > 0 {
         state.complete = false;

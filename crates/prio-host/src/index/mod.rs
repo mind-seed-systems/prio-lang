@@ -14,3 +14,7 @@ pub mod scan_fs;
 pub mod schema;
 pub mod store;
 pub mod structured;
+
+pub mod maintenance;
+pub mod watch;
+pub mod worker;

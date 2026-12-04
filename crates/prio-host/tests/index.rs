@@ -6,6 +6,8 @@
 
 #[path = "index/evidence.rs"]
 mod evidence;
+#[path = "index/maintenance.rs"]
+mod maintenance;
 mod support;
 
 use std::os::unix::fs::PermissionsExt;
@@ -167,7 +169,7 @@ impl Fixture {
     fn sql(&self, sql: &str) -> String {
         self.pg.psql(
             &self.database,
-            &format!("set prio_index.writer_format = '2'; {sql}"),
+            &format!("set prio_index.writer_format = '3'; {sql}"),
         )
     }
 
@@ -1675,16 +1677,16 @@ fn the_tables_are_made_by_their_migrations_and_a_newer_index_is_left_alone() {
     assert_eq!(
         fixture.sql("select set_name, version, name from prio_migrations order by version"),
         "prio_index|1|the tables of the index\nprio_index|2|retained index identities and evidence\nprio_index|3|publish and import retained evidence
-prio_index|4|durable reconciliation requests\nprio_index|5|scoped projection publication"
+prio_index|4|durable reconciliation requests\nprio_index|5|scoped projection publication\nprio_index|6|operator policy and durable worker queues\nprio_index|7|bounded staged reconciliation\nprio_index|8|retained projection and payload maintenance\nprio_index|9|revision-bound entities and references"
     );
     // A new session finds them made.
     let mut again = fixture.run(json!([]), json!([]), &fixture.grants("."));
     assert_eq!(again.ok("index.records", json!([])), json!([]));
-    assert_eq!(fixture.sql("select count(*) from prio_migrations"), "5");
+    assert_eq!(fixture.sql("select count(*) from prio_migrations"), "9");
     // An index that a newer host set up may hold what this one does not
     // know.
     fixture.sql(
-        "insert into prio_migrations (set_name, version, name, checksum) values ('prio_index', 6, 'later', 'x')",
+        "insert into prio_migrations (set_name, version, name, checksum) values ('prio_index', 10, 'later', 'x')",
     );
     let mut scoped = fixture.run(
         json!([]),

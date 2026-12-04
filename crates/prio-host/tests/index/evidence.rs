@@ -215,3 +215,6 @@ fn a_checked_removal_cites_the_new_manifest_not_the_previous_record() {
         "read|manifest-1\ndeleted|manifest-2"
     );
 }
+
+#[path = "relationships.rs"]
+mod relationships;

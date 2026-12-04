@@ -26,17 +26,17 @@ design, authority and acceptance work.
 
 ## Implementation evidence to date
 
-The retained ledger, single-source native retrieval, explicit named
-reconciliation requests and checked project catalogue view are implemented.
-The original Index API remains available for trusted local programs.
+The retained ledger, bounded staged reconciliation, durable workers,
+scoped native reads and checked project catalogue views are implemented.
+The original Index API remains available in local compatibility mode.
 
 | Phase | Current boundary |
 | --- | --- |
 | 1 | PostgreSQL retains instance and resource identity, supported occupancy, verified revision and acquisition evidence, and normalized Markdown assertions. The resumable step-1 import preserves the evidence it can recover. |
-| 2 | Explicit requests replay committed results and recover abandoned claims under the source lock. Acquisition is still performed inside the scan transaction. Short staged publication and full failure-boundary qualification remain pending. |
-| 3 | Single-source exact, structured and full-text results, declaration resolution, history, provenance and current Markdown edge queries use scoped capabilities and signed pagination. Multi-scope policy, entity traversal and connector-specific edge populations remain pending. |
-| 4 | Existing scan selection and offline extract rebuild are available, including path- and extractor-qualified reconstruction of the current projection. Watcher and timer convergence, targeted invalidation, retained projection replay and retention policy remain pending. |
-| 5 | The retained PostgreSQL store can be dumped and restored with an operator epoch rotation. Shared policy, role provisioning, recovery objectives and representative workload qualification remain pending. |
+| 2 | Bounded session staging keeps acquisition outside the publication transaction. Request replay, session loss, prior-view visibility and revocation are exercised at controlled boundaries. |
+| 3 | Scoped exact, structured and full-text results, declaration resolution, history, provenance and status use signed continuations. Entity traversal covers Markdown, checked typed references and containment. Explicit additional sources are authorized before graph resolution. |
+| 4 | Durable worker grants, coalesced hints, filesystem subscriptions and scheduled sweeps share the staged pipeline. Operators can version policy, pin evidence, expire eligible payloads and replay retained extraction and search projections. Source-level notifications and explicitly qualified re-extraction bound the work. |
+| 5 | Shared role and TLS checks exercise pinned scoped readers, hidden-scope cursor isolation and guest SQL denial. The retained store supports dump, restore and operator epoch rotation. Deployment recovery objectives and representative multi-worker performance remain operational qualification. |
 | 6 | The opt-in local suite indexes an archived public revision and reads retained examples offline. Live provider qualification is separate from scripted fixtures. |
 
 See the [requirements evidence](requirements.md) and [operating guide](indexing.md)

@@ -52,7 +52,10 @@ retain their compatibility behavior. Once a new writer has produced retained
 evidence, recovery to the old host requires a planned restore of the pre-cutover
 backup. Switching binaries alone would discard the meaning of new evidence.
 The import preserves recoverable payload, hashes, locator state and available
-timestamps. It marks imported evidence and starts history from what step 1
+timestamps. Subsequent additive migrations install worker policy, bounded
+session staging, maintenance and typed relationship projections. Relationship
+backfill also records its own durable checkpoint. Readers and workers wait
+for both imports to complete. It marks imported evidence and starts history from what step 1
 actually retained. It cannot restore text previously discarded by deletion.
 
 The subagent contract must request the capabilities below and the host must
@@ -89,7 +92,11 @@ database SQL, source mutation or subagent-invocation powers.
 Restore the PostgreSQL dump into an isolated database while serving is
 stopped. Use the same supported schema and verify the restored migration
 ledger and intended database grants. Scoped readers also check the ledger
-in their read snapshot. Check exact resource IDs, retained
+in their read snapshot. Restore the PostgreSQL roles as part of the deployment's recovery plan.
+Grants bind a login name and its role OID. For a logical restore to a fresh
+cluster, verify the identities of the destination roles and explicitly
+repin any changed OIDs as the operator before enabling shared access.
+Check exact resource IDs, retained
 payload and requests against authorized reads from the backup point. Before
 serving again, rotate the epoch as the database operator:
 
@@ -103,6 +110,97 @@ Protect it with the same authority as the source store. PostgreSQL dump and
 restore qualification covers the retained store and pending request state.
 It does not cover automated point-in-time recovery or reconstructing a lost
 ledger from the live sources.
+
+### Reconcile as a durable worker
+
+Initialize the store using a trusted migration role before starting workers.
+Provision a `prio_index.worker_grant` row as the database operator. Bind it
+to the authenticated PostgreSQL role name and its current OID from
+`pg_catalog.pg_roles`, a worker principal, a checked namespace and source,
+the canonical owner document path and SHA-256, and the independent acquisition
+capabilities. Permit only the intended `fs.read:<absolute directory>` or
+`github.read:<owner>/<repository>` scopes. Set concrete item, byte, time and
+schedule limits in the grant. Worker SQL roles need temporary table access
+and the Index publisher privileges. The frontend checks the document and
+reads its Index declaration without building or running any script.
+
+```sh
+prio index-worker source.prio --config host.toml --worker library --source documents
+prio index-worker source.prio --config host.toml --worker library --source documents --watch
+prio index-worker source.prio --config host.toml --worker library --source documents --hint
+```
+
+A one-shot invocation takes a due or dirty claim. `--watch` starts with a
+sweep, then uses filesystem hints for a filesystem source and the configured
+schedule for all connectors. GitHub acquisition also requires `--github gh`.
+On Linux the observer subscribes to pinned directory descriptors and filters
+ordinary file hints using the declared selectors. Directory changes, overflow
+and lost subscriptions prompt revalidation. A periodic full sweep recovers
+missed hints and a volume that returns. A failed acquisition leaves the prior
+view available as stale and can be retried on the next schedule. The hint
+command only coalesces durable queue state and wakes the authorized listener.
+A lost notification leaves the queue in PostgreSQL for recovery. A newly
+started worker always wakes to reconcile its source.
+
+Claim, acquisition and publication use the shared maintenance lock and the
+source lock. Acquisition writes bounded batches to a private per-session
+PostgreSQL stage. Losing the session discards the stage. Readers keep the
+previous committed view until the new publication and the durable request
+result commit together. The final transaction checks the source generation,
+attempt and current operator grant revision. A revoked worker closes only
+its interrupted attempt and leaves retained content and the publication
+watermark in place. A later authorized claim can recover the request.
+
+### Shared role and policy setup
+
+Use authenticated Unix sockets for local operators, or TLS with an explicit
+CA and verified host for TCP. Provision separate PostgreSQL logins and a
+reserved Index connection for worker, reader and operator processes. Give
+ordinary guest database roles no Index schema, table or function privileges.
+Allow a scoped reader to select the required retained projections, migration
+ledger and readiness row. Grant `EXECUTE` on `prio_index.read_policy` to
+scoped reader roles. Provision an exact program/document pin and permitted
+source in `prio_index.reader_grant`; history is a separate permission.
+
+On an initialized store, enable `prio_index.policy_mode.require_scoped` as
+the operator before using shared roles. Authorize a checked declaration or
+observation publisher by exact authenticated role, namespace, document path
+and digest in `prio_index.author_grant`. Give only that publisher's reserved
+connection the required Index writer privileges and access to
+`prio_index.author_write_allowed`. Worker privileges include the staged
+publisher relations, the role-restricted grant and queue, and access to
+`prio_index.worker_policy_fence`. The ordinary guest connection map omits
+the reserved Index alias. Use a distinct operator configuration to initialize
+schema and provision policy. A policy edit and an in-flight publication are
+ordered by their PostgreSQL row lock. Read pages use the policy and retained
+view from the same snapshot. A change to an unrelated grant leaves an
+otherwise valid cursor usable.
+
+### Retain and rebuild under the operator role
+
+Provision the exact authenticated operator role and its current OID in
+`prio_index.maintenance_operator`, and grant that role `EXECUTE` on the
+operator function. Keep its Index connection reserved in a separate
+operator configuration. `prio index-admin` accepts the following operations,
+with an explicit `--config` and `--scope namespace/source`.
+
+| Operation | Input |
+| --- | --- |
+| `policy` | `version`, `min_age_seconds`, `keep_revisions`, `reason` |
+| `pin` | `request_id`, `resource_id`, `revision`, `hold_seconds` if needed, `reason` |
+| `unpin` | `request_id`, `reason` |
+| `preview` | `version`, optional `limit` |
+| `expire` | `version`, `request_id`, `reason`, optional `limit` |
+| `replay` | Optional `resource_id` and `limit` |
+
+Supply the record through `--input` or `--input-file`. Preview the bound
+policy before expiring payloads. Versioned policies act on old retained
+payloads with an audited idempotency key and preserve stable IDs, revision
+metadata, acquisitions and the protected current, recent, pinned and
+assertion-supported evidence. A payload used by another revision remains.
+Replay uses stored extraction selections and verified text to restore
+derived pointers and search vectors while sources are unavailable. Keep a
+PostgreSQL backup for loss of the authoritative ledger itself.
 
 ## Kinds of information
 

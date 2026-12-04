@@ -133,10 +133,19 @@ impl<'a> Scope<'a> {
     ) -> Result<Self, HostError> {
         let requested =
             string(fields, "scope", 512)?.ok_or_else(|| argument("'scope' is required"))?;
+        Self::authorize_name(requested, class, context)
+    }
+
+    fn authorize_name(
+        requested: &'a str,
+        class: &str,
+        context: &Context<'_>,
+    ) -> Result<Self, HostError> {
         let (namespace, binding) = requested
             .split_once('/')
             .filter(|(namespace, binding)| {
-                prio_lang::doc::is_name(namespace)
+                requested.len() <= 512
+                    && prio_lang::doc::is_name(namespace)
                     && !binding.is_empty()
                     && binding
                         .bytes()
@@ -160,19 +169,48 @@ pub(super) struct View {
     pub(super) source: Uuid,
     generation: Option<i64>,
     key: Vec<u8>,
+    policy_mode: Uuid,
+    reader_policy: Option<Uuid>,
 }
 
 impl View {
-    fn open(db: &mut impl GenericClient, scope: &Scope<'_>) -> Result<Option<Self>, Failure> {
+    fn open(
+        db: &mut impl GenericClient,
+        scope: &Scope<'_>,
+        context: &Context<'_>,
+        current: bool,
+        history: bool,
+    ) -> Result<Option<Self>, Failure> {
+        let owner = context
+            .document
+            .and_then(std::path::Path::to_str)
+            .unwrap_or_default();
+        let digest = context
+            .manifest
+            .pointer("/source/sha256")
+            .and_then(Json::as_str)
+            .unwrap_or_default();
+        let row = db.query_one("select allowed, mode_revision, grant_revision from prio_index.read_policy($1,$2,$3,$4,$5,$6)",
+            &[&scope.namespace, &scope.binding, &owner, &digest, &current, &history])?;
+        if !row.try_get::<_, bool>(0)? {
+            return Err(HostError::new(
+                "index.policy_denied",
+                "the Index policy did not authorize this operation",
+            )
+            .into());
+        }
+        let policy_mode = row.try_get(1)?;
+        let reader_policy = row.try_get(2)?;
         let row = db.query_one(
-            "select i.id, i.serving_epoch, s.id, greatest(s.last_publication, s.last_projection), i.cursor_key, b.phase
+            "select i.id, i.serving_epoch, s.id, greatest(s.last_publication, s.last_projection), i.cursor_key, (b.phase = 5 and g.phase = 2)
                 , (select array(select checksum from prio_migrations where set_name = $3 order by version))
              from prio_index.instance i cross join prio_index.legacy_backfill b
+             cross join prio_index.relationship_backfill g
              left join prio_index.source s on s.namespace = $1 and s.binding = $2
-             where i.singleton and b.singleton",
+             where i.singleton and b.singleton and g.singleton",
             &[&scope.namespace, &scope.binding, &super::schema::SET],
         )?;
-        if row.try_get::<_, i32>(5)? != 5 {
+        if !row.try_get::<_, bool>(5)? {
             return Err(HostError::new(
                 "index.unavailable",
                 "retained Index migration is incomplete",
@@ -199,6 +237,8 @@ impl View {
             source,
             generation: row.try_get(3)?,
             key: row.try_get(4)?,
+            policy_mode,
+            reader_policy,
         }))
     }
 }
@@ -248,6 +288,8 @@ impl<'a> Cursor<'a> {
             view.epoch.to_string(),
             view.source.to_string(),
             view.generation,
+            view.policy_mode.to_string(),
+            view.reader_policy.map(|revision| revision.to_string()),
             scope.requested,
             operation,
             criteria,
@@ -342,23 +384,43 @@ const GET: &str = "select r.kind, c.locator, c.presence, c.outcome, c.classifica
         c.revision_sequence, v.sequence, encode(v.sha256, 'hex'), v.bytes, v.content_state,
         ($5 is true and octet_length(p.body) > $6) as payload_limited,
         case when $5 and octet_length(p.body) <= $6 then p.body end,
-        not c.fresh or (s.connector <> 'checked-document' and a.publication is distinct from s.last_publication)
+        not c.fresh or (s.connector <> 'checked-document' and a.publication is distinct from s.last_publication),
+        floor(extract(epoch from case when $4 is null then a.retrieved_at else (
+            select verified.retrieved_at from prio_index.acquisition verified
+            where verified.resource_id = r.id and verified.revision_sequence = $4
+                and verified.outcome = 'read' and verified.retrieved_at is not null
+            order by verified.publication, verified.id limit 1
+        ) end))::bigint,
+        entity.kind, entity.namespace, entity.name, entity.line, entity.properties, entity.version
      from prio_index.resource r
      join prio_index.source s on s.id = r.source_id
      join prio_index.resource_current c on c.resource_id = r.id
      left join prio_index.acquisition a on a.id = c.last_verified_acquisition
      left join prio_index.revision v on v.resource_id = r.id and v.sequence = coalesce($4, c.revision_sequence)
      left join prio_index.payload p on p.id = v.payload_id
+     left join lateral (
+         select e.entity_id, e.kind, e.namespace, e.name, e.line, e.properties, x.version
+         from prio_index.entity_version e
+         join prio_index.extraction x on x.id = e.extraction_id and x.resource_id = r.id
+         where e.resource_id = r.id and e.entity_id = $7::uuid
+             and x.revision_sequence = v.sequence and v.content_state <> 'expired'
+             and ($4 is not null or exists (
+                 select from prio_index.active_extraction a
+                 where a.resource_id = r.id and a.extraction_id = x.id))
+         order by x.version desc, x.recorded_at desc, x.id limit 1
+     ) entity on true
      where r.source_id = $1 and r.id = $2 and ($3 or c.presence <> 'deleted')
-       and ($4::bigint is null or v.sequence is not null)";
+       and ($4::bigint is null or v.sequence is not null)
+       and ($7 is null or entity.entity_id is not null)";
 
 fn get(
     db: &mut impl GenericClient,
     view: &View,
-    reference: Reference,
+    target: related::Root,
     revision: Option<i64>,
     payload: bool,
 ) -> Result<Json, Failure> {
+    let reference = target.reference;
     if reference.index != view.index {
         return Ok(Json::Null);
     }
@@ -371,20 +433,31 @@ fn get(
             &revision,
             &payload,
             &(MAX_PAYLOAD_BYTES as i32),
+            &target.entity,
         ],
     )?
     else {
         return Ok(Json::Null);
     };
-    Ok(json!({
-        "ref": reference.value(), "kind": row.try_get::<_, String>(0)?,
+    let mut result = json!({
+        "ref": target.value(), "kind": row.try_get::<_, String>(0)?,
         "locator":row.try_get::<_, String>(1)?, "presence":row.try_get::<_, String>(2)?,
         "outcome":row.try_get::<_, String>(3)?, "classification":row.try_get::<_, String>(4)?,
         "current_revision":row.try_get::<_, Option<i64>>(5)?, "revision":row.try_get::<_, Option<i64>>(6)?,
         "sha256":row.try_get::<_, Option<String>>(7)?, "bytes":row.try_get::<_, Option<i64>>(8)?,
         "content_state":row.try_get::<_, Option<String>>(9)?, "payload_limited":row.try_get::<_, Option<bool>>(10)?.unwrap_or(false),
-        "payload":row.try_get::<_, Option<String>>(11)?, "stale":row.try_get::<_, bool>(12)?,
-    }))
+        "payload":row.try_get::<_, Option<String>>(11)?, "stale":row.try_get::<_, bool>(12)?, "acquired_at":row.try_get::<_, Option<i64>>(13)?,
+    });
+    if target.entity.is_some() {
+        result["kind"] = json!(row.try_get::<_, String>(14)?);
+        result["namespace"] = json!(row.try_get::<_, String>(15)?);
+        result["name"] = json!(row.try_get::<_, String>(16)?);
+        result["line"] = json!(row.try_get::<_, Option<i32>>(17)?);
+        result["data"] = row.try_get(18)?;
+        result["extractor_version"] = json!(row.try_get::<_, i32>(19)?);
+        result["origin"] = json!("source-derived");
+    }
+    Ok(result)
 }
 
 const QUERY: &str = "select r.id, r.kind, c.locator, c.presence, c.outcome, c.classification,
@@ -681,18 +754,61 @@ fn evidence(
     ))
 }
 
+const STATUS: &str = "select a.public_ref, a.status,
+        floor(extract(epoch from a.started_at))::bigint,
+        floor(extract(epoch from a.ended_at))::bigint,
+        a.complete, a.seen, a.added, a.changed, a.unchanged, a.deleted, a.unreadable, a.unconfirmed
+     from prio_index.source s
+     join prio_index.scans a on a.source = s.legacy_id
+     join prio_index.publication p on p.legacy_scan_id = a.id
+     where s.id = $1 and a.status <> 'running' and ($2::text is null or a.status = $2)
+       and ($3::uuid is null or a.id < (select prior.id from prio_index.scans prior
+         where prior.source = s.legacy_id and prior.public_ref = $3))
+     order by a.id desc limit $4";
+
+fn status(
+    db: &mut impl GenericClient,
+    view: &View,
+    state: Option<&str>,
+    page: &Page<'_>,
+    cursor: &Cursor<'_>,
+) -> Result<Json, Failure> {
+    let position = page.cursor.map(|token| cursor.decode(token)).transpose()?;
+    let attempt = cursor_id(position.as_ref())?;
+    let entries = db.query(STATUS, &[&view.source, &state, &attempt, &(page.limit + 1)])?
+        .into_iter().map(|row| {
+            let id = row.try_get::<_, Uuid>(0)?.to_string();
+            Ok((json!(id), json!({
+                "attempt_id":id, "status":row.try_get::<_, String>(1)?,
+                "started_at":row.try_get::<_, i64>(2)?, "ended_at":row.try_get::<_, i64>(3)?,
+                "complete":row.try_get::<_, Option<bool>>(4)?, "seen":row.try_get::<_, i64>(5)?,
+                "added":row.try_get::<_, i64>(6)?, "changed":row.try_get::<_, i64>(7)?,
+                "unchanged":row.try_get::<_, i64>(8)?, "deleted":row.try_get::<_, i64>(9)?,
+                "unreadable":row.try_get::<_, i64>(10)?, "unconfirmed":row.try_get::<_, i64>(11)?,
+            })))
+        }).collect::<Result<Vec<_>, postgres::Error>>()?;
+    Ok(finish_page(
+        entries,
+        page.limit,
+        cursor,
+        |entry| entry.0.clone(),
+        |entry| entry.1,
+    ))
+}
+
 pub(crate) struct Request<'a> {
     scope: Scope<'a>,
     operation: Operation<'a>,
 }
 
 enum Operation<'a> {
-    Get(Reference, Option<i64>, bool),
+    Get(related::Root, Option<i64>, bool),
     Query(Filter<'a>, Page<'a>),
     Search(Filter<'a>, &'a str, Page<'a>),
     Resolve(&'a str, String, Page<'a>),
     Evidence(Reference, Page<'a>, bool),
-    Related(Reference, related::Spec<'a>, Page<'a>),
+    Related(related::Root, related::Spec<'a>, Vec<Scope<'a>>, Page<'a>),
+    Status(Option<&'a str>, Page<'a>),
 }
 
 impl<'a> Request<'a> {
@@ -749,9 +865,21 @@ impl<'a> Request<'a> {
                     Operation::Resolve(kind, format!("{kind}:{name}"), Page::parse(args, 1, call)?),
                 )
             }
+            "index.status" => {
+                let options = record(args, 0, call, &["scope", "status"])?;
+                let scope = Scope::authorize(options, "index.query", context)?;
+                let state = string(options, "status", 16)?;
+                if state.is_some_and(|state| !matches!(state, "complete" | "partial" | "failed")) {
+                    return Err(argument("'status' must be complete, partial or failed"));
+                }
+                (scope, Operation::Status(state, Page::parse(args, 1, call)?))
+            }
             "index.get" => {
-                let reference =
-                    Reference::parse(record(args, 0, call, &["index_id", "resource_id"])?)?;
+                let reference = record(args, 0, call, &["index_id", "resource_id", "entity_id"])?;
+                let target = related::Root {
+                    reference: Reference::parse(reference)?,
+                    entity: id(reference, "entity_id")?,
+                };
                 let options = record(args, 1, call, &["scope", "revision", "payload"])?;
                 let revision = number(options, "revision", i64::MAX)?;
                 let scope = Scope::authorize(options, "index.query", context)?;
@@ -762,24 +890,59 @@ impl<'a> Request<'a> {
                 }
                 (
                     scope,
-                    Operation::Get(reference, revision, flag(options, "payload")?),
+                    Operation::Get(target, revision, flag(options, "payload")?),
                 )
             }
             "index.related" => {
-                let reference =
-                    Reference::parse(record(args, 0, call, &["index_id", "resource_id"])?)?;
+                let root = record(args, 0, call, &["index_id", "resource_id", "entity_id"])?;
+                let root = related::Root {
+                    reference: Reference::parse(root)?,
+                    entity: id(root, "entity_id")?,
+                };
                 let fields = record(
                     args,
                     1,
                     call,
-                    &["scope", "mode", "direction", "depth", "predicates"],
+                    &[
+                        "scope",
+                        "scopes",
+                        "mode",
+                        "direction",
+                        "depth",
+                        "predicates",
+                    ],
                 )?;
                 let scope = Scope::authorize(fields, "index.query", context)?;
+                let additional = field(fields, "scopes")
+                    .map(|extra| {
+                        let extra = extra
+                            .as_array()
+                            .filter(|items| items.len() <= 7)
+                            .ok_or_else(|| {
+                                argument("'scopes' must hold at most seven additional scope names")
+                            })?;
+                        let mut granted = Vec::new();
+                        for entry in extra {
+                            let name = entry
+                                .as_str()
+                                .ok_or_else(|| argument("each additional scope must be a name"))?;
+                            let checked = Scope::authorize_name(name, "index.query", context)?;
+                            if name != scope.requested {
+                                granted.push(checked);
+                            }
+                        }
+                        granted.sort_unstable_by_key(|scope| scope.requested);
+                        granted.dedup_by_key(|scope| scope.requested);
+                        Ok::<_, HostError>(granted)
+                    })
+                    .transpose()?
+                    .unwrap_or_default();
                 (
                     scope,
                     Operation::Related(
-                        reference,
+                        root,
                         related::Spec::parse(fields)?,
+                        additional,
                         Page::parse(args, 2, call)?,
                     ),
                 )
@@ -815,7 +978,16 @@ impl<'a> Request<'a> {
                     .read_only(true)
                     .isolation_level(IsolationLevel::RepeatableRead)
                     .start()?;
-                let view = View::open(&mut db, &self.scope)?;
+                let history_only = matches!(&self.operation, Operation::Evidence(..));
+                let requested_history =
+                    history_only || matches!(&self.operation, Operation::Get(_, Some(_), _));
+                let view = View::open(
+                    &mut db,
+                    &self.scope,
+                    context,
+                    !history_only,
+                    requested_history,
+                )?;
                 let result = match (self.operation, view) {
                     (Operation::Get(reference, revision, payload), Some(view)) => {
                         get(&mut db, &view, reference, revision, payload)?
@@ -836,6 +1008,12 @@ impl<'a> Request<'a> {
                         empty["ranking_profile"] = json!("simple-websearch-prefix-1");
                         empty
                     }
+                    (Operation::Status(state, page), Some(view)) => {
+                        let cursor =
+                            Cursor::bind(&view, &self.scope, call, &json!(state), context)?;
+                        status(&mut db, &view, state, &page, &cursor)?
+                    }
+                    (Operation::Status(_, page), None) => empty_page(page.cursor)?,
                     (Operation::Resolve(kind, locator, page), Some(view)) => {
                         let cursor = Cursor::bind(
                             &view,
@@ -856,15 +1034,33 @@ impl<'a> Request<'a> {
                             Cursor::bind(&view, &self.scope, call, &reference.value(), context)?;
                         evidence(&mut db, &view, reference, &page, &cursor, which)?
                     }
-                    (Operation::Related(reference, spec, page), Some(view)) => {
-                        let criteria = json!([reference.value(), spec.criteria()]);
+                    (Operation::Related(root, spec, additional, page), Some(view)) => {
+                        let mut sources = vec![view.source];
+                        let mut authorities = Vec::new();
+                        for scope in additional {
+                            let scoped = View::open(&mut db, &scope, context, true, false)?;
+                            if let Some(extra_view) = scoped {
+                                sources.push(extra_view.source);
+                                authorities.push(json!([
+                                    scope.requested,
+                                    extra_view.source.to_string(),
+                                    extra_view.generation,
+                                    extra_view
+                                        .reader_policy
+                                        .map(|revision| revision.to_string())
+                                ]));
+                            } else {
+                                authorities.push(json!([scope.requested, null]));
+                            }
+                        }
+                        let criteria = json!([root.value(), spec.criteria(), authorities]);
                         let cursor = Cursor::bind(&view, &self.scope, call, &criteria, context)?;
-                        related::related(&mut db, &view, reference, &spec, &page, &cursor)?
+                        related::related(&mut db, &view, root, &sources, &spec, &page, &cursor)?
                     }
                     (
                         Operation::Query(_, page)
                         | Operation::Evidence(_, page, _)
-                        | Operation::Related(_, _, page),
+                        | Operation::Related(_, _, _, page),
                         None,
                     ) => empty_page(page.cursor)?,
                 };

@@ -267,3 +267,103 @@ fn github_scans_roll_back_if_the_repository_name_resolves_to_a_different_id() {
     assert!(log.unscripted().is_empty(), "{:?}", log.unscripted());
     assert!(log.unused().is_empty(), "{:?}", log.unused());
 }
+
+#[test]
+fn a_lost_staging_session_releases_its_claim_without_publishing() {
+    use std::sync::mpsc::{self, Receiver, SyncSender};
+    use std::time::Duration;
+
+    use prio_host::modules::github::{Request, Transport, TransportError};
+
+    struct StagingGate {
+        fixture: Fixture,
+        ready: SyncSender<()>,
+        resume: Receiver<()>,
+    }
+
+    impl Transport for StagingGate {
+        fn send(&mut self, request: &Request) -> Result<Response, TransportError> {
+            if request.path == ISSUES {
+                self.ready.send(()).unwrap();
+                self.resume.recv_timeout(Duration::from_secs(15)).unwrap();
+            }
+            self.fixture.send(request)
+        }
+    }
+
+    let Some(pg) = support::server() else { return };
+    let name = "index_github_staging_interrupted";
+    let url = pg.database(name);
+    let connector = |transport: Box<dyn Transport>| {
+        Index::new(ConnectionConfig::new(&url)).with_github(Rc::new(RefCell::new(GitHub::new(
+            transport,
+            Box::new(MemoryLedger::default()),
+        ))))
+    };
+    let mut baseline = connector(Box::new(snapshot(Fixture::new(), COMMIT, 41, false)));
+    call(&mut baseline, true, "index.scan", json!(["remote"])).unwrap();
+    drop(baseline);
+    let entries: Vec<_> = (0..129)
+        .map(|id| json!({"path": format!("link-{id:03}"), "type": "blob", "mode": "120000"}))
+        .collect();
+    let fixture = repository_tree(
+        Fixture::new(),
+        OTHER_COMMIT,
+        41,
+        OTHER_TREE,
+        json!(entries),
+        false,
+    )
+    .get(ISSUES, json!([]))
+    .get(REPO, repository(41));
+    let request = json!(["remote", "interrupted"]);
+    let (ready, staged) = mpsc::sync_channel(0);
+    let (resume, proceed) = mpsc::sync_channel(0);
+    std::thread::scope(|scope| {
+        let worker = scope.spawn(|| {
+            let mut index = connector(Box::new(StagingGate {
+                fixture,
+                ready,
+                resume: proceed,
+            }));
+            call(&mut index, true, "index.reconcile", request.clone())
+        });
+        staged.recv_timeout(Duration::from_secs(15)).unwrap();
+        let old_data = pg.psql(name, "select count(*), max(text) from prio_index.documents");
+        let session = pg.psql(name,
+            "select pid, state, xact_start is null from pg_stat_activity where datname = current_database() \
+             and query like 'insert into pg_temp.prio_scan_documents%' and pid <> pg_backend_pid()");
+        let pid = session.split('|').next().unwrap();
+        let terminated = pg.psql(name, &format!("select pg_terminate_backend({pid}, 5000)"));
+        resume.send(()).unwrap();
+        assert_eq!(old_data, "1|# Note");
+        assert!(session.ends_with("|idle|t"), "{session}");
+        assert_eq!(terminated, "t");
+        assert!(worker.join().unwrap().is_err());
+    });
+    assert_eq!(
+        pg.psql(name, "select count(*), max(text) from prio_index.documents"),
+        "1|# Note"
+    );
+    assert_eq!(
+        pg.psql(
+            name,
+            "select count(*) from pg_class where relname = 'prio_scan_documents'"
+        ),
+        "0"
+    );
+
+    let mut retry = connector(Box::new(snapshot(Fixture::new(), OTHER_COMMIT, 41, false)));
+    let complete = call(&mut retry, true, "index.reconcile", request.clone()).unwrap();
+    let replayed = call(&mut retry, true, "index.reconcile", request).unwrap();
+    assert_eq!(complete, replayed);
+    assert_eq!(complete["status"], "complete");
+    assert_eq!(
+        pg.psql(name, "select state, attempts from prio_index.reconciliation_request where request_key = 'interrupted'"),
+        "complete|2"
+    );
+    assert_eq!(
+        pg.psql(name, "select string_agg(o, ',' order by id) from (select id, status as o from prio_index.scans) s"),
+        "complete,failed,complete"
+    );
+}

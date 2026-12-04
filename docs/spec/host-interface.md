@@ -1,6 +1,6 @@
 # The host interface
 
-Interface version 0.0.3, protocol version 1. This document is normative for the
+Interface version 0.0.4, protocol version 1. This document is normative for the
 boundary between a compiled Prio program and its host. The single definition
 of the function list is `crates/prio-rt/src/api.rs`; this document describes
 it.
@@ -28,7 +28,7 @@ line of JSON. The program speaks first.
 
 | From | Message | Reply |
 | --- | --- | --- |
-| program | `{"op":"hello","protocol":1,"build":KEY,"interface":"0.0.3"}` | The input, or a refusal |
+| program | `{"op":"hello","protocol":1,"build":KEY,"interface":"0.0.4"}` | The input, or a refusal |
 | program | `{"op":"call","fn":NAME,"args":[…]}` | A result |
 | program | `{"op":"print","text":TEXT}` | none |
 | program | `{"op":"finish","ok":true,"values":[…]}` | none |
@@ -143,9 +143,9 @@ The limits of a run are the host's, tightened by the contract's `timeout` and
 
 A run is cancelled when whoever started it says so. `prio run` cancels its
 run when it receives an interrupt (SIGINT) or a termination signal (SIGTERM),
-and then exits with status 130. The program runs in a process group of its
-own, so an interrupt typed at a terminal reaches the host and not the
-program, which it would end where it stands.
+and then exits with status 130. The launcher creates a separate session
+before starting the sandbox wrappers. Terminal interrupts reach the host.
+The host ends the isolated process group when forced cancellation is due.
 
 When a run is cancelled, the host answers the program's next call with a
 cancellation instead of performing it. The program unwinds: cancellation is
@@ -468,14 +468,15 @@ stores for data that must be isolated from different index readers.
 
 #### Retained Index reads and reconciliation
 
-The host still serves previously compiled guests using `0.0.2` or `0.2`.
-The additions below use interface `0.0.3` and wire protocol `1`.
+The compatibility aliases `0.0.3`, `0.0.2` and `0.2` remain accepted.
+The current retained interface is `0.0.4` over wire protocol `1`.
 
 | Function | Capability | Result |
 | --- | --- | --- |
 | `index.reconcile(name, request)` | Same grants as `index.scan` | Scan result with its `request` key. A repeat of the committed request returns the stored result. |
 | `index.query(spec [, page])` | `index.query:<scope>` | Exact, structured or full-text matches in a single authorized source. |
 | `index.resolve(selector [, page])` | `index.query:<scope>` | Checked record or schema candidates and `missing`, `unique` or `ambiguous` status. |
+| `index.status(filter [, page])` | `index.query:<scope>` | Published terminal scan summaries with opaque attempt IDs. |
 | `index.get(ref, options)` | `index.query:<scope>`, plus `index.history:<scope>` for an explicit revision | Metadata with optional retained payload, or `nil` when absent in the authorized source. |
 | `index.history(ref [, page])` | `index.history:<scope>` | Retained content revisions in descending sequence. |
 | `index.provenance(ref [, page])` | `index.history:<scope>` | Retained acquisition evidence in descending publication and evidence order. |
@@ -490,8 +491,9 @@ and the host grant for retained reads. Never supply the legacy whole-store
 `index.read` grant to a guest whose access must be scoped.
 
 References contain `index_id` and `resource_id` as opaque UUID strings.
-Supply `scope` in the `index.get` options and in `index.query`,
-`index.resolve` and `index.related` specs. For `index.history` and
+`index.get` and `index.related` also accept `entity_id` to address an entity
+owned by that resource. Supply `scope` in the `index.get` options and in `index.query`,
+`index.resolve`, `index.status` and `index.related` specs. For `index.history` and
 `index.provenance`, add `scope` to the reference record itself. Any reference
 outside the selected scope is absent in that view.
 
@@ -508,6 +510,20 @@ resource-local sequence) and `payload=true`. Its payload is text when
 retained and at most 64 KiB. An oversized payload reports `payload_limited`.
 Exact history can read through deletion. A current lookup reports freshness
 and presence alongside the latest retained revision when available.
+`acquired_at` is the Unix time in seconds of the supplying verified read.
+For an explicit revision it refers to the first retained verified acquisition
+with a known time. A legacy import may have no recoverable timestamp.
+An entity result reports its `kind`, `namespace`, `name`, `line` when
+available, extractor `data`, `extractor_version` and `origin`. A current
+lookup requires an active extraction of the entity. An explicit revision
+selects the highest retained extractor version for the requested resource
+revision while its content is available. `payload=true` returns the owning
+resource revision's retained text under the same byte limit.
+
+`index.status` accepts `scope` and an optional `status` of `complete`,
+`partial` or `failed`. It pages through published terminal attempts and
+returns timestamps in Unix seconds and scoped counters. The attempt UUID
+excludes database-global sequence information.
 
 List operations accept `{limit, cursor}` with a default of 20 and a maximum
 of 100 items. Responses contain `items` and `next` when there is another
@@ -519,11 +535,16 @@ its grants again and reads a single PostgreSQL snapshot.
 
 `index.related` accepts `mode` (`incident` by default, or `traverse`),
 `direction` (`incoming`, `outgoing`, or `both` by default) and up to 16
-`predicates`. Traversal defaults to depth 2 with a maximum of 8. The call
+`predicates`. Add `scopes` with up to seven additional explicitly authorized
+sources when resolving a declaration selector across sources. Use an optional
+`entity_id` to start at a normalized entity belonging to the referenced
+resource. Traversal defaults to depth 2 with a maximum of 8. The call
 fails with `index.work_limit` when it encounters more than 1,000 candidate
 assertions. Current Markdown link assertions resolve relative locators in
 the asserting root. Unsupported, external and unresolved assertions retain
-their original token. Traversal follows unique, eligible in-scope targets.
+their original token. Checked typed references resolve only against eligible
+authorized declarations. Source-derived containment binds a document to its
+normalized entities. Traversal follows unique, eligible targets.
 Incoming assertions, endpoint IDs and candidate counts are filtered before
 being reported. The edge includes the assertion ID and its evidence ID
 when retained. Reading the acquisition itself requires `index.history`.
@@ -538,8 +559,11 @@ configuration. Reuse a key after uncertain acknowledgement. A different
 configuration with the same key returns `index.request_conflict`. An
 abandoned or retryable claim can be retried up to three attempts. A
 cancelled or terminally failed request needs a new key for a new scan.
-The current worker runs inside the active host invocation. Requests do
-not provide an unattended scheduler or ongoing source authority.
+A guest request has the authority of the active host invocation. Unattended
+work uses `prio index-worker` and a separate operator-provisioned grant.
+With shared policy enabled, filesystem and forge acquisition use this
+worker path. A checked author can still apply an explicitly pinned document
+under its own operator-granted authority.
 
 #### Legacy scan and read behavior
 
@@ -968,6 +992,7 @@ a host refuses a program built for another version rather than guess.
 | 0.0.1 | The first interface |
 | 0.0.2 | `github.tree` and the baseline persistent `index.*` API. |
 | 0.0.3 | Scoped retained Index queries, named reconciliation requests and `git.observe`. |
+| 0.0.4 | Scoped attempt status, acquisition timestamps, entity-aware relationships and authoritative shared read policy. |
 
 The interface version is independent of the document format, wire protocol,
 index schema and project milestones. See the [version map](../README.md#current-state).
