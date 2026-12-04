@@ -2,6 +2,8 @@
 
 pub mod commands;
 pub mod driver;
+pub mod index_admin;
+pub mod index_worker;
 mod package;
 pub mod runtime;
 pub mod rustc_diag;

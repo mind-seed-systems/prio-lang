@@ -18,12 +18,13 @@
 //! * **A cancelled run stops its statement.** While a statement runs, a
 //!   thread watches the run's cancellation flag and asks the server to cancel.
 //!
-//! TLS is not supported: connections are in the clear, which is right for a
-//! Unix socket and for nothing that crosses a network one does not trust.
+//! Use a Unix socket or an explicitly configured verified TLS connection.
+//! PostgreSQL sessions and their cancellation channel use the same transport.
 
 mod convert;
 mod numeric;
 mod sql;
+mod transport;
 
 use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet};
@@ -34,7 +35,7 @@ use std::time::{Duration, Instant};
 
 use postgres::error::{Severity, SqlState};
 use postgres::types::ToSql;
-use postgres::{CancelToken, Client, NoTls};
+use postgres::{CancelToken, Client};
 use serde_json::{Value as Json, json};
 use sha2::{Digest, Sha256};
 
@@ -47,6 +48,7 @@ use super::core::sha256_hex;
 use super::{Context, Module};
 use crate::config::ConnectionConfig;
 use crate::error::{HostError, arg_list, arg_str, bad_argument};
+use transport::Transport;
 
 /// The class of a connection handle.
 const HANDLE_CLASS: &str = "db.conn";
@@ -162,6 +164,10 @@ pub fn error_from(error: &postgres::Error) -> HostError {
 /// Opens a client for a configured connection and sets the statement
 /// timeout of its session. A failure is `db.unavailable`.
 pub fn open_client(config: &ConnectionConfig) -> Result<Client, HostError> {
+    open_transport(config).map(|(client, _)| client)
+}
+
+fn open_transport(config: &ConnectionConfig) -> Result<(Client, Transport), HostError> {
     let settings = config.client_config().map_err(|problem| {
         HostError::new(
             "db.unavailable",
@@ -175,14 +181,15 @@ pub fn open_client(config: &ConnectionConfig) -> Result<Client, HostError> {
         host.message = format!("cannot connect: {}", host.message);
         host
     };
-    let mut client = settings.connect(NoTls).map_err(unavailable)?;
+    let transport = Transport::configured(config.tls_ca_file.as_deref())?;
+    let mut client = transport.connect(&settings).map_err(unavailable)?;
     client
         .batch_execute(&format!(
             "SET statement_timeout = {}",
             config.statement_timeout_ms
         ))
         .map_err(unavailable)?;
-    Ok(client)
+    Ok((client, transport))
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -209,12 +216,12 @@ struct Watcher {
 }
 
 impl Watcher {
-    fn start(token: CancelToken) -> std::io::Result<Watcher> {
+    fn start(token: CancelToken, transport: Transport) -> std::io::Result<Watcher> {
         let shared = Arc::new((Mutex::new(Watch::default()), Condvar::new()));
         let theirs = shared.clone();
         let thread = std::thread::Builder::new()
             .name("prio-db-cancel".to_string())
-            .spawn(move || watch(&theirs, &token))?;
+            .spawn(move || watch(&theirs, &token, &transport))?;
         Ok(Watcher {
             shared,
             thread: Some(thread),
@@ -255,7 +262,7 @@ impl Drop for Watcher {
     }
 }
 
-fn watch(shared: &(Mutex<Watch>, Condvar), token: &CancelToken) {
+fn watch(shared: &(Mutex<Watch>, Condvar), token: &CancelToken, transport: &Transport) {
     let (state, wake) = shared;
     let mut watch = lock(state);
     loop {
@@ -270,7 +277,7 @@ fn watch(shared: &(Mutex<Watch>, Condvar), token: &CancelToken) {
         if due && cancel.load(Ordering::SeqCst) {
             // The server does not say whether a request arrived in time.
             // The statement ending is the answer.
-            let _ = token.cancel_query(NoTls);
+            let _ = transport.cancel(token);
             watch.asked = Some(Instant::now());
         }
         watch = wake
@@ -480,8 +487,8 @@ impl Session {
     /// Opens a session for a configured connection. A failure is
     /// `db.unavailable`.
     pub fn open(config: &ConnectionConfig) -> Result<Session, HostError> {
-        let client = open_client(config)?;
-        let watcher = Watcher::start(client.cancel_token()).map_err(|error| {
+        let (client, transport) = open_transport(config)?;
+        let watcher = Watcher::start(client.cancel_token(), transport).map_err(|error| {
             HostError::new(
                 "db.unavailable",
                 format!("cannot watch the connection for cancellation: {error}"),

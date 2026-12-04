@@ -405,6 +405,18 @@ fn render(records: &[EffectRecord]) -> Result<String, HostError> {
     Ok(text)
 }
 
+/// A held advisory lock. A concurrently spawned child can briefly inherit
+/// the open file description before close-on-exec runs. Release the lock
+/// explicitly at the end of ownership so a reopening host need not wait for
+/// that child. The file descriptor still guards process-crash cleanup.
+struct LedgerLock(File);
+
+impl Drop for LedgerLock {
+    fn drop(&mut self) {
+        let _ = self.0.unlock();
+    }
+}
+
 /// A ledger in one JSON document on disk.
 ///
 /// Every `put` writes the whole ledger to a new temporary file beside it,
@@ -427,8 +439,7 @@ pub struct FileLedger {
     /// The ledger's file name, which the files beside it are named after.
     name: OsString,
     records: Vec<EffectRecord>,
-    /// The lock lasts as long as this file is open.
-    _lock: File,
+    _lock: LedgerLock,
 }
 
 impl FileLedger {
@@ -500,6 +511,7 @@ impl FileLedger {
                 return Err(unavailable(format!("it cannot be locked: {error}")));
             }
         }
+        let lock = LedgerLock(lock);
         remove_leftovers(&directory, &name);
         // Read without following a link: the name was looked at above, and
         // what is there now is what is read.
@@ -1097,6 +1109,22 @@ mod tests {
             second.get(SCOPE, "a").unwrap(),
             Some(record("a", EffectState::Unknown))
         );
+    }
+
+    #[test]
+    fn closing_a_ledger_releases_its_lock_while_a_child_may_still_hold_the_descriptor() {
+        let directory = scratch("lock-inherited-description");
+        let path = directory.join("ledger.json");
+        let first = FileLedger::open(&path).unwrap();
+        // A forked child's descriptor refers to the same open file
+        // description until exec. A dup models that without a timing race.
+        let inherited = first._lock.0.try_clone().unwrap();
+        assert!(FileLedger::open(&path).is_err());
+        drop(first);
+        let second = FileLedger::open(&path).unwrap();
+        drop(inherited);
+        assert!(FileLedger::open(&path).is_err());
+        drop(second);
     }
 
     #[cfg(unix)]

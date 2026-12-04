@@ -579,8 +579,17 @@ impl GitHub {
         owner: &str,
         cancel: Option<&AtomicBool>,
     ) -> (Vec<Json>, Result<(), HostError>) {
+        self.owner_repositories_checked(owner, cancel, &mut |_| Ok(()))
+    }
+
+    pub(super) fn owner_repositories_checked(
+        &mut self,
+        owner: &str,
+        cancel: Option<&AtomicBool>,
+        check: &mut dyn FnMut(&Json) -> Result<(), HostError>,
+    ) -> (Vec<Json>, Result<(), HostError>) {
         let mut distinct = Distinct::default();
-        let outcome = self.discover_repositories(owner, cancel, &mut distinct);
+        let outcome = self.discover_repositories(owner, cancel, &mut distinct, check);
         (distinct.records, outcome)
     }
 
@@ -589,6 +598,7 @@ impl GitHub {
         owner: &str,
         cancel: Option<&AtomicBool>,
         distinct: &mut Distinct,
+        check: &mut dyn FnMut(&Json) -> Result<(), HostError>,
     ) -> Result<(), HostError> {
         let doing = format!("listing the repositories of {owner}");
         // An organisation and a user account are listed in different ways,
@@ -621,6 +631,7 @@ impl GitHub {
         // A repository of another owner in a listing of this owner's means
         // that GitHub answered for another account.
         let mut listed = |item: &Json| {
+            check(item)?;
             let record = repository(item, &doing)?;
             let name = need_text(&record, "full_name", &doing)?;
             if owned(name) {
@@ -662,6 +673,7 @@ impl GitHub {
         .concat();
         // From everything the host's account has access to, the owner's.
         let mut picked = |item: &Json| {
+            check(item)?;
             let record = repository(item, &doing)?;
             let name = need_text(&record, "full_name", &doing)?;
             if owned(name) {

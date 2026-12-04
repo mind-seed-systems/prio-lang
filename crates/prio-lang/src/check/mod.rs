@@ -18,11 +18,14 @@ use crate::source::{SourceFile, Span};
 use crate::types::{Schema, SchemaField, Type};
 
 /// The capability classes a subagent can request.
-pub const CAPABILITY_CLASSES: [(&str, bool); 11] = [
+pub const CAPABILITY_CLASSES: [(&str, bool); 14] = [
     ("db", true),
     ("index.read", false),
+    ("index.query", true),
+    ("index.history", true),
     ("index.write", false),
     ("github.read", true),
+    ("git.read", true),
     ("github.issues", true),
     ("github.pulls", true),
     ("fs.read", true),
@@ -1092,6 +1095,9 @@ impl Checker<'_> {
                 continue;
             }
             used_classes.insert(class);
+            if host_use.function.name == "index.get" {
+                used_classes.insert("index.history");
+            }
             let matching: Vec<Option<&str>> = requested
                 .iter()
                 .filter(|(requested_class, _)| *requested_class == class)
@@ -1141,7 +1147,7 @@ impl Checker<'_> {
             .host_uses
             .iter()
             .filter(runs)
-            .any(|u| u.function.name == "index.scan");
+            .any(|u| matches!(u.function.name, "index.scan" | "index.reconcile"));
         if scans {
             for index in indexes {
                 used_classes.insert(if index.source == "github" {

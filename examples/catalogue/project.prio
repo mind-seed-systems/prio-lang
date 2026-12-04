@@ -1,0 +1,786 @@
+# Project catalogue declaration view
+
+prio: 0.0.3
+namespace: catalogue.project
+
+## schema Defaults
+id: string
+metadata: {string | integer | boolean}
+
+## schema Project
+id: string
+name: string
+organization: string?
+categories: [string]
+lifecycle: "active" | "paused" | "archived"
+metadata: {string | integer | boolean}
+
+## schema Override
+project: string
+values: {string | integer | boolean}
+clear: [string]
+
+## schema Alias
+key: string
+project: string
+status: "current" | "former"
+
+## schema Placement
+id: string
+host: string
+volume: string
+path: string
+project: string?
+organization: string?
+category: string?
+
+## schema Relation
+id: string
+from: string
+predicate: "depends-on" | "child-of" | "fork-of" | "related-to"
+to: string
+
+## schema Checkout
+id: string
+project: string
+host: string
+volume: string
+kind: "primary" | "linked"
+parent: string?
+
+## schema Declarations
+organizations: [Defaults]?
+categories: [Defaults]?
+projects: [Project]
+overrides: [Override]?
+aliases: [Alias]?
+placements: [Placement]?
+relations: [Relation]?
+checkouts: [Checkout]?
+
+## schema Traversal
+predicate: ("depends-on" | "child-of" | "fork-of" | "related-to")?
+direction: "outgoing" | "incoming" | "both"
+depth: integer
+
+## schema Request
+declarations: Declarations
+selector: string
+host: string?
+traversal: Traversal?
+
+## schema IndexReference
+index_id: string
+resource_id: string
+
+## schema IndexRequest
+scope: string
+reference: IndexReference
+selector: string
+host: string?
+traversal: Traversal?
+
+## schema IndexEvidence
+scope: string
+reference: IndexReference
+revision: integer
+stale: boolean
+
+## schema Claim
+kind: "organization" | "category" | "project" | "override"
+source: string
+value: (string | integer | boolean)?
+
+## schema Field
+name: string
+status: "explicit" | "inherited" | "conflict" | "cleared"
+value: (string | integer | boolean)?
+claims: [Claim]
+
+## schema ProjectView
+id: string
+name: string
+organization: string?
+categories: [string]
+lifecycle: "active" | "paused" | "archived"
+fields: [Field]
+
+## schema Proposal
+rule: string
+host: string
+volume: string
+relative_path: string
+status: "candidate"
+
+## schema Related
+id: string
+from: string
+predicate: "depends-on" | "child-of" | "fork-of" | "related-to"
+to: string
+direction: "outgoing" | "incoming"
+depth: integer
+
+## schema Diagnostic
+code: string
+subject: string
+
+## schema Result
+status: "resolved" | "missing" | "ambiguous" | "invalid"
+origin: "declaration"
+candidates: [string]
+project: ProjectView?
+proposals: [Proposal]
+relationships: [Related]
+diagnostics: [Diagnostic]
+evidence: IndexEvidence?
+
+## schema AvailabilityObservation
+kind: "availability"
+project: string
+subject: "host" | "volume" | "checkout"
+host: string
+volume: string?
+checkout: string?
+availability: "available" | "unavailable" | "unknown"
+observed_at: integer
+expires_at: integer
+
+## schema GitDivergence
+tracking_ref: string
+ahead: integer
+behind: integer
+
+## schema GitObservation
+kind: "git"
+project: string
+checkout: string
+branch: string?
+revision: string?
+dirty: boolean
+shallow: boolean
+divergence: GitDivergence?
+source_time: string?
+observed_at: integer
+expires_at: integer
+
+## schema ForgeObservation
+kind: "forge"
+project: string
+item: "branch" | "issue" | "pull" | "run"
+key: string
+state: string?
+revision: string?
+observed_at: integer
+expires_at: integer
+
+## schema SessionObservation
+kind: "session"
+project: string
+checkout: string
+session: string
+task: string?
+state: "active" | "paused" | "completed" | "failed" | "unknown"
+observed_at: integer
+expires_at: integer
+
+## schema ObservationBatch
+version: "catalogue-observation/1"
+kind: "availability" | "git" | "forge" | "session"
+state: "available" | "unavailable"
+checked_at: integer
+observations: [AvailabilityObservation | GitObservation | ForgeObservation | SessionObservation]
+
+## schema ObservationReference
+scope: string
+reference: IndexReference
+max_age_seconds: integer?
+
+## schema ObservationRequest
+scope: string
+reference: IndexReference
+selector: string
+host: string?
+traversal: Traversal?
+sources: [ObservationReference]
+
+## schema ObservationView
+value: AvailabilityObservation | GitObservation | ForgeObservation | SessionObservation
+freshness: "fresh" | "stale" | "unavailable" | "conflicting"
+checked_at: integer
+evidence: IndexEvidence
+
+## schema ObservedResult
+catalogue: Result
+checkouts: [Checkout]
+observations: [ObservationView]
+
+## schema CaptureGitRequest
+scope: string
+reference: IndexReference
+selector: string
+checkout: string
+max_age_seconds: integer
+
+## subagent view
+version: 0.1.0
+purpose: Resolve and project selected project declarations without performing effects
+entry: catalogue_view
+input: Request
+output: Result
+
+## subagent indexed
+version: 0.1.0
+purpose: Resolve project declarations from one authorized Index record revision
+entry: catalogue_indexed
+input: IndexRequest
+output: Result
+capabilities: ["index.query:*"]
+errors: [capability.denied, catalogue.invalid_declaration, catalogue.unavailable, host.bad_argument, index.policy_denied, index.unavailable, parse.error, schema.mismatch]
+
+## subagent observed
+version: 0.1.0
+purpose: Compose checked project declarations with independently scoped retained observations
+entry: catalogue_observed
+input: ObservationRequest
+output: ObservedResult
+capabilities: ["index.query:*", clock]
+errors: [capability.denied, catalogue.invalid_declaration, catalogue.invalid_observation, catalogue.unavailable, catalogue.work_limit, host.bad_argument, index.policy_denied, index.unavailable, parse.error, schema.mismatch]
+
+## subagent capture-git
+version: 0.1.0
+purpose: Capture targeted read-only Git evidence for an independently authorized publisher
+entry: capture_git
+input: CaptureGitRequest
+output: ObservationBatch
+capabilities: ["index.query:*", "git.read:*", clock]
+errors: [capability.denied, catalogue.invalid_declaration, catalogue.invalid_observation, catalogue.unavailable, git.unavailable, git.unsupported, host.bad_argument, index.policy_denied, index.unavailable, parse.error, schema.mismatch]
+
+## script declarations
+```lua
+local function valid_key(key)
+  return #key <= 128 and key ~= "." and key ~= ".."
+         and string.match(key, "^[A-Za-z0-9_.-]+$") ~= nil
+end
+
+local function valid_project_id(id)
+  local local_key = string.match(id, "^local:([^:]+)$")
+  if local_key then return valid_key(local_key) end
+  local issuer, key = string.match(id, "^forge:([^:]+):([^:]+)$")
+  return issuer ~= nil and issuer == string.lower(issuer) and valid_key(issuer) and valid_key(key)
+end
+
+local function selector_key(selector)
+  if valid_project_id(selector) then return selector end
+  local alias = string.match(selector, "^alias:([^:]+)$")
+  if alias and valid_key(alias) then return selector end
+  local issuer, owner, name = string.match(selector, "^locator:([^:]+):([^/]+)/([^/]+)$")
+  if issuer and valid_key(issuer) and valid_key(owner) and valid_key(name) then
+    return string.lower(selector)
+  end
+  return nil
+end
+
+local function add_diagnostic(diagnostics, code, subject)
+  table.insert(diagnostics, {code = code, subject = subject})
+end
+
+local function index_declarations(records, id_field, resource, validate, diagnostics)
+  local indexed, seen = {}, {}
+  for _, record in ipairs(records or {}) do
+    local id = record[id_field]
+    if not validate(id) then
+      add_diagnostic(diagnostics, "catalogue.invalid_" .. resource, id)
+    elseif seen[id] then
+      if indexed[id] then
+        add_diagnostic(diagnostics, "catalogue.duplicate_" .. resource, id)
+        indexed[id] = nil
+      end
+    else
+      seen[id], indexed[id] = true, record
+    end
+  end
+  return indexed
+end
+
+local function ordered_keys(values)
+  local keys = {}
+  for key in pairs(values) do table.insert(keys, key) end
+  table.sort(keys)
+  return keys
+end
+
+local function selected_projects(selector, aliases, projects, diagnostics)
+  local key = selector_key(selector)
+  if not key then
+    add_diagnostic(diagnostics, "catalogue.invalid_selector", selector)
+    return {}
+  end
+  if valid_project_id(key) then
+    if projects[key] then return {key} end
+    return {}
+  end
+  local matches = {}
+  for _, alias in ipairs(aliases or {}) do
+    local normalized = selector_key(alias.key)
+    if not normalized or valid_project_id(normalized) or not valid_project_id(alias.project) then
+      add_diagnostic(diagnostics, "catalogue.invalid_alias", alias.key)
+    elseif normalized == key and projects[alias.project] then
+      matches[alias.project] = true
+    end
+  end
+  return ordered_keys(matches)
+end
+
+local function add_claims(fields, kind, source, metadata)
+  for name, value in pairs(metadata) do
+    if not fields[name] then fields[name] = {} end
+    table.insert(fields[name], {kind = kind, source = source, value = value})
+  end
+end
+
+local function effective_fields(project, override, organization, categories, diagnostics)
+  local inherited, explicit = {}, {}
+  if organization then add_claims(inherited, "organization", organization.id, organization.metadata) end
+  for _, category in ipairs(categories) do add_claims(inherited, "category", category.id, category.metadata) end
+  add_claims(explicit, "project", project.id, project.metadata)
+  if override then
+    for name, value in pairs(override.values) do
+      explicit[name] = {{kind = "override", source = project.id, value = value}}
+    end
+    for _, name in ipairs(override.clear) do
+      explicit[name] = {{kind = "override", source = project.id}}
+    end
+  end
+
+  local names = {}
+  for name in pairs(inherited) do names[name] = true end
+  for name in pairs(explicit) do names[name] = true end
+  local fields = {}
+  for _, name in ipairs(ordered_keys(names)) do
+    local claims = explicit[name] or inherited[name]
+    local value = claims[1].value
+    local status = "inherited"
+    if explicit[name] then
+      status = "explicit"
+      if value == nil then status = "cleared" end
+    else
+      for _, claim in ipairs(claims) do
+        if claim.value ~= value then
+          status = "conflict"
+          break
+        end
+      end
+      if status == "conflict" then
+        value = nil
+        add_diagnostic(diagnostics, "catalogue.inheritance_conflict", name)
+      end
+    end
+    table.insert(fields, {name = name, status = status, value = value, claims = claims})
+  end
+  return fields
+end
+
+local function proposed_placements(rules, project, categories, host, diagnostics)
+  local proposals = {}
+  if not host or project.lifecycle == "archived" then return proposals end
+  local selected = index_declarations(rules, "id", "placement", valid_key, diagnostics)
+  for _, id in ipairs(ordered_keys(selected)) do
+    local rule = selected[id]
+    if rule.host == host and (not rule.project or rule.project == project.id)
+        and (not rule.organization or rule.organization == project.organization)
+        and (not rule.category or categories[rule.category]) then
+      local valid = #rule.path > 0 and not string.find(rule.path, "^/")
+                    and not string.find(rule.path, "/$") and not string.find(rule.path, "//", 1, true)
+      for component in string.gmatch(rule.path, "[^/]+") do
+        if not valid_key(component) then valid = false end
+      end
+      if valid and valid_key(rule.host) and valid_key(rule.volume) then
+        table.insert(proposals, {rule = id, host = host, volume = rule.volume,
+                                 relative_path = rule.path, status = "candidate"})
+      else
+        add_diagnostic(diagnostics, "catalogue.invalid_placement", id)
+      end
+    end
+  end
+  return proposals
+end
+
+local function relates(left, right)
+  if left.from ~= right.from then return left.from < right.from end
+  if left.predicate ~= right.predicate then return left.predicate < right.predicate end
+  if left.to ~= right.to then return left.to < right.to end
+  if left.id ~= right.id then return left.id < right.id end
+  return left.direction < right.direction
+end
+
+local function add_adjacent(adjacency, origin, destination, relation, direction)
+  if not adjacency[origin] then adjacency[origin] = {} end
+  table.insert(adjacency[origin], {destination = destination, id = relation.id, from = relation.from,
+                                  predicate = relation.predicate, to = relation.to, direction = direction})
+end
+
+local function traverse(relations, projects, project, request, diagnostics)
+  if not request then return {} end
+  if request.depth < 1 or request.depth > 16 then
+    add_diagnostic(diagnostics, "catalogue.invalid_depth", tostring(request.depth))
+    return {}
+  end
+  local indexed = index_declarations(relations, "id", "relation", valid_key, diagnostics)
+  local adjacency = {}
+  for _, relation in pairs(indexed) do
+    if projects[relation.from] and projects[relation.to]
+        and (not request.predicate or request.predicate == relation.predicate) then
+      if request.direction ~= "incoming" then
+        add_adjacent(adjacency, relation.from, relation.to, relation, "outgoing")
+      end
+      if request.direction ~= "outgoing" then
+        add_adjacent(adjacency, relation.to, relation.from, relation, "incoming")
+      end
+    end
+  end
+
+  local result, frontier, visited = {}, {project}, {[project] = true}
+  for depth = 1, request.depth do
+    local layer, next_frontier = {}, {}
+    for _, id in ipairs(frontier) do
+      for _, edge in ipairs(adjacency[id] or {}) do
+        if #result + #layer >= 256 then
+          add_diagnostic(diagnostics, "catalogue.traversal_budget", project)
+          return {}
+        end
+        if not visited[edge.destination] then
+          visited[edge.destination] = true
+          table.insert(next_frontier, edge.destination)
+        end
+        table.insert(layer, {id = edge.id, from = edge.from, predicate = edge.predicate, to = edge.to,
+                            direction = edge.direction, depth = depth})
+      end
+    end
+    table.sort(layer, relates)
+    for _, edge in ipairs(layer) do table.insert(result, edge) end
+    if #next_frontier == 0 then break end
+    frontier = next_frontier
+  end
+  return result
+end
+
+function catalogue_view(input)
+  local declarations = input.declarations
+  local result = {status = "invalid", origin = "declaration", candidates = {}, proposals = {},
+                  relationships = {}, diagnostics = {}}
+  local diagnostics = result.diagnostics
+  local projects = index_declarations(declarations.projects, "id", "project", valid_project_id, diagnostics)
+  local matches = selected_projects(input.selector, declarations.aliases, projects, diagnostics)
+  local overrides = index_declarations(declarations.overrides, "project", "override", valid_project_id, diagnostics)
+  for project, override in pairs(overrides) do
+    for _, name in ipairs(override.clear) do
+      if override.values[name] ~= nil then
+        add_diagnostic(diagnostics, "catalogue.override_conflict", project .. "/" .. name)
+      end
+    end
+  end
+  local organization_by_id = index_declarations(declarations.organizations, "id", "organization", valid_key, diagnostics)
+  local category_by_id = index_declarations(declarations.categories, "id", "category", valid_key, diagnostics)
+  if #diagnostics == 0 then
+    result.candidates = matches
+    if #matches == 0 then
+      result.status = "missing"
+    elseif #matches > 1 then
+      result.status = "ambiguous"
+    else
+      result.status = "resolved"
+      local project = projects[matches[1]]
+      local organization = nil
+      if project.organization then organization = organization_by_id[project.organization] end
+      local memberships, category_defaults = {}, {}
+      for _, id in ipairs(project.categories) do memberships[id] = true end
+      local categories = ordered_keys(memberships)
+      for _, id in ipairs(categories) do
+        local category = category_by_id[id]
+        if category then table.insert(category_defaults, category) end
+      end
+      local fields = effective_fields(project, overrides[project.id], organization, category_defaults, diagnostics)
+      result.project = {id = project.id, name = project.name, organization = project.organization,
+                        categories = categories, lifecycle = project.lifecycle, fields = fields}
+      result.proposals = proposed_placements(declarations.placements, project, memberships, input.host, diagnostics)
+      result.relationships = traverse(declarations.relations, projects, project.id, input.traversal, diagnostics)
+    end
+  end
+  table.sort(diagnostics, function(left, right)
+    if left.code ~= right.code then return left.code < right.code end
+    return left.subject < right.subject
+  end)
+  return result
+end
+
+local function indexed_projection(input)
+  local record = index.get(input.reference, {scope = input.scope, payload = true})
+  if not record then
+    return {status = "missing", origin = "declaration", candidates = {}, proposals = {},
+            relationships = {}, diagnostics = {}}
+  end
+  if record.kind ~= "record" then
+    error({kind = "catalogue.invalid_declaration", message = "the Index reference must name a declaration record"})
+  end
+  if not record.payload then
+    error({kind = "catalogue.unavailable", message = "the declaration record's payload is unavailable"})
+  end
+  local envelope = parse.json(record.payload)
+  if type(envelope) ~= "table" or envelope.schema ~= "Declarations" then
+    error({kind = "catalogue.invalid_declaration", message = "the Index reference must name a checked Declarations record"})
+  end
+  local declarations = prio.check("Declarations", envelope.data)
+  local projected = catalogue_view({declarations = declarations, selector = input.selector,
+                                    host = input.host, traversal = input.traversal})
+  projected.evidence = {scope = input.scope, reference = input.reference,
+                        revision = record.revision, stale = record.stale}
+  return projected, declarations
+end
+
+function catalogue_indexed(input)
+  local projected = indexed_projection(input)
+  return projected
+end
+
+local function observation_error(message)
+  error({kind = "catalogue.invalid_observation", message = message})
+end
+
+local function work_limit(message)
+  error({kind = "catalogue.work_limit", message = message})
+end
+
+local function checkout_view(declarations, project, host)
+  local all, output, selected, hosts, volumes = {}, {}, {}, {}, {}
+  for _, checkout in ipairs(declarations.checkouts or {}) do
+    if not valid_key(checkout.id) or not valid_project_id(checkout.project)
+       or not valid_key(checkout.host) or not valid_key(checkout.volume)
+       or all[checkout.id] then
+      observation_error("the declarations contain an invalid or duplicate checkout identity")
+    end
+    all[checkout.id] = checkout
+  end
+  for _, id in ipairs(ordered_keys(all)) do
+    local checkout = all[id]
+    if checkout.kind == "linked" then
+      local parent = all[checkout.parent]
+      if not parent or parent.kind ~= "primary" or parent.project ~= checkout.project
+         or parent.host ~= checkout.host then
+        observation_error("a linked checkout needs a primary checkout for the same project and host")
+      end
+    elseif checkout.parent then
+      observation_error("a primary checkout has no parent")
+    end
+    if checkout.project == project and (not host or checkout.host == host) then
+      table.insert(output, checkout)
+      selected[id] = checkout
+      hosts[checkout.host] = true
+      volumes[checkout.host .. ":" .. checkout.volume] = true
+    end
+  end
+  return output, selected, hosts, volumes
+end
+
+local function observation_subject(value, checkouts, hosts, volumes)
+  local kind = value.kind
+  if kind == "availability" then
+    local host, volume, checkout = value.host, value.volume, value.checkout
+    if value.subject == "host" and not volume and not checkout and hosts[host] then
+      return "availability:host:" .. host
+    elseif value.subject == "volume" and volume and not checkout and volumes[host .. ":" .. volume] then
+      return "availability:volume:" .. host .. ":" .. volume
+    elseif value.subject == "checkout" and checkout and volume then
+      local target = checkouts[checkout]
+      if target and target.host == host and target.volume == volume then
+        return "availability:checkout:" .. checkout
+      end
+    end
+  elseif kind == "git" and checkouts[value.checkout] then
+    local divergence = value.divergence
+    if divergence and (divergence.ahead < 0 or divergence.behind < 0) then
+      observation_error("Git divergence cannot be negative")
+    end
+    return "git:" .. value.checkout
+  elseif kind == "session" and checkouts[value.checkout] then
+    if not valid_key(value.session) or (value.task and not valid_key(value.task)) then
+      observation_error("a session or task key is invalid")
+    end
+    return "session:" .. value.checkout .. ":" .. value.session
+  elseif kind == "forge" then
+    if #value.key == 0 or #value.key > 256 or string.match(value.key, "%c") then
+      observation_error("a forge item key is invalid")
+    end
+    return "forge:" .. value.item .. ":" .. value.key
+  end
+  return nil
+end
+
+local function valid_age(age)
+  return age and age >= 1 and age <= 86400
+end
+
+local function raw_forge_batch(source, record, envelope, project)
+  local data = type(envelope) == "table" and envelope.data
+  if type(data) ~= "table" or math.type(data.repository_id) ~= "integer" or data.repository_id < 1 then
+    observation_error("the retained forge item lacks a verified repository identity")
+  end
+  local id = "forge:github.com:" .. tostring(data.repository_id)
+  if project ~= id then return nil end
+  local item, key = string.match(record.locator, "^([^:]+):(.+)$")
+  local state, revision = envelope.state, nil
+  if item == "branch" then
+    revision = data.sha
+  elseif item == "pull" then
+    if data.merged then state = "merged" end
+    if data.head then revision = data.head.sha end
+  elseif item == "run" then
+    revision = data.head_sha
+  elseif item ~= "issue" then
+    return nil
+  end
+  if not valid_age(source.max_age_seconds) then
+    observation_error("retained forge items need a freshness window of 1 to 86400 seconds")
+  end
+  local received = record.acquired_at
+  if not received then
+    error({kind = "catalogue.unavailable", message = "the authorized forge evidence has no recoverable acquisition time"})
+  end
+  local value = prio.check("ForgeObservation", {kind = "forge", project = id, item = item, key = key,
+                         state = state, revision = revision, observed_at = received,
+                         expires_at = received + source.max_age_seconds})
+  return {kind = "forge", state = "available", checked_at = received, observations = {value}}
+end
+
+local function observation_batch(source, project)
+  local ok, record = pcall(function()
+    return index.get(source.reference, {scope = source.scope, payload = true})
+  end)
+  if not ok then
+    if type(record) == "table" and (record.kind == "capability.denied" or record.kind == "index.policy_denied") then
+      return nil
+    end
+    error(record)
+  end
+  if not record then return nil end
+  if not record.payload then
+    error({kind = "catalogue.unavailable", message = "the authorized observation payload is unavailable"})
+  end
+  local envelope = parse.json(record.payload)
+  local evidence = {scope = source.scope, reference = source.reference, revision = record.revision, stale = record.stale}
+  if record.kind == "observation" then
+    return raw_forge_batch(source, record, envelope, project), evidence
+  end
+  if record.kind ~= "record" then observation_error("the Index reference must name an observation record") end
+  if type(envelope) ~= "table" or envelope.schema ~= "ObservationBatch" then
+    observation_error("the Index reference must name a checked ObservationBatch record")
+  end
+  local batch = prio.check("ObservationBatch", envelope.data)
+  if #batch.observations > 64 then work_limit("an observation source returned more than 64 claims") end
+  if batch.checked_at < 0 then observation_error("the source verification time is invalid") end
+  return batch, evidence
+end
+
+local function freshness(batch, value, evidence, now)
+  if value.observed_at < 0 or value.observed_at > batch.checked_at or value.expires_at <= value.observed_at
+     or not valid_age(value.expires_at - value.observed_at) then
+    observation_error("the observation times do not form a valid acquisition interval")
+  end
+  if batch.state == "unavailable" then return "unavailable" end
+  if evidence.stale or now < batch.checked_at or now >= value.expires_at then return "stale" end
+  return "fresh"
+end
+
+local function flag_availability_conflicts(rows)
+  local comparable = {}
+  for _, row in ipairs(rows) do
+    local value = row.view.value
+    if row.view.freshness == "fresh" and value.kind == "availability" and value.availability ~= "unknown" then
+      local key = row.subject .. ":" .. tostring(value.observed_at)
+      local group = comparable[key]
+      if not group then group = {}; comparable[key] = group end
+      table.insert(group, row.view)
+    end
+  end
+  for _, group in pairs(comparable) do
+    local available, unavailable = false, false
+    for _, view in ipairs(group) do
+      if view.value.availability == "available" then available = true else unavailable = true end
+    end
+    if available and unavailable then
+      for _, view in ipairs(group) do view.freshness = "conflicting" end
+    end
+  end
+end
+
+function catalogue_observed(input)
+  local project, declarations = indexed_projection(input)
+  local result = {catalogue = project, checkouts = {}, observations = {}}
+  if project.status ~= "resolved" then return result end
+  if #input.sources > 16 then work_limit("select at most 16 observation records") end
+  local id = project.project.id
+  local output, checkouts, hosts, volumes = checkout_view(declarations, id, input.host)
+  result.checkouts = output
+  if #input.sources == 0 then return result end
+  local seen, rows, now = {}, {}, clock.now().unix
+  for _, source in ipairs(input.sources) do
+    local source_key = source.scope .. "\0" .. source.reference.index_id .. "\0" .. source.reference.resource_id
+    local selection = seen[source_key]
+    if selection and selection.max_age_seconds ~= source.max_age_seconds then
+      observation_error("a repeated source has conflicting freshness windows")
+    end
+    if not selection then
+      seen[source_key] = source
+      local batch, evidence = observation_batch(source, id)
+      if batch then
+        local subjects = {}
+        for _, value in ipairs(batch.observations) do
+          if value.project == id then
+            if value.kind ~= batch.kind then observation_error("a source batch may publish only one evidence kind") end
+            local subject = observation_subject(value, checkouts, hosts, volumes)
+            if subject then
+              if subjects[subject] then observation_error("a source batch has duplicate claims for one subject") end
+              subjects[subject] = true
+              table.insert(rows, {subject = subject, source = source_key,
+                                  view = {value = value, evidence = evidence, checked_at = batch.checked_at,
+                                          freshness = freshness(batch, value, evidence, now)}})
+            end
+          end
+        end
+      end
+    end
+  end
+  if #rows > 256 then work_limit("the selected project has more than 256 authorized claims") end
+  flag_availability_conflicts(rows)
+  table.sort(rows, function(left, right)
+    if left.subject ~= right.subject then return left.subject < right.subject end
+    return left.source < right.source
+  end)
+  for _, row in ipairs(rows) do table.insert(result.observations, row.view) end
+  return result
+end
+
+function capture_git(input)
+  if not valid_key(input.checkout) or not valid_age(input.max_age_seconds) then
+    observation_error("capture requires a checkout key and a freshness window of 1 to 86400 seconds")
+  end
+  local project, declarations = indexed_projection(input)
+  if project.status ~= "resolved" or project.evidence.stale then
+    observation_error("capture needs a current, resolved project declaration")
+  end
+  local id = project.project.id
+  local _, checkouts = checkout_view(declarations, id)
+  local checkout = checkouts[input.checkout]
+  if not checkout then observation_error("capture needs a declared checkout for the selected project") end
+  local report = git.observe(checkout.id)
+  if report.checkout_id ~= checkout.id or report.checkout_kind ~= checkout.kind then
+    observation_error("the Git binding and checkout declaration do not agree")
+  end
+  local received = clock.now().unix
+  return {version = "catalogue-observation/1", kind = "git", state = "available", checked_at = received,
+          observations = {{kind = "git", project = id, checkout = checkout.id,
+                           branch = report.branch, revision = report.revision, dirty = report.dirty,
+                           shallow = report.shallow, divergence = report.divergence,
+                           source_time = report.observed_at, observed_at = received,
+                           expires_at = received + input.max_age_seconds}}}
+end
+```

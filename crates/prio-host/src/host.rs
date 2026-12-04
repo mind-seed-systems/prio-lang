@@ -1,7 +1,6 @@
 //! Running a program: the host side of the protocol.
 
 use std::io::{BufRead, BufReader, Read, Write};
-use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -9,6 +8,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use prio_rt::api::{self, Effect, INTERFACE_VERSION};
+use rustix::process::{Pid, Signal, kill_process_group};
 use serde_json::{Map, Value as Json, json};
 
 use crate::error::HostError;
@@ -16,6 +16,15 @@ use crate::modules::{Context, Module};
 use crate::policy::{Authority, Capabilities, resolve_directory};
 use crate::sandbox::{Isolation, Limits, launch};
 use crate::schema::Schemas;
+
+fn kill_run(child: &mut std::process::Child) {
+    // The launcher enters a fresh session before it can create a namespace
+    // supervisor. If it has yet to detach there are no descendants to kill.
+    if let Some(group) = Pid::from_raw(child.id() as i32) {
+        let _ = kill_process_group(group, Signal::KILL);
+    }
+    let _ = child.kill();
+}
 
 /// Longest protocol message the host accepts, in bytes.
 const MAX_MESSAGE: usize = 64 << 20;
@@ -340,7 +349,6 @@ impl Host {
         // they stand.
         let mut child = match launched
             .command
-            .process_group(0)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -415,10 +423,10 @@ impl Host {
                     }
                     std::thread::sleep(Duration::from_millis(20));
                 }
-                if !finished.load(Ordering::SeqCst)
-                    && let Ok(mut child) = child.lock()
+                if let Ok(mut child) = child.lock()
+                    && !finished.load(Ordering::SeqCst)
                 {
-                    let _ = child.kill();
+                    kill_run(&mut child);
                 }
                 // The program is over. What a module still does for it is
                 // given up.
@@ -606,16 +614,21 @@ impl Host {
         // Let the program exit on its own, briefly; then make sure it is gone.
         let exit_deadline = Instant::now() + Duration::from_secs(2);
         let status = loop {
-            let waited = child
-                .lock()
-                .ok()
-                .and_then(|mut child| child.try_wait().ok().flatten());
+            let waited = child.lock().ok().and_then(|mut child| {
+                let status = child.try_wait().ok().flatten();
+                if status.is_some() {
+                    finished.store(true, Ordering::SeqCst);
+                }
+                status
+            });
             match waited {
                 Some(status) => break Some(status),
                 None if Instant::now() >= exit_deadline || timed_out.load(Ordering::SeqCst) => {
                     if let Ok(mut child) = child.lock() {
-                        let _ = child.kill();
-                        break child.wait().ok();
+                        kill_run(&mut child);
+                        let status = child.wait().ok();
+                        finished.store(true, Ordering::SeqCst);
+                        break status;
                     }
                     break None;
                 }

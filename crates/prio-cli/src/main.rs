@@ -44,6 +44,9 @@ Options of run:
   --ledger <path>            The effect ledger; required with --github gh
   --agents <path>            A recorded fixture that answers agent.* (default: none is reachable)
 
+  index-worker <document>    Reconcile a configured durable source
+  index-admin <operation>    Maintain an Index under an operator role
+
   version                    Print version information
   help                       Print this text
 ";
@@ -75,6 +78,14 @@ fn real_main() -> ExitCode {
         "inspect" => commands::inspect(&args, &mut out, &mut err),
         "agents" => commands::agents(&args, &mut out, &mut err),
         "build" => commands::build(&args, &mut out, &mut err),
+        "index-worker" => match cancel_on_signals() {
+            Ok(cancel) => prio_cli::index_worker::run(&args, &mut out, cancel),
+            Err(message) => Err(message),
+        },
+        "index-admin" => match cancel_on_signals() {
+            Ok(cancel) => prio_cli::index_admin::run(&args, &mut out, cancel),
+            Err(message) => Err(message),
+        },
         "run" => match cancel_on_signals() {
             Ok(cancel) => commands::run_cancellable(&args, &mut out, &mut err, cancel),
             Err(message) => Err(message),

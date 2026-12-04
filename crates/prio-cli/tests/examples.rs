@@ -88,7 +88,8 @@ fn every_example_is_documented_and_every_runnable_example_has_a_test() {
             QUERY,
             TRANSACTION,
             MIGRATIONS,
-            // Dedicated integration tests in index.rs and reconcile.rs.
+            // Dedicated integration tests in catalogue.rs, index.rs and reconcile.rs.
+            "catalogue/project.prio",
             "indexing/persistent.prio",
             "indexing/persistent-github.prio",
             "reconcile/reconcile.prio",

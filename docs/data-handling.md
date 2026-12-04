@@ -75,9 +75,12 @@ account for (see [development](development.md#integration)).
 
 Every indexed source has a visibility, `private` unless its declaration says
 `public`. Consumers use that metadata when deciding what to quote to a
-destination. A public source label does not publish anything. An
-`index.read` grant can expose private content in the configured store,
-including records from other namespaces. Use separate databases or stores
-for readers with different access boundaries. See the
-[index API](spec/host-interface.md#the-index) and
-[database configuration](host-configuration.md#the-index).
+destination. A public source label gives no permission to publish.
+
+Use `index.query:<namespace>/<source>` and `index.history:<namespace>/<source>`
+for scoped retained reads. Each query limits retrieval to its authorized
+source. The legacy `index.read` grant remains for trusted local programs
+and can expose private content and declarations from other namespaces.
+Protect access to the PostgreSQL store, its backup and any exported view
+under the authority of the data they contain. See the [Index host
+interface](spec/host-interface.md#the-index) and the [operating guide](indexing.md).

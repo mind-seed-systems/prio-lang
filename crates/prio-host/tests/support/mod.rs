@@ -3,8 +3,8 @@
 //! One server is started per test process, the first time a test asks for
 //! it. Its data directory is created under the workspace's `target/`, and it
 //! listens on a Unix socket only, in a private directory under the system's
-//! temporary directory: no TCP port is opened, and no server that this
-//! process did not start is ever spoken to.
+//! temporary directory. The dedicated TLS fixture also listens on loopback.
+//! Each caller uses the server that its own process started.
 //!
 //! The server does not outlive the test process. It runs under a small
 //! shell script that holds a pipe from the test process; when the process
@@ -17,6 +17,7 @@
 #![allow(dead_code)]
 
 use std::io::Write;
+use std::net::{Ipv4Addr, TcpListener};
 use std::os::unix::fs::DirBuilderExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
@@ -29,7 +30,7 @@ pub const ROLE: &str = "prio";
 
 /// The socket is named after a port. No port is opened; the number only has
 /// to be one that no other server on the machine uses for its socket name.
-const PORT: &str = "54329";
+const PORT: u16 = 54329;
 
 /// A Unix socket path fits in 107 bytes. This leaves room for the file name.
 const LONGEST_SOCKET_DIRECTORY: usize = 80;
@@ -39,23 +40,26 @@ const LONGEST_SOCKET_DIRECTORY: usize = 80;
 /// `rm` is started.
 const KEEPER: &str = r#"
 trap '' INT TERM HUP
-"$1" -D "$2" -k "$3" -p "$4" \
+postgres="$1" data="$2" socket="$3" port="$4"
+shift 4
+"$postgres" -D "$data" -k "$socket" -p "$port" \
     -c listen_addresses= \
     -c unix_socket_permissions=0700 \
     -c fsync=off -c synchronous_commit=off -c full_page_writes=off \
     -c shared_buffers=32MB -c max_connections=300 \
     -c timezone=UTC -c log_min_messages=warning \
-    >"$2/server.log" 2>&1 &
+    "$@" >"$data/server.log" 2>&1 &
 server=$!
 while read -r _line; do :; done
 kill -QUIT "$server" 2>/dev/null
 wait "$server" 2>/dev/null
-rm -rf "$2" "$3"
+rm -rf "$data" "$socket"
 "#;
 
 /// A running server.
 pub struct Server {
     socket_directory: PathBuf,
+    port: u16,
     psql: PathBuf,
     /// The script's end of the pipe. It stays open for as long as the test
     /// process lives, which is what keeps the server running.
@@ -71,7 +75,7 @@ static SERVER: OnceLock<Result<Server, String>> = OnceLock::new();
 /// standard error, only when `PRIO_TEST_POSTGRES=none` asks for the database
 /// tests to be left out. In every other case a server that cannot be started
 /// fails the test: missing tools are never a silent pass.
-pub fn server() -> Option<&'static Server> {
+fn postgres_enabled() -> bool {
     if std::env::var("PRIO_TEST_POSTGRES").as_deref() == Ok("none") {
         // Written to the stream itself, not with `eprintln!`: the test
         // harness holds back what a passing test prints, and a test that did
@@ -82,12 +86,29 @@ pub fn server() -> Option<&'static Server> {
             "NOT RUN: {}: PRIO_TEST_POSTGRES=none, so there is no PostgreSQL server to test against",
             test.name().unwrap_or("a database test")
         );
+        return false;
+    }
+    true
+}
+
+pub fn server() -> Option<&'static Server> {
+    if !postgres_enabled() {
         return None;
     }
-    match SERVER.get_or_init(start) {
+    match SERVER.get_or_init(|| start(None)) {
         Ok(server) => Some(server),
         Err(problem) => panic!("{problem}"),
     }
+}
+
+/// Starts the TLS fixture with loopback TCP and SCRAM authentication.
+pub fn tls_server(certificate: &Path, key: &Path) -> Option<(Server, u16)> {
+    if !postgres_enabled() {
+        return None;
+    }
+    let server = start(Some((certificate, key))).unwrap_or_else(|problem| panic!("{problem}"));
+    let port = server.port;
+    Some((server, port))
 }
 
 fn on_path(name: &str) -> Result<PathBuf, String> {
@@ -148,7 +169,7 @@ fn tail(path: &Path) -> String {
     lines[lines.len().saturating_sub(20)..].join("\n")
 }
 
-fn start() -> Result<Server, String> {
+fn start(tls: Option<(&Path, &Path)>) -> Result<Server, String> {
     let initdb = on_path("initdb")?;
     let postgres = on_path("postgres")?;
     let psql = on_path("psql")?;
@@ -203,12 +224,46 @@ fn start() -> Result<Server, String> {
         ));
     }
 
-    let mut keeper = command(Path::new("sh"))
+    let mut keeper = command(Path::new("sh"));
+    let listener = if tls.is_some() {
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
+            .map_err(|e| format!("cannot reserve a TLS fixture port: {e}"))?;
+        Some(listener)
+    } else {
+        None
+    };
+    let port = match &listener {
+        Some(listener) => listener
+            .local_addr()
+            .map_err(|e| format!("cannot identify the TLS fixture port: {e}"))?
+            .port(),
+        None => PORT,
+    };
+    keeper
         .args(["-c", KEEPER, "prio-test-postgres"])
         .arg(&postgres)
         .arg(&data)
         .arg(&socket_directory)
-        .arg(PORT)
+        .arg(port.to_string());
+    if let Some((certificate, key)) = tls {
+        std::fs::write(
+            data.join("pg_hba.conf"),
+            concat!(
+                "local all all trust\n",
+                "hostssl all all 127.0.0.1/32 scram-sha-256\n",
+                "hostnossl all all 127.0.0.1/32 reject\n",
+            ),
+        )
+        .map_err(|e| format!("cannot configure the TLS fixture's authentication: {e}"))?;
+        keeper
+            .args(["-c", "listen_addresses=127.0.0.1", "-c", "ssl=on"])
+            .arg("-c")
+            .arg(format!("ssl_cert_file={}", certificate.display()))
+            .arg("-c")
+            .arg(format!("ssl_key_file={}", key.display()));
+    }
+    drop(listener);
+    let mut keeper = keeper
         .stdin(Stdio::piped())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
@@ -217,6 +272,7 @@ fn start() -> Result<Server, String> {
     let pipe = keeper.stdin.take().ok_or("the keeper has no input")?;
     let server = Server {
         socket_directory,
+        port,
         psql,
         _pipe: pipe,
         _keeper: keeper,
@@ -257,8 +313,9 @@ impl Server {
     /// starts.
     pub fn url_with(&self, database: &str, settings: &[&str]) -> String {
         let mut url = format!(
-            "postgresql:///{database}?host={}&port={PORT}&user={ROLE}",
-            percent_encoded(&self.socket_directory.to_string_lossy())
+            "postgresql:///{database}?host={}&port={}&user={ROLE}",
+            percent_encoded(&self.socket_directory.to_string_lossy()),
+            self.port
         );
         if !settings.is_empty() {
             let options: Vec<String> = settings
@@ -279,7 +336,9 @@ impl Server {
         let output = command(&self.psql)
             .args(["-X", "-q", "-A", "-t", "-v", "ON_ERROR_STOP=1", "-h"])
             .arg(&self.socket_directory)
-            .args(["-p", PORT, "-U", ROLE, "-d", database, "-c", sql])
+            .arg("-p")
+            .arg(self.port.to_string())
+            .args(["-U", ROLE, "-d", database, "-c", sql])
             .stdin(Stdio::null())
             .output()
             .map_err(|e| format!("cannot run psql: {e}"))?;

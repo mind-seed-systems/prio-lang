@@ -5,13 +5,13 @@
 //! programs against it, the runtime routes calls with it and the host must
 //! implement exactly these functions.
 
-/// Version of the host interface. A program records the version it was
-/// checked against, and a host refuses a program built for another interface.
-pub const INTERFACE_VERSION: &str = "0.0.2";
+/// Version of the host interface. A program records the table it was
+/// checked against. Hosts accept versions whose contracts they can serve.
+pub const INTERFACE_VERSION: &str = "0.0.4";
 
-/// Whether a version label names this exact interface, including its old spelling.
+/// Whether the host can serve a program checked against this interface.
 pub fn accepts_interface_version(version: &str) -> bool {
-    matches!(version, INTERFACE_VERSION | "0.2")
+    matches!(version, INTERFACE_VERSION | "0.0.3" | "0.0.2" | "0.2")
 }
 
 /// What a host function does to the world outside the program.
@@ -84,6 +84,7 @@ pub const HOST_FUNCTIONS: &[HostFn] = &[
     host("db.close", 1, 1, "db", Effect::Write),
     // The index: sources, documents, extracts, declared records.
     host("index.scan", 1, 1, "index.write", Effect::Write),
+    host("index.reconcile", 2, 2, "index.write", Effect::Write),
     host("index.apply", 0, 0, "index.write", Effect::Write),
     host("index.sources", 0, 0, "index.read", Effect::Read),
     host("index.documents", 0, 1, "index.read", Effect::Read),
@@ -93,6 +94,14 @@ pub const HOST_FUNCTIONS: &[HostFn] = &[
     host("index.observations", 0, 1, "index.read", Effect::Read),
     host("index.records", 0, 1, "index.read", Effect::Read),
     host("index.rebuild", 0, 1, "index.write", Effect::Write),
+    host("index.get", 2, 2, "index.query", Effect::Read),
+    host("index.query", 1, 2, "index.query", Effect::Read),
+    host("index.resolve", 1, 2, "index.query", Effect::Read),
+    host("index.status", 1, 2, "index.query", Effect::Read),
+    host("index.related", 2, 3, "index.query", Effect::Read),
+    host("index.history", 1, 2, "index.history", Effect::Read),
+    host("index.provenance", 1, 2, "index.history", Effect::Read),
+    host("git.observe", 1, 1, "git.read", Effect::Read),
     // GitHub, read side.
     host("github.repos", 1, 1, "github.read", Effect::Read),
     host("github.repo", 1, 1, "github.read", Effect::Read),
@@ -190,10 +199,12 @@ mod tests {
     use super::*;
 
     #[test]
-    fn both_labels_name_the_same_interface() {
+    fn the_previous_read_contract_remains_compatible() {
+        assert!(accepts_interface_version(INTERFACE_VERSION));
         assert!(accepts_interface_version("0.0.2"));
+        assert!(accepts_interface_version("0.0.3"));
         assert!(accepts_interface_version("0.2"));
-        for version in ["0.0.1", "0.1", "0.0.3", "0.3", "0.2.0"] {
+        for version in ["0.0.1", "0.1", "0.0.5", "0.3", "0.2.0"] {
             assert!(!accepts_interface_version(version));
         }
     }

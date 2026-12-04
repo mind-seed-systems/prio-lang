@@ -14,10 +14,9 @@ evidence exists and that it is not public, and nothing more.
 
 The [Index specification](spec/index.md), [PostgreSQL model](spec/index-postgresql.md)
 and [acceptance roadmap](index-roadmap.md) specify work beyond the v0.0.3
-baseline. They are design evidence. Stable resource IDs, retained revision
-queries, first-class edge traversal, watchers, scoped shared retrieval and
-authenticated shared storage require implementation evidence before their
-status changes.
+baseline. The retained ledger, authorization, worker reconciliation and project
+catalogue have synthetic implementation evidence below. Representative
+shared operations and downstream adapters retain their own acceptance gates.
 
 | # | Requirement | State | Evidence |
 | --- | --- | --- | --- |
@@ -53,3 +52,7 @@ status changes.
 | 30 | Canonical checkout and verified installation on the development machine | done | The repository is at its canonical location. The toolchain is installed from `main` through its Nix package (which CI now builds) and was verified with a native, sandboxed run. Details are held privately. |
 | 31 | MVP documentation | done | The [documentation map](README.md) connects tutorials, references and operational guides. [Documentation tests](../crates/prio-cli/tests/docs.rs) validate local links and fenced Prio. The [example corpus](../examples/README.md) identifies the test suite for each workload. |
 | 32 | Future-language design and roadmap | done | The [roadmap](future-language.md) records purpose, dependencies, acceptance and status. The [PNBS migration guide](pnbs.md) identifies the proposed fixture target and the pending work to activate it. |
+| 33 | Retained Index evidence and scoped native retrieval | partial | The PostgreSQL suites cover retained history, checked references and graph traversal, signed cursor isolation and shared role enforcement. Relationship predicates from additional adapters need their own provenance contracts. |
+| 34 | Explicit request recovery and publication replay | partial | PostgreSQL staging, interrupted sessions, durable worker claims and revocation have synthetic coverage. The host exposes durable worker hints and watch/timer reconciliation. [Index roadmap](index-roadmap.md) defines operational qualification. |
+| 35 | Native project catalogue | partial | The [catalogue](spec/project-catalogue.md) projects checked declarations and independent retained observation sources. Compiled fixtures exercise Git capture, verified forge identity, two-host composition and offline preservation. Operator provisioning of live host, storage and session publishers remains deployment work. |
+| 36 | Retained payload maintenance and offline projection recovery | partial | Operator-only retention and replay exercises exact revisions, pins, shared payloads and recovery of active extraction/search projections. Disaster recovery preserves the authoritative PostgreSQL ledger through backup and epoch rotation. |

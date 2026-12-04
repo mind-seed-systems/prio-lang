@@ -24,6 +24,24 @@ frontend qualification in [issue #20](https://github.com/trioseed/prio-lang/issu
 No phase requires PNBS. Federation and similarity retrieval have separate
 design, authority and acceptance work.
 
+## Implementation evidence to date
+
+The retained ledger, bounded staged reconciliation, durable workers,
+scoped native reads and checked project catalogue views are implemented.
+The original Index API remains available in local compatibility mode.
+
+| Phase | Current boundary |
+| --- | --- |
+| 1 | PostgreSQL retains instance and resource identity, supported occupancy, verified revision and acquisition evidence, and normalized Markdown assertions. The resumable step-1 import preserves the evidence it can recover. |
+| 2 | Bounded session staging keeps acquisition outside the publication transaction. Request replay, session loss, prior-view visibility and revocation are exercised at controlled boundaries. |
+| 3 | Scoped exact, structured and full-text results, declaration resolution, history, provenance and status use signed continuations. Entity traversal covers Markdown, checked typed references and containment. Explicit additional sources are authorized before graph resolution. |
+| 4 | Durable worker grants, coalesced hints, filesystem subscriptions and scheduled sweeps share the staged pipeline. Operators can version policy, pin evidence, expire eligible payloads and replay retained extraction and search projections. Source-level notifications and explicitly qualified re-extraction bound the work. |
+| 5 | Shared role and TLS checks exercise pinned scoped readers, hidden-scope cursor isolation and guest SQL denial. The retained store supports dump, restore and operator epoch rotation. Deployment recovery objectives and representative multi-worker performance remain operational qualification. |
+| 6 | The opt-in local suite indexes an archived public revision and reads retained examples offline. Live provider qualification is separate from scripted fixtures. |
+
+See the [requirements evidence](requirements.md) and [operating guide](indexing.md)
+for current entry points and test boundaries.
+
 ## Test strategy
 
 Use synthetic trees, scripted providers, disposable PostgreSQL 17 instances

@@ -233,11 +233,11 @@ fn a_server_that_cannot_be_reached_is_unavailable() {
     assert!(!error.message.contains("prio-pg-"), "{}", error.message);
     assert_eq!(run.db.open_connections(), 0);
 
-    // A connection that asks for TLS is refused before anything is tried.
+    // Required TLS without the host's trust bundle is refused before connecting.
     let mut run = Run::new(&format!("{url}&sslmode=require"));
     let error = run.call("db.connect", &[json!("main")]).unwrap_err();
     assert_eq!(error.kind, "db.unavailable");
-    assert!(error.message.contains("TLS"), "{}", error.message);
+    assert!(error.message.contains("tls_ca_file"), "{}", error.message);
 }
 
 #[test]
@@ -1146,6 +1146,7 @@ fn a_statement_that_runs_too_long_times_out() {
     let quick = ConnectionConfig {
         url: url.clone(),
         statement_timeout_ms: 3000,
+        tls_ca_file: None,
     };
     let mut run = Run::with([("main", quick)], &["db:main"], &["db:main"]);
     let conn = run.connect();
@@ -1177,6 +1178,7 @@ fn a_statement_that_runs_too_long_times_out() {
     let unlimited = ConnectionConfig {
         url,
         statement_timeout_ms: 0,
+        tls_ca_file: None,
     };
     let mut run = Run::with([("main", unlimited)], &["db:main"], &["db:main"]);
     let conn = run.connect();
@@ -2197,6 +2199,7 @@ fn a_client_can_be_opened_and_used_without_the_module() {
     let config = ConnectionConfig {
         url: pg.database("helpers"),
         statement_timeout_ms: 45_000,
+        tls_ca_file: None,
     };
     let mut client = db::open_client(&config).unwrap();
     assert_eq!(

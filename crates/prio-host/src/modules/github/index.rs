@@ -4,7 +4,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::AtomicBool;
-use std::time::SystemTime;
+use std::time::{Instant, SystemTime};
 
 use serde_json::Value as Json;
 
@@ -203,7 +203,7 @@ fn repository_id(metadata: &Json) -> Option<u64> {
 /// Listing errors limit the coverage that can be recorded. Cancellation
 /// abandons the scan, including any result collected so far.
 fn note(error: HostError, problems: &mut Vec<String>) -> Result<(), HostError> {
-    if error.kind == "cancelled" {
+    if matches!(error.kind.as_str(), "cancelled" | "index.budget") {
         return Err(error);
     }
     problems.push(error.to_string());
@@ -226,11 +226,62 @@ fn same_object(repo: &Repo<'_>, item: &Json, expected: &str, doing: &str) -> Res
     Ok(())
 }
 
+const MAX_REPOSITORIES: usize = 512;
+const MAX_INDEX_WORK_ITEMS: usize = 20_000;
+const MAX_INDEX_LIST_BYTES: usize = 32 << 20;
+
+#[derive(Clone, Copy)]
+struct Deadline<'a> {
+    cancel: &'a AtomicBool,
+    end: Instant,
+}
+
+impl Deadline<'_> {
+    fn check(self) -> Result<(), HostError> {
+        check_cancelled(Some(self.cancel))?;
+        if Instant::now() >= self.end {
+            return Err(index_budget("time"));
+        }
+        Ok(())
+    }
+}
+
+#[derive(Default)]
+struct ListingBudget {
+    items: usize,
+    bytes: usize,
+}
+
+impl ListingBudget {
+    fn record(
+        &mut self,
+        deadline: Deadline<'_>,
+        item: &Json,
+        max_items: usize,
+    ) -> Result<(), HostError> {
+        deadline.check()?;
+        self.items += 1;
+        self.bytes = self.bytes.saturating_add(item.to_string().len());
+        if self.items > max_items || self.bytes > MAX_INDEX_LIST_BYTES {
+            return Err(index_budget("listing"));
+        }
+        Ok(())
+    }
+}
+
+fn index_budget(which: &str) -> HostError {
+    HostError::new(
+        "index.budget",
+        format!("the GitHub acquisition exceeded its {which} budget"),
+    )
+}
+
 impl GitHub {
     pub(crate) fn scan_index(
         &mut self,
         request: &IndexRequest<'_>,
         context: &Context<'_>,
+        end: Instant,
         visit: &mut Visit<'_>,
     ) -> Result<IndexScan, HostError> {
         let owner = request.owner;
@@ -255,14 +306,23 @@ impl GitHub {
                 "a GitHub index needs repository names or a single '*'",
             ));
         }
-        let cancel = context.cancel.as_ref();
+        let deadline = Deadline {
+            cancel: context.cancel.as_ref(),
+            end,
+        };
+        deadline.check()?;
+        let mut work_budget = ListingBudget::default();
         let mut problems = Vec::new();
         let mut names = BTreeMap::new();
         if wildcard {
             context
                 .authority
                 .require("github.read", Some(&format!("{owner}/*")))?;
-            let (records, outcome) = self.owner_repositories(owner, Some(cancel));
+            let mut repository_budget = ListingBudget::default();
+            let (records, outcome) =
+                self.owner_repositories_checked(owner, Some(deadline.cancel), &mut |item| {
+                    repository_budget.record(deadline, item, MAX_REPOSITORIES)
+                });
             if let Err(error) = outcome {
                 note(error, &mut problems)?;
             }
@@ -280,6 +340,9 @@ impl GitHub {
                 }
             }
         } else {
+            if request.repos.len() > MAX_REPOSITORIES {
+                return Err(index_budget("repository count"));
+            }
             for name in request.repos {
                 context
                     .authority
@@ -293,7 +356,7 @@ impl GitHub {
             problems,
         };
         for name in names.values() {
-            check_cancelled(Some(cancel))?;
+            deadline.check()?;
             let full = format!("{owner}/{name}");
             context.authority.require("github.read", Some(&full))?;
             let repo = Repo {
@@ -301,11 +364,16 @@ impl GitHub {
                 name,
                 full: &full,
             };
-            result
-                .repos
-                .push(self.scan_index_repository(&repo, &work, request, cancel, visit)?);
+            result.repos.push(self.scan_index_repository(
+                &repo,
+                &work,
+                request,
+                deadline,
+                &mut work_budget,
+                visit,
+            )?);
         }
-        check_cancelled(Some(cancel))?;
+        deadline.check()?;
         Ok(result)
     }
 
@@ -314,7 +382,8 @@ impl GitHub {
         repo: &Repo<'_>,
         work: &BTreeSet<Work>,
         request: &IndexRequest<'_>,
-        cancel: &AtomicBool,
+        deadline: Deadline<'_>,
+        work_budget: &mut ListingBudget,
         visit: &mut Visit<'_>,
     ) -> Result<IndexRepo, HostError> {
         let mut result = IndexRepo {
@@ -341,7 +410,8 @@ impl GitHub {
             return Ok(result);
         };
         result.repository_id = Some(repository_id);
-        if let Err(error) = self.scan_index_files(repo, &raw, request, &mut result, cancel, visit) {
+        if let Err(error) = self.scan_index_files(repo, &raw, request, &mut result, deadline, visit)
+        {
             if error.kind == "index.scan_stopped" {
                 return Err(error);
             }
@@ -353,12 +423,13 @@ impl GitHub {
                 &result.repository,
                 repository_id,
                 *kind,
-                cancel,
+                deadline,
+                work_budget,
             )?);
         }
         // All requests above use the repository name. Check its identity
         // again before those reads or absences can be committed.
-        check_cancelled(Some(cancel))?;
+        deadline.check()?;
         self.verify_index_repository(repo, repository_id)?;
         Ok(result)
     }
@@ -401,7 +472,7 @@ impl GitHub {
         raw: &Json,
         request: &IndexRequest<'_>,
         result: &mut IndexRepo,
-        cancel: &AtomicBool,
+        deadline: Deadline<'_>,
         visit: &mut Visit<'_>,
     ) -> Result<(), HostError> {
         let doing = format!("reading the default branch of {}", repo.full);
@@ -414,7 +485,7 @@ impl GitHub {
             .map(encode_component)
             .collect::<Vec<_>>()
             .join("/");
-        check_cancelled(Some(cancel))?;
+        deadline.check()?;
         let reference = format!("{}/git/ref/heads/{encoded_branch}", repo.api());
         let response = self.ask("GET", &reference, None, &doing)?;
         if response.status != 200 {
@@ -442,12 +513,12 @@ impl GitHub {
         }
         let revision = object_id(&reference["object"], &doing)?.to_ascii_lowercase();
         result.revision = Some(revision.clone());
-        check_cancelled(Some(cancel))?;
+        deadline.check()?;
         let commit = self.get(&format!("{}/git/commits/{revision}", repo.api()), &doing)?;
         same_object(repo, &commit, &revision, &doing)?;
         let tree_id = object_id(&commit["tree"], &doing)?;
         let doing = format!("reading the file tree of {} at {revision}", repo.full);
-        check_cancelled(Some(cancel))?;
+        deadline.check()?;
         let tree = self.get(
             &format!("{}/git/trees/{tree_id}?recursive=1", repo.api()),
             &doing,
@@ -465,7 +536,7 @@ impl GitHub {
             .ok_or_else(|| unexpected(&doing, "it lists no entries"))?;
         let mut seen = BTreeSet::new();
         for item in entries {
-            check_cancelled(Some(cancel))?;
+            deadline.check()?;
             let path = need_text(item, "path", &doing)?;
             if path.contains('\0')
                 || path.split('/').any(|part| matches!(part, "" | "." | ".."))
@@ -513,7 +584,7 @@ impl GitHub {
                 },
             ) == Next::Stop
             {
-                check_cancelled(Some(cancel))?;
+                deadline.check()?;
                 return Err(HostError::new(
                     "index.scan_stopped",
                     "the index stopped receiving files",
@@ -559,7 +630,8 @@ impl GitHub {
         repository: &str,
         repository_id: u64,
         work: Work,
-        cancel: &AtomicBool,
+        deadline: Deadline<'_>,
+        budget: &mut ListingBudget,
     ) -> Result<IndexWork, HostError> {
         let (endpoint, pairs) = work.endpoint();
         let doing = format!("listing {endpoint} of {}", repo.full);
@@ -567,6 +639,7 @@ impl GitHub {
         let mut observations = BTreeMap::new();
         let mut duplicate = false;
         let mut observe = |item: &Json| -> Result<(), HostError> {
+            budget.record(deadline, item, MAX_INDEX_WORK_ITEMS)?;
             if let Some(observation) =
                 work.observation(repo, repository, repository_id, item, &doing)?
             {
@@ -582,7 +655,8 @@ impl GitHub {
         let mut total = 0;
         let outcome = if work == Work::Run {
             let first = query(&[("per_page", &PER_PAGE.to_string())]);
-            self.walk_cancellable(&path, &first, &doing, Some(cancel), &mut |page| {
+            self.walk_cancellable(&path, &first, &doing, Some(deadline.cancel), &mut |page| {
+                deadline.check()?;
                 let count = page["total_count"].as_u64().ok_or_else(|| {
                     unexpected(&doing, "a page does not say how many runs there are")
                 })?;
@@ -596,7 +670,7 @@ impl GitHub {
                 Ok(true)
             })
         } else {
-            self.list_pages(&path, pairs, &doing, Some(cancel), &mut observe)
+            self.list_pages(&path, pairs, &doing, Some(deadline.cancel), &mut observe)
         };
         let mut problems = Vec::new();
         if let Err(error) = outcome {
@@ -710,8 +784,12 @@ mod tests {
             cancel: &cancel,
             document: None,
         };
-        GitHub::new(Box::new(fixture), Box::new(MemoryLedger::default()))
-            .scan_index(&request, &context, visit)
+        GitHub::new(Box::new(fixture), Box::new(MemoryLedger::default())).scan_index(
+            &request,
+            &context,
+            Instant::now() + std::time::Duration::from_secs(30),
+            visit,
+        )
     }
 
     #[test]

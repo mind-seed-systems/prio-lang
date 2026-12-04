@@ -1,0 +1,35 @@
+{
+  "selector": "locator:forge.example:old-labs/lamps",
+  "host": "alpha",
+  "traversal": {"direction": "outgoing", "predicate": "depends-on", "depth": 4},
+  "declarations": {
+    "organizations": [
+      {"id": "new-labs", "metadata": {"language": "rust", "support": "standard", "visibility": "private"}}
+    ],
+    "categories": [
+      {"id": "operations", "metadata": {"language": "rust", "support": "extended", "period": "annual"}},
+      {"id": "research", "metadata": {"language": "rust", "period": "quarterly"}}
+    ],
+    "projects": [
+      {"id": "forge:forge.example:repo-7", "name": "Lanterns", "organization": "new-labs", "categories": ["research", "operations"], "lifecycle": "active", "metadata": {"visibility": "public"}},
+      {"id": "local:glass-manual", "name": "Glass Manual", "categories": ["research"], "lifecycle": "archived", "metadata": {}}
+    ],
+    "overrides": [
+      {"project": "forge:forge.example:repo-7", "values": {"support": false}, "clear": ["visibility"]}
+    ],
+    "aliases": [
+      {"key": "locator:forge.example:new-labs/lanterns", "project": "forge:forge.example:repo-7", "status": "current"},
+      {"key": "locator:forge.example:old-labs/lamps", "project": "forge:forge.example:repo-7", "status": "former"}
+    ],
+    "placements": [
+      {"id": "lanterns-alpha", "host": "alpha", "volume": "fast", "path": "operations/lanterns", "organization": "new-labs", "category": "operations"},
+      {"id": "lanterns-beta", "host": "beta", "volume": "slow", "path": "research/lanterns", "organization": "new-labs", "category": "research"},
+      {"id": "glass-alpha", "host": "alpha", "volume": "fast", "path": "research/glass-manual", "project": "local:glass-manual", "category": "research"}
+    ],
+    "relations": [
+      {"id": "lantern-needs-glass", "from": "forge:forge.example:repo-7", "predicate": "depends-on", "to": "local:glass-manual"},
+      {"id": "glass-needs-lantern", "from": "local:glass-manual", "predicate": "depends-on", "to": "forge:forge.example:repo-7"},
+      {"id": "other-candidate", "from": "local:glass-manual", "predicate": "depends-on", "to": "local:unselected"}
+    ]
+  }
+}

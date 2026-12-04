@@ -27,7 +27,7 @@ use super::{Context, Module};
 use crate::effects::Ledger;
 use crate::error::{HostError, arg_record, arg_str, bad_argument};
 
-pub(crate) use index::{IndexRequest, IndexScan};
+pub(crate) use index::{IndexObservation, IndexRequest, IndexScan};
 pub use transport::{Fixture, FixtureLog, GhCli, Request, Response, Transport, TransportError};
 
 /// The `github` and `effects` namespaces of the host interface.

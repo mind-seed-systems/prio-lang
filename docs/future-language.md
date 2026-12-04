@@ -356,8 +356,9 @@ when granted, by others.
 ## 9. Connectors
 
 ### 9.1 Databases
-**Status:** PostgreSQL **implemented** without TLS through the `db` module of
-the [host interface](spec/host-interface.md#databases). An embedded
+**Status:** PostgreSQL **implemented** through the `db` module of the
+[host interface](spec/host-interface.md#databases), with verified TLS for
+configured TCP connections. An embedded
 SQLite store for single-user installations, behind the same `db` namespace,
 **proposed**.
 

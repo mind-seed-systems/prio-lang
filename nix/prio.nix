@@ -6,6 +6,8 @@
   clippy,
   rustfmt,
   makeWrapper,
+  openssl,
+  pkg-config,
   runtimeTools,
   glibc,
 }:
@@ -39,7 +41,11 @@ rustPlatform.buildRustPackage {
   };
   cargoLock.lockFile = ../Cargo.lock;
 
-  nativeBuildInputs = [ makeWrapper ];
+  nativeBuildInputs = [
+    makeWrapper
+    pkg-config
+  ];
+  buildInputs = [ openssl ];
   cargoBuildFlags = [
     "--package"
     "prio-cli"

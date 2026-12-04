@@ -250,7 +250,7 @@ fn artifact_name(source: &Path, agent: &Subagent, alone: bool) -> String {
         .collect()
 }
 
-fn json_of(data: &Data) -> Json {
+pub(crate) fn json_of(data: &Data) -> Json {
     serde_json::from_str(&data.to_json()).unwrap_or(Json::Null)
 }
 

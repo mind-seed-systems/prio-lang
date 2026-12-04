@@ -89,7 +89,15 @@ pub fn launch(
             format!("cannot find the executable {}: {e}", executable.display()),
         )
     })?;
-    let mut words: Vec<std::ffi::OsString> = Vec::new();
+    // Detach before any wrapper forks. All descendants then share the
+    // session leader's process group, even during bubblewrap startup.
+    let setsid = find_program("setsid").ok_or_else(|| {
+        HostError::new(
+            "run.unavailable",
+            "starting a confined run requires setsid from util-linux",
+        )
+    })?;
+    let mut words: Vec<std::ffi::OsString> = vec![setsid.into(), "--".into()];
     let mut layers = Vec::new();
 
     if use_cgroup
@@ -147,7 +155,6 @@ pub fn launch(
             for word in [
                 "--unshare-all",
                 "--die-with-parent",
-                "--new-session",
                 "--clearenv",
                 "--cap-drop",
                 "ALL",

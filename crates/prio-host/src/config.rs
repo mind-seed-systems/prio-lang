@@ -36,12 +36,14 @@ use std::fmt;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 
-use postgres::config::SslMode;
+use postgres::config::{Host as PostgresHost, SslMode};
 use prio_lang::check::{CAPABILITY_CLASSES, split_capability};
 use toml::Spanned;
 use toml::de::{DeTable, DeValue};
 
 use crate::modules::core::sha256_hex;
+use crate::modules::git_observation::{GitCheckout, disjoint_checkouts, valid_binding};
+use crate::policy::normalize_path;
 
 /// The statement timeout of a connection that does not set one.
 pub const DEFAULT_STATEMENT_TIMEOUT_MS: u64 = 30_000;
@@ -60,6 +62,8 @@ pub struct ConnectionConfig {
     /// Longest time one statement may run, in milliseconds. Zero means no
     /// limit.
     pub statement_timeout_ms: u64,
+    /// A PEM bundle of trusted certificate authorities for verified TLS.
+    pub tls_ca_file: Option<PathBuf>,
 }
 
 impl ConnectionConfig {
@@ -68,6 +72,7 @@ impl ConnectionConfig {
         ConnectionConfig {
             url: url.into(),
             statement_timeout_ms: DEFAULT_STATEMENT_TIMEOUT_MS,
+            tls_ca_file: None,
         }
     }
 
@@ -87,20 +92,36 @@ impl ConnectionConfig {
                     .to_string(),
             );
         }
-        if config.get_ssl_mode() == SslMode::Require {
-            return Err(
-                "the connection asks for TLS (sslmode=require), which this Prio host does not support"
-                    .to_string(),
-            );
+        match &self.tls_ca_file {
+            Some(path) => {
+                if !path.is_absolute() {
+                    return Err("'tls_ca_file' must name an absolute path".to_string());
+                }
+                if config.get_hosts().is_empty()
+                    || config
+                        .get_hosts()
+                        .iter()
+                        .any(|host| !matches!(host, PostgresHost::Tcp(_)))
+                {
+                    return Err("verified TLS needs a TCP 'host' for every address".to_string());
+                }
+                if config.get_ssl_mode() == SslMode::Disable {
+                    return Err("'tls_ca_file' conflicts with sslmode=disable".to_string());
+                }
+                config.ssl_mode(SslMode::Require);
+            }
+            None => {
+                if config.get_ssl_mode() == SslMode::Require {
+                    return Err("sslmode=require needs a configured 'tls_ca_file'".to_string());
+                }
+                config.ssl_mode(SslMode::Disable);
+            }
         }
         if self.statement_timeout_ms > MAX_STATEMENT_TIMEOUT_MS as u64 {
             return Err(format!(
                 "a statement timeout is at most {MAX_STATEMENT_TIMEOUT_MS} milliseconds"
             ));
         }
-        // Without TLS support the client never asks for it: the connection
-        // is in the clear, which the documentation says.
-        config.ssl_mode(SslMode::Disable);
         if config.get_connect_timeout().is_none() {
             config.connect_timeout(DEFAULT_CONNECT_TIMEOUT);
         }
@@ -114,6 +135,7 @@ impl fmt::Debug for ConnectionConfig {
         f.debug_struct("ConnectionConfig")
             .field("url", &"<redacted>")
             .field("statement_timeout_ms", &self.statement_timeout_ms)
+            .field("verified_tls", &self.tls_ca_file.is_some())
             .finish()
     }
 }
@@ -153,6 +175,14 @@ pub struct IndexConfig {
     pub connection: String,
 }
 
+/// Trusted tools and checkout bindings for targeted Git observations.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GitObservationConfig {
+    pub program: PathBuf,
+    pub runtime_files: Vec<PathBuf>,
+    pub checkouts: BTreeMap<String, GitCheckout>,
+}
+
 /// What a host is configured with.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct HostConfig {
@@ -160,6 +190,9 @@ pub struct HostConfig {
     pub connections: BTreeMap<String, ConnectionConfig>,
     /// The index, when the host has one.
     pub index: Option<IndexConfig>,
+    /// Optional Git observation tool and bindings. An absent configuration
+    /// provides no Git acquisition authority.
+    pub git: Option<GitObservationConfig>,
     /// Standing grants, by the `<namespace>/<name>` of the subagent.
     pub grants: BTreeMap<String, Grant>,
 }
@@ -259,12 +292,18 @@ impl Reader<'_> {
         let table = self.table(value, &what)?;
         let mut url = None;
         let mut statement_timeout_ms = DEFAULT_STATEMENT_TIMEOUT_MS;
-        for (key, value) in self.known(table, &what, &["url", "statement_timeout_ms"])? {
+        let mut tls_ca_file = None;
+        for (key, value) in self.known(
+            table,
+            &what,
+            &["url", "statement_timeout_ms", "tls_ca_file"],
+        )? {
             match key.get_ref().as_ref() {
                 "url" => match value.get_ref().as_str() {
                     Some(text) => url = Some((text.to_string(), value.span())),
                     None => return Err(self.error(value.span(), "'url' must be a string")),
                 },
+                "tls_ca_file" => tls_ca_file = Some(self.absolute_path(value, "tls_ca_file")?),
                 _ => {
                     let milliseconds = value
                         .get_ref()
@@ -289,6 +328,7 @@ impl Reader<'_> {
         let connection = ConnectionConfig {
             url,
             statement_timeout_ms,
+            tls_ca_file,
         };
         connection
             .client_config()
@@ -318,6 +358,97 @@ impl Reader<'_> {
                 value.span(),
                 "'index' has no 'connection': the name of the configured connection the index is kept in",
             )
+        })
+    }
+
+    fn absolute_path(&self, value: &Spanned<DeValue<'_>>, key: &str) -> Result<PathBuf, String> {
+        value
+            .get_ref()
+            .as_str()
+            .map(PathBuf::from)
+            .filter(|path| {
+                path.is_absolute() && path != Path::new("/") && path == &normalize_path(path)
+            })
+            .ok_or_else(|| {
+                self.error(
+                    value.span(),
+                    format!("'{key}' must be an absolute, normalized path"),
+                )
+            })
+    }
+
+    fn git_checkout(&self, value: &Spanned<DeValue<'_>>) -> Result<GitCheckout, String> {
+        let table = self.table(value, "a Git checkout binding")?;
+        let mut paths = BTreeMap::new();
+        for (key, entry) in self.known(
+            table,
+            "a Git checkout binding",
+            &["path", "git_dir", "common_dir"],
+        )? {
+            let key = key.get_ref().as_ref();
+            paths.insert(key, self.absolute_path(entry, key)?);
+        }
+        let mut take = |key| {
+            paths.remove(key).ok_or_else(|| {
+                self.error(
+                    value.span(),
+                    format!("a Git checkout binding needs '{key}'"),
+                )
+            })
+        };
+        Ok(GitCheckout {
+            path: take("path")?,
+            git_dir: take("git_dir")?,
+            common_dir: take("common_dir")?,
+        })
+    }
+
+    fn git(&self, value: &Spanned<DeValue<'_>>) -> Result<GitObservationConfig, String> {
+        let table = self.table(value, "'git'")?;
+        let mut program = None;
+        let mut runtime_files = Vec::new();
+        let mut checkouts = BTreeMap::new();
+        for (key, entry) in
+            self.known(table, "'git'", &["program", "runtime_files", "checkouts"])?
+        {
+            match key.get_ref().as_ref() {
+                "program" => program = Some(self.absolute_path(entry, "program")?),
+                "runtime_files" => {
+                    let entries = entry.get_ref().as_array().ok_or_else(|| {
+                        self.error(entry.span(), "'runtime_files' must be a list of paths")
+                    })?;
+                    if entries.len() > 32 {
+                        return Err(
+                            self.error(entry.span(), "'runtime_files' allows at most 32 files")
+                        );
+                    }
+                    for entry in entries.iter() {
+                        runtime_files.push(self.absolute_path(entry, "runtime_files")?);
+                    }
+                }
+                _ => {
+                    for (name, value) in self.table(entry, "'git.checkouts'")? {
+                        let label = name.get_ref();
+                        if !valid_binding(label) {
+                            return Err(self.error(name.span(), "a Git checkout binding name must have 1–128 letters, digits, underscores, dots or hyphens"));
+                        }
+                        checkouts.insert(label.to_string(), self.git_checkout(value)?);
+                    }
+                }
+            }
+        }
+        let program = program
+            .ok_or_else(|| self.error(value.span(), "'git' needs an absolute 'program' path"))?;
+        if !disjoint_checkouts(&checkouts) {
+            return Err(self.error(
+                value.span(),
+                "Git checkout roots must be distinct and nonoverlapping",
+            ));
+        }
+        Ok(GitObservationConfig {
+            program,
+            runtime_files,
+            checkouts,
         })
     }
 
@@ -499,7 +630,7 @@ impl HostConfig {
         for (key, value) in reader.known(
             document.get_ref(),
             "the configuration",
-            &["connections", "index", "grants"],
+            &["connections", "index", "git", "grants"],
         )? {
             match key.get_ref().as_ref() {
                 "connections" => {
@@ -511,6 +642,7 @@ impl HostConfig {
                     }
                 }
                 "index" => index = Some(reader.index(value)?),
+                "git" => config.git = Some(reader.git(value)?),
                 _ => {
                     for (subagent, entry) in reader.table(value, "'grants'")? {
                         let grant = reader.grant(subagent, entry)?;
@@ -666,6 +798,36 @@ impl HostConfig {
 mod tests {
     use super::*;
 
+    #[test]
+    fn git_bindings_are_optional_and_validated() {
+        assert!(HostConfig::parse("").unwrap().git.is_none());
+        let configured = r#"
+[git]
+program = "/tools/bin/git"
+runtime_files = ["/tools/lib/libz.so"]
+
+[git.checkouts.sample]
+path = "/example/linked"
+git_dir = "/example/source/.git/worktrees/linked"
+common_dir = "/example/source/.git"
+"#;
+        let git = HostConfig::parse(configured).unwrap().git.unwrap();
+        assert_eq!(git.program, Path::new("/tools/bin/git"));
+        assert_eq!(git.runtime_files, [Path::new("/tools/lib/libz.so")]);
+        assert_eq!(git.checkouts["sample"].path, Path::new("/example/linked"));
+        assert!(
+            HostConfig::parse(&configured.replace("/example/linked", "/example/../linked"))
+                .is_err()
+        );
+        assert!(
+            HostConfig::parse(
+                &configured.replace("git.checkouts.sample", "git.checkouts.'private/name'")
+            )
+            .is_err()
+        );
+        assert!(HostConfig::parse(&configured.replace("common_dir", "unknown")).is_err());
+    }
+
     /// A document under the workspace's `target/`, in a directory of the
     /// test's own. Returns its path with links resolved.
     fn document(test: &str, name: &str, text: &str) -> PathBuf {
@@ -747,7 +909,7 @@ capabilities = ["db:main", "clock", "github.read:example/*", "db:main"]
     fn unknown_keys_are_errors_wherever_they_are() {
         assert_eq!(
             problem("[conections.main]\nurl = \"host=/run/example\"\n"),
-            "1:2: unknown key 'conections' in the configuration; the keys are: connections, index, grants"
+            "1:2: unknown key 'conections' in the configuration; the keys are: connections, index, git, grants"
         );
         assert_eq!(
             problem("[index]\nconnection = \"main\"\nschema = \"x\"\n"),
@@ -755,7 +917,7 @@ capabilities = ["db:main", "clock", "github.read:example/*", "db:main"]
         );
         assert_eq!(
             problem("[connections.main]\nurl = \"host=/run/example\"\ntimeout = 5\n"),
-            "3:1: unknown key 'timeout' in connection 'main'; the keys are: url, statement_timeout_ms"
+            "3:1: unknown key 'timeout' in connection 'main'; the keys are: url, statement_timeout_ms, tls_ca_file"
         );
         assert_eq!(
             problem("[grants.\"a/b\"]\ncapabilities = []\ncapabilites = []\n"),
@@ -1050,7 +1212,7 @@ capabilities = ["db:main", "clock", "github.read:example/*", "db:main"]
         let no_host = with("postgresql:///appdb");
         assert!(no_host.contains("names no host"), "{no_host}");
         let tls = with("host=db.example sslmode=require password=hunter2");
-        assert!(tls.contains("does not support"), "{tls}");
+        assert!(tls.contains("needs a configured 'tls_ca_file'"), "{tls}");
         assert!(!tls.contains("hunter2"), "{tls}");
         let unknown = with("host=db.example password=hunter2 colour=blue");
         assert!(

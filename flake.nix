@@ -54,6 +54,8 @@
                 git
                 lua5_4
                 nixfmt-rfc-style
+                openssl
+                pkg-config
               ]);
             # Prio links programs statically, so that a program needs no shared
             # library inside its sandbox. Only `prio build` uses this path; it

@@ -10,12 +10,13 @@ $ nix develop
 
 gives rustc, cargo, clippy and rustfmt at the release `rust-toolchain.toml`
 names, a C compiler and a static C library, bubblewrap, `prlimit`,
-PostgreSQL 17 and the reference Lua 5.4.7. `flake.lock` fixes every version.
+PostgreSQL 17, OpenSSL and the reference Lua 5.4.7. `flake.lock` fixes every version.
 Use `nix develop --command <command>` for a single command in the same shell.
 
 Without Nix: rustup installs the pinned compiler from `rust-toolchain.toml`;
 you also need a C linker with a static libc (`libc6-dev` on Debian and
-Ubuntu), `bubblewrap`, `util-linux`, PostgreSQL 17 and `lua5.4`. On Ubuntu
+Ubuntu), `bubblewrap`, `util-linux` with `setsid` and `prlimit`, PostgreSQL 17, OpenSSL with development
+headers, `pkg-config` and `lua5.4`. On Ubuntu
 24.04 and later, unprivileged user namespaces are restricted by AppArmor;
 bubblewrap needs `sysctl kernel.apparmor_restrict_unprivileged_userns=0` or a
 profile that allows it.

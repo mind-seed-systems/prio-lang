@@ -23,7 +23,7 @@ pub const EXTRACTORS: &[(&str, u32)] = &[
     ("markdown", 1),
     ("structured", 1),
     ("rust", 1),
-    ("prio", 4),
+    ("prio", 5),
 ];
 
 /// The most elements one extractor records for one document. A document
@@ -865,7 +865,12 @@ fn prio(path: &str, text: &str) -> Outcome {
         line: line(checked.document.title_span),
         data: json!({ "title": checked.title, "language": checked.language_version }),
     }];
+    let mut omitted = 0usize;
     for section in &checked.document.sections {
+        if elements.len() >= MAX_ELEMENTS {
+            omitted += 1;
+            continue;
+        }
         let kind = section.kind.as_str();
         let data = match section.kind {
             prio_lang::doc::SectionKind::Record => json!({
@@ -916,8 +921,62 @@ fn prio(path: &str, text: &str) -> Outcome {
             line: line(section.span),
             data,
         });
+        if section.kind == prio_lang::doc::SectionKind::Record {
+            prio_references(
+                section,
+                &checked.namespace,
+                &file,
+                &mut elements,
+                &mut omitted,
+            );
+        }
     }
-    bounded(elements, "sections")
+    Outcome::Ok {
+        elements,
+        note: (omitted > 0)
+            .then(|| format!("{omitted} section or reference facts were not indexed")),
+    }
+}
+
+/// The checked AST distinguishes a reference from text containing `@`.
+fn prio_references(
+    section: &prio_lang::doc::Section,
+    namespace: &str,
+    file: &prio_lang::SourceFile,
+    elements: &mut Vec<Element>,
+    omitted: &mut usize,
+) {
+    use prio_lang::doc::ValueKind;
+
+    let mut waiting: Vec<_> = section
+        .fields
+        .iter()
+        .rev()
+        .map(|field| &field.value)
+        .collect();
+    while let Some(value) = waiting.pop() {
+        match &value.kind {
+            ValueKind::Ref(reference) => {
+                if elements.len() < MAX_ELEMENTS {
+                    elements.push(Element {
+                        kind: "prio.reference".to_string(),
+                        name: Some(file.slice(value.span).to_string()),
+                        line: Some(file.line_col(value.span.start).0),
+                        data: json!({
+                            "record": section.name.text,
+                            "namespace": reference.namespace.as_deref().unwrap_or(namespace),
+                            "target": reference.id,
+                        }),
+                    });
+                } else {
+                    *omitted += 1;
+                }
+            }
+            ValueKind::List(list) => waiting.extend(list.iter().rev()),
+            ValueKind::Record(fields) => waiting.extend(fields.iter().rev().map(|(_, item)| item)),
+            _ => {}
+        }
+    }
 }
 
 #[cfg(test)]
