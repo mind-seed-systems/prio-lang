@@ -124,6 +124,9 @@ impl Capabilities {
             if held_class != class {
                 return false;
             }
+            if class == "git.content" {
+                return argument.is_some() && held_argument.as_deref() == argument;
+            }
             match (held_argument, argument) {
                 (None, _) => true,
                 // A capability for one thing does not cover the whole class.

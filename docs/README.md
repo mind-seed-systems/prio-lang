@@ -41,7 +41,7 @@ These identifiers describe independently versioned parts of Prio.
 | Compiler package | `0.3.0` in the [workspace manifest](../Cargo.toml). |
 | Supported document formats | `0.0.4` for local function imports, and `0.0.3` and `0.0.1` with their short aliases. See the [document reference](spec/document.md). |
 | Prio Native Block Syntax (PNBS) | `0.0.2` is the proposed fixture target. See the [status and migration guide](pnbs.md). |
-| Host interface and wire protocol | Interface `0.0.6`, wire protocol `1`. See the [host specification](spec/host-interface.md). |
+| Host interface and wire protocol | Interface `0.0.7`, wire protocol `1`. See the [host specification](spec/host-interface.md). |
 | Persistent index schema | Migration `10` in the [index migration source](../crates/prio-host/src/index/schema.rs). |
 | Project milestones | **v0.0.2 — PNBS** established the design and fixture baseline in [PR #21](https://github.com/trioseed/prio-lang/pull/21). **v0.0.3 — The Index** added the persistent store in [PR #22](https://github.com/trioseed/prio-lang/pull/22). These names identify work adopted on `main`. Distribution is tracked separately through [GitHub Releases](https://github.com/trioseed/prio-lang/releases). |
 

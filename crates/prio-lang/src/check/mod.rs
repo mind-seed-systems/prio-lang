@@ -18,7 +18,7 @@ use crate::source::{SourceFile, Span};
 use crate::types::{Schema, SchemaField, Type};
 
 /// The capability classes a subagent can request.
-pub const CAPABILITY_CLASSES: [(&str, bool); 14] = [
+pub const CAPABILITY_CLASSES: [(&str, bool); 15] = [
     ("db", true),
     ("index.read", false),
     ("index.query", true),
@@ -26,6 +26,7 @@ pub const CAPABILITY_CLASSES: [(&str, bool); 14] = [
     ("index.write", false),
     ("github.read", true),
     ("git.read", true),
+    ("git.content", true),
     ("github.issues", true),
     ("github.pulls", true),
     ("fs.read", true),

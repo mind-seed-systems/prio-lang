@@ -320,6 +320,7 @@ mod tests {
             program: "/example/tools/git".into(),
             runtime_files: vec!["/example/lib/first".into(), "/example/lib/second".into()],
             checkouts: BTreeMap::from([("review".to_string(), checkout.clone())]),
+            content: BTreeMap::new(),
         };
         let pin = binding_sha256(&config, "review").unwrap();
         let acquire = json!({"kind":"git", "project":"local:fixture", "checkout":"review",
