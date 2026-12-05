@@ -7,13 +7,13 @@
 
 /// Version of the host interface. A program records the table it was
 /// checked against. Hosts accept versions whose contracts they can serve.
-pub const INTERFACE_VERSION: &str = "0.0.5";
+pub const INTERFACE_VERSION: &str = "0.0.6";
 
 /// Whether the host can serve a program checked against this interface.
 pub fn accepts_interface_version(version: &str) -> bool {
     matches!(
         version,
-        INTERFACE_VERSION | "0.0.4" | "0.0.3" | "0.0.2" | "0.2"
+        INTERFACE_VERSION | "0.0.5" | "0.0.4" | "0.0.3" | "0.0.2" | "0.2"
     )
 }
 
@@ -152,6 +152,7 @@ pub const HOST_FUNCTIONS: &[HostFn] = &[
     host("parse.yaml", 1, 1, "", Effect::Pure),
     host("parse.toml", 1, 1, "", Effect::Pure),
     host("parse.markdown", 1, 1, "", Effect::Pure),
+    host("parse.prio", 1, 1, "", Effect::Pure),
     host("encode.json", 1, 2, "", Effect::Pure),
     host("hash.sha256", 1, 1, "", Effect::Pure),
     // The program's own document and run.
@@ -208,8 +209,9 @@ mod tests {
         assert!(accepts_interface_version("0.0.2"));
         assert!(accepts_interface_version("0.0.3"));
         assert!(accepts_interface_version("0.0.4"));
+        assert!(accepts_interface_version("0.0.5"));
         assert!(accepts_interface_version("0.2"));
-        for version in ["0.0.1", "0.1", "0.0.6", "0.3", "0.2.0"] {
+        for version in ["0.0.1", "0.1", "0.0.7", "0.3", "0.2.0"] {
             assert!(!accepts_interface_version(version));
         }
     }
