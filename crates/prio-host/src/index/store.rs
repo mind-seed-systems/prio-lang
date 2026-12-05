@@ -219,6 +219,8 @@ pub(crate) struct ScanPlan<'a> {
 
 type Visit<'a> = dyn FnMut(&str, u64, &str, Entry) -> Next + 'a;
 type Acquire<'a> = dyn FnOnce(Instant, &mut Visit<'_>) -> Result<IndexScan, HostError> + 'a;
+type AcquireGit<'a> =
+    dyn FnOnce(Instant) -> Result<crate::modules::git_observation::GitSnapshot, HostError> + 'a;
 
 pub(crate) enum ScanInput<'a> {
     FileSystem {
@@ -229,6 +231,10 @@ pub(crate) enum ScanInput<'a> {
         owner: &'a str,
         acquire: Box<Acquire<'a>>,
     },
+    LocalGit {
+        selection: &'a str,
+        acquire: Box<AcquireGit<'a>>,
+    },
 }
 
 impl ScanInput<'_> {
@@ -236,6 +242,7 @@ impl ScanInput<'_> {
         match self {
             Self::FileSystem { root, .. } => ("fs", root.to_string_lossy()),
             Self::GitHub { owner, .. } => ("github", Cow::Borrowed(owner)),
+            Self::LocalGit { selection, .. } => ("local-git", Cow::Borrowed(selection)),
         }
     }
 }
@@ -270,8 +277,7 @@ const UPSERT_SOURCE: &str = "insert into prio_index.sources \
      on conflict (namespace, name) do nothing returning id";
 const PUBLISH_SOURCE: &str = "update prio_index.sources set kind = $2, location = $3, \
      visibility = $4, declaration = $5 where id = $1";
-const DECLARED_IN: &str =
-    "select id, declared_in from prio_index.sources where namespace = $1 and name = $2";
+const DECLARED_IN: &str = "select id, declared_in, kind, location from prio_index.sources where namespace = $1 and name = $2";
 // With the lock of the source held, a scan of it that is still `running`
 // belongs to a host that stopped before it could finish.
 const ABANDONED: &str = "update prio_index.scans set status = 'failed', ended_at = clock_timestamp(), \
@@ -649,13 +655,16 @@ fn scan_locked(
         let mut stage = staging::Stage::open(client, plan, attempt.source)?;
         let filesystem = match &input {
             ScanInput::FileSystem { root, base } => Some((*root, *base)),
-            ScanInput::GitHub { .. } => None,
+            ScanInput::GitHub { .. } | ScanInput::LocalGit { .. } => None,
         };
         let coverage = match input {
             ScanInput::FileSystem { root, base } => {
                 walk_filesystem(&mut stage, plan, root, base, cancel)?
             }
             ScanInput::GitHub { acquire, .. } => walk_github(&mut stage, acquire, cancel)?,
+            ScanInput::LocalGit { selection, acquire } => {
+                walk_local_git(&mut stage, plan, selection, acquire, cancel)?
+            }
         };
         let (batches, budget) = stage.finish(cancel)?;
         if let Some((root, base)) = filesystem {
@@ -771,6 +780,17 @@ fn begin_scan(
                 "index.conflict",
                 format!("the source '{}' of namespace '{}' is declared by another document, {owner}; a name is declared once in a namespace", plan.name, plan.namespace),
             ).with("namespace", plan.namespace).with("source", plan.name).with("declared_in", owner).into());
+        }
+        let previous_kind: &str = existing.try_get(2)?;
+        let previous_location: &str = existing.try_get(3)?;
+        if (kind == "local-git" || previous_kind == "local-git")
+            && (kind != previous_kind || location != previous_location)
+        {
+            return Err(HostError::new(
+                "index.conflict",
+                "a local Git Index source keeps its original checkout and exact path selection",
+            )
+            .into());
         }
         existing.try_get(0)?
     };
@@ -981,6 +1001,48 @@ fn walk_github(
         "repositories": repositories,
     });
     Ok(coverage)
+}
+
+fn walk_local_git(
+    stage: &mut staging::Stage<'_, '_>,
+    plan: &ScanPlan<'_>,
+    selection: &str,
+    acquire: Box<AcquireGit<'_>>,
+    cancel: &AtomicBool,
+) -> Result<Coverage, Failure> {
+    let snapshot = acquire(stage.budget.deadline())?;
+    let max_file_bytes = plan.max_file_bytes.min(MAX_SCAN_FILE_BYTES);
+    if snapshot
+        .files
+        .iter()
+        .any(|file| file.bytes.len() as u64 > max_file_bytes)
+    {
+        return Err(HostError::new(
+            "index.budget",
+            "a selected local Git file exceeds the Index file limit",
+        )
+        .into());
+    }
+    let scope = format!("local-git:{selection}");
+    for file in snapshot.files {
+        stage.record(
+            Entry {
+                path: file.path,
+                bytes: file.bytes.len() as u64,
+                content: Ok(file.bytes),
+            },
+            &scope,
+            Some(&snapshot.commit),
+            cancel,
+        )?;
+    }
+    Ok(Coverage {
+        complete: true,
+        _filesystem_root: None,
+        scopes: BTreeSet::from([scope]),
+        problems: Vec::new(),
+        detail: json!({"selection": selection, "commit": snapshot.commit, "complete": true}),
+    })
 }
 
 struct Prepared {

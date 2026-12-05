@@ -21,6 +21,7 @@ use std::sync::atomic::AtomicBool;
 use serde_json::{Map, Value as Json};
 
 use super::db::Session;
+use super::git_observation::GitObservation;
 use super::github::{GitHub, IndexRequest};
 use super::{Context, Module};
 use crate::config::ConnectionConfig;
@@ -49,6 +50,7 @@ pub struct Index {
     session: Option<Session>,
     retained_session: Option<Session>,
     github: Option<Rc<RefCell<GitHub>>>,
+    local_git: Option<GitObservation>,
 }
 
 impl Index {
@@ -58,11 +60,17 @@ impl Index {
             session: None,
             retained_session: None,
             github: None,
+            local_git: None,
         }
     }
 
     pub fn with_github(mut self, github: Rc<RefCell<GitHub>>) -> Self {
         self.github = Some(github);
+        self
+    }
+
+    pub fn with_local_git(mut self, git: GitObservation) -> Self {
+        self.local_git = Some(git);
         self
     }
 }
@@ -466,9 +474,41 @@ impl Index {
                     scan_session(&mut self.session, &self.connection, context.cancel, worker)?;
                 store::scan(opened, &self.connection, &plan, input, context.cancel)
             }
+            Some("local-git") => {
+                let ticket = worker.ok_or_else(|| {
+                    HostError::new(
+                        "index.policy_denied",
+                        "a local Git Index source requires its operator-provisioned worker",
+                    )
+                })?;
+                let binding = declaration
+                    .get("binding")
+                    .and_then(Json::as_str)
+                    .ok_or_else(|| bad_declaration(name, "it has no local Git content binding"))?;
+                ticket.require_acquisition(&format!("git.content:{binding}"))?;
+                let git = self.local_git.as_ref().ok_or_else(|| {
+                    unavailable("local Git content acquisition is not configured".to_string())
+                })?;
+                let (selection, pin) = git.content_pins(binding)?;
+                if declaration.get("binding_sha256").and_then(Json::as_str) != Some(pin.as_str()) {
+                    return Err(HostError::new(
+                        "index.policy_denied",
+                        "the local Git content binding differs from the worker document pin",
+                    ));
+                }
+                let input = ScanInput::LocalGit {
+                    selection: &selection,
+                    acquire: Box::new(|deadline| {
+                        git.read_content(binding, context, Some(deadline))
+                    }),
+                };
+                let opened =
+                    scan_session(&mut self.session, &self.connection, context.cancel, worker)?;
+                store::scan(opened, &self.connection, &plan, input, context.cancel)
+            }
             other => Err(bad_declaration(
                 name,
-                format!("its source is {other:?}, and a source is fs or github"),
+                format!("its source is {other:?}, and a source is fs, github or local-git"),
             )),
         }
     }

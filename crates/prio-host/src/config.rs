@@ -42,7 +42,9 @@ use toml::Spanned;
 use toml::de::{DeTable, DeValue};
 
 use crate::modules::core::sha256_hex;
-use crate::modules::git_observation::{GitCheckout, disjoint_checkouts, valid_binding};
+use crate::modules::git_observation::{
+    GitCheckout, GitContentBinding, disjoint_checkouts, valid_binding,
+};
 use crate::policy::normalize_path;
 
 /// The statement timeout of a connection that does not set one.
@@ -181,6 +183,7 @@ pub struct GitObservationConfig {
     pub program: PathBuf,
     pub runtime_files: Vec<PathBuf>,
     pub checkouts: BTreeMap<String, GitCheckout>,
+    pub content: BTreeMap<String, GitContentBinding>,
 }
 
 /// What a host is configured with.
@@ -403,14 +406,55 @@ impl Reader<'_> {
         })
     }
 
+    fn git_content(&self, value: &Spanned<DeValue<'_>>) -> Result<GitContentBinding, String> {
+        let what = "a Git content binding";
+        let table = self.table(value, what)?;
+        let entries = self.known(table, what, &["checkout", "commit", "paths"])?;
+        let field = |key| {
+            entries
+                .iter()
+                .find(|(name, _)| name.get_ref().as_ref() == key)
+                .map(|(_, entry)| *entry)
+                .ok_or_else(|| self.error(value.span(), format!("{what} needs '{key}'")))
+        };
+        let string = |key| {
+            let entry = field(key)?;
+            entry
+                .get_ref()
+                .as_str()
+                .ok_or_else(|| self.error(entry.span(), format!("'{key}' must be a string")))
+        };
+        let paths = field("paths")?;
+        let paths = paths.get_ref().as_array().ok_or_else(|| {
+            self.error(
+                paths.span(),
+                "'paths' must be a list of repository-relative paths",
+            )
+        })?;
+        let paths = paths
+            .iter()
+            .map(|path| {
+                path.get_ref()
+                    .as_str()
+                    .map(str::to_owned)
+                    .ok_or_else(|| self.error(path.span(), "a Git content path must be a string"))
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        GitContentBinding::new(string("checkout")?, string("commit")?, paths)
+            .map_err(|message| self.error(value.span(), message))
+    }
+
     fn git(&self, value: &Spanned<DeValue<'_>>) -> Result<GitObservationConfig, String> {
         let table = self.table(value, "'git'")?;
         let mut program = None;
         let mut runtime_files = Vec::new();
         let mut checkouts = BTreeMap::new();
-        for (key, entry) in
-            self.known(table, "'git'", &["program", "runtime_files", "checkouts"])?
-        {
+        let mut content = BTreeMap::new();
+        for (key, entry) in self.known(
+            table,
+            "'git'",
+            &["program", "runtime_files", "checkouts", "content"],
+        )? {
             match key.get_ref().as_ref() {
                 "program" => program = Some(self.absolute_path(entry, "program")?),
                 "runtime_files" => {
@@ -426,13 +470,22 @@ impl Reader<'_> {
                         runtime_files.push(self.absolute_path(entry, "runtime_files")?);
                     }
                 }
-                _ => {
+                "checkouts" => {
                     for (name, value) in self.table(entry, "'git.checkouts'")? {
                         let label = name.get_ref();
                         if !valid_binding(label) {
                             return Err(self.error(name.span(), "a Git checkout binding name must have 1–128 letters, digits, underscores, dots or hyphens"));
                         }
                         checkouts.insert(label.to_string(), self.git_checkout(value)?);
+                    }
+                }
+                _ => {
+                    for (name, value) in self.table(entry, "'git.content'")? {
+                        let label = name.get_ref();
+                        if !valid_binding(label) {
+                            return Err(self.error(name.span(), "a Git content binding name must have 1–128 letters, digits, underscores, dots or hyphens"));
+                        }
+                        content.insert(label.to_string(), self.git_content(value)?);
                     }
                 }
             }
@@ -445,10 +498,20 @@ impl Reader<'_> {
                 "Git checkout roots must be distinct and nonoverlapping",
             ));
         }
+        if content
+            .values()
+            .any(|binding| !checkouts.contains_key(binding.checkout()))
+        {
+            return Err(self.error(
+                value.span(),
+                "a Git content binding names an unknown checkout",
+            ));
+        }
         Ok(GitObservationConfig {
             program,
             runtime_files,
             checkouts,
+            content,
         })
     }
 
@@ -579,6 +642,9 @@ impl Reader<'_> {
 /// argument exactly when the class takes one.
 fn check_capability(capability: &str) -> Result<(), String> {
     let (class, argument) = split_capability(capability);
+    if class == "git.content" && !argument.is_some_and(valid_binding) {
+        return Err("git.content needs one exact content binding identifier".to_owned());
+    }
     let Some((_, takes_argument)) = CAPABILITY_CLASSES.iter().find(|(name, _)| *name == class)
     else {
         let classes: Vec<&str> = CAPABILITY_CLASSES.iter().map(|(name, _)| *name).collect();
@@ -810,11 +876,37 @@ runtime_files = ["/tools/lib/libz.so"]
 path = "/example/linked"
 git_dir = "/example/source/.git/worktrees/linked"
 common_dir = "/example/source/.git"
+
+[git.content.catalogue]
+checkout = "sample"
+commit = "0123456789abcdef0123456789abcdef01234567"
+paths = ["data/first.prio", "data/second.prio"]
 "#;
         let git = HostConfig::parse(configured).unwrap().git.unwrap();
         assert_eq!(git.program, Path::new("/tools/bin/git"));
         assert_eq!(git.runtime_files, [Path::new("/tools/lib/libz.so")]);
         assert_eq!(git.checkouts["sample"].path, Path::new("/example/linked"));
+        assert_eq!(git.content["catalogue"].checkout(), "sample");
+        assert!(
+            HostConfig::parse(
+                &configured.replace("checkout = \"sample\"", "checkout = \"absent\"")
+            )
+            .is_err()
+        );
+        assert!(
+            HostConfig::parse(&configured.replace("data/first.prio", "../first.prio")).is_err()
+        );
+        assert!(
+            HostConfig::parse(&configured.replace("data/first.prio", "data/second.prio")).is_err()
+        );
+        assert!(
+            HostConfig::parse(
+                &configured.replace("0123456789abcdef0123456789abcdef01234567", "main")
+            )
+            .is_err()
+        );
+        assert!(check_capability("git.content:catalogue").is_ok());
+        assert!(check_capability("git.content:*").is_err());
         assert!(
             HostConfig::parse(&configured.replace("/example/linked", "/example/../linked"))
                 .is_err()

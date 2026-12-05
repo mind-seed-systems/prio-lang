@@ -8,6 +8,7 @@ use prio_host::modules::core::Core;
 use prio_host::{Capabilities, Host, Isolation, Report, RunOptions};
 use serde_json::Value as Json;
 use std::path::{Path, PathBuf};
+use std::process::Command;
 
 /// The workspace root.
 pub fn workspace() -> PathBuf {
@@ -15,6 +16,42 @@ pub fn workspace() -> PathBuf {
         .join("../..")
         .canonicalize()
         .expect("the workspace root")
+}
+
+pub fn git(checkout: &Path, args: &[&str]) -> String {
+    let output = Command::new("git")
+        .current_dir(checkout)
+        .env_clear()
+        .env("PATH", std::env::var_os("PATH").unwrap())
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .args(args)
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "git {args:?}: {output:?}");
+    String::from_utf8(output.stdout).unwrap().trim().to_owned()
+}
+
+pub fn git_host_config(checkout: &Path) -> String {
+    let program = prio_host::sandbox::find_program("git")
+        .unwrap()
+        .canonicalize()
+        .unwrap();
+    let output = Command::new("ldd").arg(&program).output().unwrap();
+    let libraries = String::from_utf8(output.stdout)
+        .unwrap()
+        .lines()
+        .filter_map(|line| {
+            line.split_ascii_whitespace()
+                .find(|word| word.starts_with('/'))
+                .map(PathBuf::from)
+        })
+        .collect::<Vec<_>>();
+    let git_dir = checkout.join(".git");
+    format!(
+        "[git]\nprogram = {program:?}\nruntime_files = {libraries:?}\n\
+         [git.checkouts.fixture]\npath = {checkout:?}\ngit_dir = {git_dir:?}\ncommon_dir = {git_dir:?}\n"
+    )
 }
 
 /// A scratch directory under `target/`, emptied on first use per process.

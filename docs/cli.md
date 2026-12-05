@@ -75,3 +75,14 @@ report and files written by the guest use separate options.
 
 See the [host specification](spec/host-interface.md#cancellation) and
 [diagnostic reference](diagnostics.md) for details.
+
+## Operate an Index
+
+Use `prio index-worker DOCUMENT --config FILE --worker NAME --source NAME`
+to reconcile an operator-provisioned source. See [Index operation](indexing.md#reconcile-as-a-durable-worker)
+for grants and scheduling.
+
+Use `prio index-worker --config FILE --git-content-binding-sha256 NAME` to
+obtain the current pin for a configured [local Git source](indexing.md#publish-a-local-git-source).
+The fingerprint command reads the host configuration and needs no database
+connection.

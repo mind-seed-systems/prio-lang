@@ -18,7 +18,7 @@ use crate::source::{SourceFile, Span};
 use crate::types::{Schema, SchemaField, Type};
 
 /// The capability classes a subagent can request.
-pub const CAPABILITY_CLASSES: [(&str, bool); 14] = [
+pub const CAPABILITY_CLASSES: [(&str, bool); 15] = [
     ("db", true),
     ("index.read", false),
     ("index.query", true),
@@ -26,6 +26,7 @@ pub const CAPABILITY_CLASSES: [(&str, bool); 14] = [
     ("index.write", false),
     ("github.read", true),
     ("git.read", true),
+    ("git.content", true),
     ("github.issues", true),
     ("github.pulls", true),
     ("fs.read", true),
@@ -94,7 +95,7 @@ impl Subagent {
 pub struct IndexDecl {
     pub name: String,
     pub span: Span,
-    /// `fs` or `github`.
+    /// `fs`, `github` or `local-git`.
     pub source: String,
     /// For `fs`: the directory, relative to the document.
     pub root: Option<String>,
@@ -103,6 +104,9 @@ pub struct IndexDecl {
     pub repos: Vec<String>,
     /// For `github`: which kinds of work-management evidence to read.
     pub work: Vec<String>,
+    /// For `local-git`: the exact operator binding and its current digest.
+    pub binding: Option<String>,
+    pub binding_sha256: Option<String>,
     pub include: Vec<String>,
     pub exclude: Vec<String>,
     pub extract: Vec<String>,
@@ -113,7 +117,7 @@ pub struct IndexDecl {
 impl IndexDecl {
     pub fn to_data(&self) -> Data {
         let optional = |value: &Option<String>| value.clone().map(Data::Str).unwrap_or(Data::Null);
-        Data::record(vec![
+        let mut data = vec![
             ("name", Data::str(&self.name)),
             ("source", Data::str(&self.source)),
             ("root", optional(&self.root)),
@@ -125,7 +129,12 @@ impl IndexDecl {
             ("extract", Data::list_of_strings(&self.extract)),
             ("visibility", Data::str(&self.visibility)),
             ("max_file_bytes", Data::Int(self.max_file_bytes as i64)),
-        ])
+        ];
+        if self.source == "local-git" {
+            data.push(("binding", optional(&self.binding)));
+            data.push(("binding_sha256", optional(&self.binding_sha256)));
+        }
+        Data::record(data)
     }
 }
 
@@ -267,12 +276,40 @@ pub fn inspect_document(file: &SourceFile) -> (Option<Checked>, Vec<Diagnostic>)
     check_document(document, None, diags, 0)
 }
 
+/// Checking the records of an inspected document exceeded the caller's budget.
+#[derive(Debug)]
+pub struct RecordCheckLimit;
+
+/// Checks parsed declarations under a record-check budget. Scripts stay inert
+/// and package imports remain unresolved.
+pub fn inspect_parsed_declarations(
+    document: Document,
+    mut diags: Vec<Diagnostic>,
+    record_check_budget: usize,
+) -> Result<(Option<Checked>, Vec<Diagnostic>), RecordCheckLimit> {
+    let library = document.sections_of(SectionKind::Export).next().is_some();
+    imports::declarations(&document, &mut diags);
+    imports::exports(&document, library, &mut diags);
+    check_document_with_budget(document, None, diags, 0, Some(record_check_budget))
+}
+
 fn check_document(
+    document: Document,
+    module: Option<Module>,
+    diags: Vec<Diagnostic>,
+    source: u32,
+) -> (Option<Checked>, Vec<Diagnostic>) {
+    check_document_with_budget(document, module, diags, source, None)
+        .expect("unbounded record checking cannot exhaust a budget")
+}
+
+fn check_document_with_budget(
     document: Document,
     module: Option<Module>,
     mut diags: Vec<Diagnostic>,
     source: u32,
-) -> (Option<Checked>, Vec<Diagnostic>) {
+    mut record_check_budget: Option<usize>,
+) -> Result<(Option<Checked>, Vec<Diagnostic>), RecordCheckLimit> {
     let structure_start = diags.len();
     let language_version = document
         .language_version()
@@ -285,7 +322,7 @@ fn check_document(
     checker.header(&document);
     let namespace = checker.namespace.clone();
     let schemas = checker.schemas(&document);
-    let records = checker.records(&document, &schemas);
+    let records = checker.records(&document, &schemas, &mut record_check_budget)?;
     let indexes = checker.indexes(&document);
     let subagents = checker.subagents(&document, module.as_ref(), &schemas, &indexes);
     for section in &document.sections {
@@ -300,7 +337,7 @@ fn check_document(
     }
     diags.sort_by_key(|d| (d.span.source, d.span.start, d.code));
     if crate::diag::has_errors(&diags) {
-        return (None, diags);
+        return Ok((None, diags));
     }
     let checked = language_version.map(|language_version| Checked {
         language_version,
@@ -313,7 +350,7 @@ fn check_document(
         indexes,
         records,
     });
-    (checked, diags)
+    Ok((checked, diags))
 }
 
 struct Checker<'a> {
@@ -508,7 +545,12 @@ impl Checker<'_> {
 
     // ----- records ------------------------------------------------------
 
-    fn records(&mut self, document: &Document, schemas: &[Schema]) -> Vec<Record> {
+    fn records(
+        &mut self,
+        document: &Document,
+        schemas: &[Schema],
+        budget: &mut Option<usize>,
+    ) -> Result<Vec<Record>, RecordCheckLimit> {
         let ids: HashSet<&str> = document
             .sections_of(SectionKind::Record)
             .map(|section| section.name.text.as_str())
@@ -517,6 +559,9 @@ impl Checker<'_> {
         for section in document.sections_of(SectionKind::Record) {
             if section.name.text.is_empty() {
                 continue;
+            }
+            if section.schema.is_some() {
+                spend_record_work(budget, schemas.len())?;
             }
             let schema = match &section.schema {
                 Some(name) => match schemas.iter().find(|schema| schema.name == name.text) {
@@ -533,7 +578,7 @@ impl Checker<'_> {
                 None => None,
             };
             if let Some(schema) = schema {
-                self.record_against_schema(section, schema, schemas);
+                self.record_against_schema(section, schema, schemas, budget)?;
             }
             for field in &section.fields {
                 self.references(&field.value, &ids);
@@ -558,7 +603,7 @@ impl Checker<'_> {
                 data,
             });
         }
-        records
+        Ok(records)
     }
 
     fn references(&mut self, value: &Value, ids: &HashSet<&str>) {
@@ -583,15 +628,22 @@ impl Checker<'_> {
         }
     }
 
-    fn record_against_schema(&mut self, section: &Section, schema: &Schema, schemas: &[Schema]) {
+    fn record_against_schema(
+        &mut self,
+        section: &Section,
+        schema: &Schema,
+        schemas: &[Schema],
+        budget: &mut Option<usize>,
+    ) -> Result<(), RecordCheckLimit> {
         let fields: Vec<(&str, Span, &Value)> = section
             .fields
             .iter()
             .map(|field| (field.key.text.as_str(), field.key.span, &field.value))
             .collect();
-        for (message, span) in conforms_fields(&fields, section.span, schema, schemas) {
+        for (message, span) in conforms_fields(&fields, section.span, schema, schemas, budget)? {
             self.error("P3301", span, message);
         }
+        Ok(())
     }
 
     // ----- index declarations -------------------------------------------
@@ -607,6 +659,8 @@ impl Checker<'_> {
                     "owner",
                     "repos",
                     "work",
+                    "binding",
+                    "binding-sha256",
                     "include",
                     "exclude",
                     "extract",
@@ -617,6 +671,8 @@ impl Checker<'_> {
             let source = self.text(section, "source", true).unwrap_or_default();
             let root = self.text(section, "root", false);
             let owner = self.text(section, "owner", false);
+            let binding = self.text(section, "binding", false);
+            let binding_sha256 = self.text(section, "binding-sha256", false);
             let repos: Vec<String> = self
                 .text_list(section, "repos")
                 .into_iter()
@@ -659,6 +715,47 @@ impl Checker<'_> {
                         self.error("P3101", field.key.span, "'root' applies to fs indexes only");
                     }
                 }
+                "local-git" => {
+                    if !binding.as_deref().is_some_and(|id| {
+                        (1..=128).contains(&id.len())
+                            && id
+                                .bytes()
+                                .all(|byte| byte.is_ascii_alphanumeric() || b"_.-".contains(&byte))
+                    }) {
+                        let span = section
+                            .field("binding")
+                            .map_or(section.span, |field| field.value.span);
+                        self.error(
+                            "P3101",
+                            span,
+                            "a local Git index needs one exact 'binding' identifier",
+                        );
+                    }
+                    if !binding_sha256.as_deref().is_some_and(|digest| {
+                        digest.len() == 64
+                            && digest
+                                .bytes()
+                                .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
+                    }) {
+                        let span = section
+                            .field("binding-sha256")
+                            .map_or(section.span, |field| field.value.span);
+                        self.error(
+                            "P3101",
+                            span,
+                            "a local Git index needs a lowercase 'binding-sha256' digest",
+                        );
+                    }
+                    for key in ["root", "owner", "repos", "work", "include", "exclude"] {
+                        if let Some(field) = section.field(key) {
+                            self.error(
+                                "P3101",
+                                field.key.span,
+                                format!("'{key}' does not apply to a local Git index; the operator binding owns the complete selection"),
+                            );
+                        }
+                    }
+                }
                 "" => {}
                 other => {
                     let span = section
@@ -668,8 +765,19 @@ impl Checker<'_> {
                     self.error(
                         "P3100",
                         span,
-                        format!("unknown index source '{other}'; expected fs or github"),
+                        format!("unknown index source '{other}'; expected fs, github or local-git"),
                     );
+                }
+            }
+            if matches!(source.as_str(), "fs" | "github") {
+                for key in ["binding", "binding-sha256"] {
+                    if let Some(field) = section.field(key) {
+                        self.error(
+                            "P3101",
+                            field.key.span,
+                            format!("'{key}' applies to local-git indexes only"),
+                        );
+                    }
                 }
             }
             let checked_list =
@@ -730,6 +838,8 @@ impl Checker<'_> {
                 owner,
                 repos,
                 work,
+                binding,
+                binding_sha256,
                 include: self
                     .text_list(section, "include")
                     .into_iter()
@@ -1158,10 +1268,10 @@ impl Checker<'_> {
             .any(|u| matches!(u.function.name, "index.scan" | "index.reconcile"));
         if scans {
             for index in indexes {
-                used_classes.insert(if index.source == "github" {
-                    "github.read"
-                } else {
-                    "fs.read"
+                used_classes.insert(match index.source.as_str() {
+                    "github" => "github.read",
+                    "local-git" => "git.content",
+                    _ => "fs.read",
                 });
             }
         }
@@ -1195,6 +1305,13 @@ impl Checker<'_> {
 
 // ----- conformance ------------------------------------------------------
 
+fn spend_record_work(budget: &mut Option<usize>, work: usize) -> Result<(), RecordCheckLimit> {
+    if let Some(remaining) = budget {
+        *remaining = remaining.checked_sub(work).ok_or(RecordCheckLimit)?;
+    }
+    Ok(())
+}
+
 /// Checks record fields against a schema. Returns each problem with the place
 /// it applies to.
 fn conforms_fields(
@@ -1202,13 +1319,28 @@ fn conforms_fields(
     whole: Span,
     schema: &Schema,
     schemas: &[Schema],
-) -> Vec<(String, Span)> {
+    budget: &mut Option<usize>,
+) -> Result<Vec<(String, Span)>, RecordCheckLimit> {
+    // Both passes compare the declared and supplied field names.
+    let comparisons = schema.fields.len().saturating_mul(fields.len());
+    spend_record_work(
+        budget,
+        comparisons
+            .saturating_mul(2)
+            .saturating_add(fields.len())
+            .saturating_add(schema.fields.len()),
+    )?;
     let mut problems = Vec::new();
     for declared in &schema.fields {
         match fields.iter().find(|(name, _, _)| *name == declared.name) {
-            Some((_, _, value)) => {
-                conforms(value, &declared.ty, schemas, &declared.name, &mut problems)
-            }
+            Some((_, _, value)) => conforms(
+                value,
+                &declared.ty,
+                schemas,
+                &declared.name,
+                &mut problems,
+                budget,
+            )?,
             None => {
                 if !declared.ty.is_optional() {
                     problems.push((
@@ -1227,14 +1359,14 @@ fn conforms_fields(
             continue;
         }
         match &schema.rest {
-            Some(rest) => conforms(value, rest, schemas, name, &mut problems),
+            Some(rest) => conforms(value, rest, schemas, name, &mut problems, budget)?,
             None => problems.push((
                 format!("schema '{}' has no field '{}'", schema.name, name),
                 *span,
             )),
         }
     }
-    problems
+    Ok(problems)
 }
 
 fn conforms(
@@ -1243,7 +1375,9 @@ fn conforms(
     schemas: &[Schema],
     path: &str,
     problems: &mut Vec<(String, Span)>,
-) {
+    budget: &mut Option<usize>,
+) -> Result<(), RecordCheckLimit> {
+    spend_record_work(budget, path.len().saturating_add(1))?;
     let mismatch = |problems: &mut Vec<(String, Span)>| {
         problems.push((
             format!(
@@ -1258,7 +1392,7 @@ fn conforms(
     match (ty, &value.kind) {
         (Type::Any, _) => {}
         (Type::Optional(_) | Type::Null, ValueKind::Null) => {}
-        (Type::Optional(inner), _) => conforms(value, inner, schemas, path, problems),
+        (Type::Optional(inner), _) => conforms(value, inner, schemas, path, problems, budget)?,
         (Type::String, ValueKind::Str(_)) => {}
         (Type::Integer, ValueKind::Int(_)) => {}
         (Type::Float, ValueKind::Float(_)) => {}
@@ -1289,7 +1423,8 @@ fn conforms(
                     schemas,
                     &format!("{}[{}]", path, index + 1),
                     problems,
-                );
+                    budget,
+                )?;
             }
         }
         (Type::Map(inner), ValueKind::Record(fields)) => {
@@ -1300,35 +1435,40 @@ fn conforms(
                     schemas,
                     &format!("{}.{}", path, key.text),
                     problems,
-                );
+                    budget,
+                )?;
             }
         }
         // A reference stands for a record; whether that record has the
         // schema is checked where both are known, when records are indexed.
         (Type::Named(_), ValueKind::Ref(_)) => {}
         (Type::Named(name), ValueKind::Record(fields)) => {
+            spend_record_work(budget, schemas.len())?;
             if let Some(schema) = schemas.iter().find(|schema| &schema.name == name) {
                 let fields: Vec<(&str, Span, &Value)> = fields
                     .iter()
                     .map(|(key, item)| (key.text.as_str(), key.span, item))
                     .collect();
-                for (message, span) in conforms_fields(&fields, value.span, schema, schemas) {
+                for (message, span) in
+                    conforms_fields(&fields, value.span, schema, schemas, budget)?
+                {
                     problems.push((format!("{path}: {message}"), span));
                 }
             }
         }
         (Type::Union(members), _) => {
-            let fits = members.iter().any(|member| {
+            for member in members {
                 let mut attempt = Vec::new();
-                conforms(value, member, schemas, path, &mut attempt);
-                attempt.is_empty()
-            });
-            if !fits {
-                mismatch(problems);
+                conforms(value, member, schemas, path, &mut attempt, budget)?;
+                if attempt.is_empty() {
+                    return Ok(());
+                }
             }
+            mismatch(problems);
         }
         _ => mismatch(problems),
     }
+    Ok(())
 }
 
 fn type_phrase(ty: &Type) -> String {

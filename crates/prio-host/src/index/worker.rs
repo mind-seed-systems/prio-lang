@@ -18,6 +18,7 @@ use uuid::Uuid;
 use crate::config::ConnectionConfig;
 use crate::error::HostError;
 use crate::modules::db::{Failure, Session};
+use crate::modules::git_observation::valid_binding;
 use crate::policy::Capabilities;
 
 /// The exact source an operator starts or marks dirty.
@@ -156,6 +157,7 @@ fn ticket(db: &mut impl GenericClient, binding: &Binding<'_>) -> Result<Ticket, 
         .iter()
         .any(|grant| match grant.split_once(':') {
             Some(("fs.read", path)) => !Path::new(path).is_absolute(),
+            Some(("git.content", binding)) => !valid_binding(binding),
             Some((
                 "github.read" | "git.read" | "catalogue.host" | "catalogue.storage"
                 | "catalogue.session",

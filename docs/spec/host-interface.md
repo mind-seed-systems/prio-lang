@@ -1,6 +1,6 @@
 # The host interface
 
-Interface version 0.0.5, protocol version 1. This document is normative for the
+Interface version 0.0.7, protocol version 1. This document is normative for the
 boundary between a compiled Prio program and its host. The single definition
 of the function list is `crates/prio-rt/src/api.rs`; this document describes
 it.
@@ -19,7 +19,7 @@ the host does not hand it.
 | `db.*` | Implemented for PostgreSQL with Unix sockets and configured verified TLS. |
 | `github.*`, `effects.*` | Implemented. The public verification suite uses scripted responses. A host provides the functions when configured for [GitHub access](#access). |
 | `agent.*` | Implemented with two adapters: `disabled` (the default; every call fails with `agent.unavailable`) and a recorded `fixture` for tests. There is no adapter for a live system: see [Orin integration](../orin.md). |
-| `index.*` | Implemented with a host-owned PostgreSQL store across runs. Filesystem scans use a granted root. GitHub acquisition is covered by scripted transport fixtures. |
+| `index.*` | Implemented with a host-owned PostgreSQL store across runs. Filesystem scans use a granted root. GitHub acquisition is covered by scripted transport fixtures. Operator workers acquire pinned local Git sources. |
 
 ## Protocol
 
@@ -28,7 +28,7 @@ line of JSON. The program speaks first.
 
 | From | Message | Reply |
 | --- | --- | --- |
-| program | `{"op":"hello","protocol":1,"build":KEY,"interface":"0.0.5"}` | The input, or a refusal |
+| program | `{"op":"hello","protocol":1,"build":KEY,"interface":"0.0.7"}` | The input, or a refusal |
 | program | `{"op":"call","fn":NAME,"args":[…]}` | A result |
 | program | `{"op":"print","text":TEXT}` | none |
 | program | `{"op":"finish","ok":true,"values":[…]}` | none |
@@ -89,6 +89,7 @@ declaring it.
 | `index.query` | Read a retained Index source | `namespace/source` |
 | `index.history` | Read retained revisions and evidence for a source | `namespace/source` |
 | `git.read` | Observe a host-bound Git checkout | Checkout ID |
+| `git.content` | Read a host-bound exact local Git commit selection | Exact content binding ID |
 | `index.write` | Scanning sources, storing declarations and rebuilding derived data | — |
 | `fs.read:<directory>` | Indexing files under a directory | A path; covers everything inside it |
 | `github.read:<owner>/<repo>` | Reading a repository and its work-management state | `owner/*` covers an owner's repositories |
@@ -189,6 +190,7 @@ No capability. These read nothing but their arguments.
 | `parse.json(text)` | The value. Fails with `parse.error`. |
 | `parse.yaml(text)`, `parse.toml(text)` | The value, read as described under [structured text](#structured-text). Fails with `parse.error`. |
 | `parse.markdown(text)` | `{headings = [{level, text, line, anchor}], links = [{text, target, line, image}]}`. Fenced code is skipped. |
+| `parse.prio(text)` | `{namespace, language, records, schemas}` from checked Prio declarations. Fails with `parse.error`. |
 | `encode.json(value [, {pretty = true}])` | JSON text |
 | `hash.sha256(text)` | Lowercase hexadecimal digest |
 
@@ -221,6 +223,27 @@ instead.
 (64-bit; beyond that is an error), a float a float (`inf` and `nan` are
 errors). A date or a time is a string, in the form it was written. Keys keep
 their order.
+
+#### Prio declarations
+
+`parse.prio` checks the supplied document's declarations with the current
+frontend. Scripts remain inert and package imports stay unresolved. The
+result gives the declared language label, document namespace, records in
+source order (`{id, schema, data}` as in `prio.records`) and a map from schema
+name to field names and rendered types. References use the existing
+`{"$ref":"namespace/id"}` form. A document-local unqualified reference
+receives the document namespace. Reference resolution across documents is
+an Index operation.
+
+The call accepts up to 256 KiB of text. It enforces budgets for record-schema
+checking and namespace expansion in references, and rejects record values
+with the reserved wire key `$prio`. If the frontend reports declaration
+errors, `parse.error` carries the first error's `code`, one-based `line` and
+`column`, and a `reason` limited to 512 characters. Unsupported formats and
+budget errors also use `parse.error`.
+
+The [compiled example](../../tests/conformance/prio/parse_prio.prio) shows
+typed data, references and access to a document with dormant script content.
 
 ### The program's own declarations
 
@@ -468,8 +491,8 @@ stores for data that must be isolated from different index readers.
 
 #### Retained Index reads and reconciliation
 
-The compatibility versions `0.0.4`, `0.0.3`, `0.0.2` and `0.2` remain accepted.
-The current retained interface is `0.0.5` over wire protocol `1`.
+The compatibility versions `0.0.6`, `0.0.5`, `0.0.4`, `0.0.3`, `0.0.2`
+and `0.2` remain accepted. The current interface is `0.0.7` over wire protocol `1`.
 
 | Function | Capability | Result |
 | --- | --- | --- |
@@ -697,6 +720,36 @@ sparse or split-index operation, external object alternates, reftable and
 worktree config extensions, can produce `git.unsupported`. These results
 leave the last verified observation available to an authorized reconciler.
 See [host Git bindings](../host-configuration.md#git-checkout-bindings).
+
+### Local Git commit content
+
+| Function | Capability | Result |
+| --- | --- | --- |
+| `git.content(binding)` | `git.content:<binding>` | The full commit ID and its authorized regular files in path order. |
+
+The caller names one configured content binding. The contract request and
+the host grant must each name that exact binding. Authority comes from the
+operator's checkout, full commit ID and exact path list. Git runs offline
+against the pinned object store. The host verifies the Git identity of
+every commit, tree and blob used in the read. The selected bytes are
+independent of which paths a worktree materializes and of unstaged edits.
+
+The result is `{commit, files}`. A file contains `path`, `object` (the
+Git blob ID), `executable`, `bytes` (its byte count), `sha256` (the hash of
+its original bytes), `encoding` and `content`. The encoding is `utf-8`
+for valid UTF-8 bytes and `base64` otherwise. Base64 uses the padded
+standard alphabet on one line.
+
+A request returns all selected files or fails. Unavailable, missing or
+inconsistent objects return `git.content_unavailable`. Selecting a tree,
+symlink, submodule or other non-regular entry returns
+`git.content_unsupported`. A read exceeding its time or byte budgets
+returns `git.content_limit`. Limits are 128 paths, 1,024 UTF-8 bytes and
+32 components per path, 64 KiB of commit data, 4 MiB of tree data, 1 MiB
+per file, 4 MiB of file data per call, and 12 seconds per acquisition.
+
+The [native acceptance fixture](../../crates/prio-cli/tests/git_content.rs)
+exercises scoped reads of sparse SHA-1 and SHA-256 repositories.
 
 ### GitHub
 
@@ -1021,6 +1074,8 @@ a host refuses a program built for another version rather than guess.
 | 0.0.3 | Scoped retained Index queries, named reconciliation requests and `git.observe`. |
 | 0.0.4 | Scoped attempt status, acquisition timestamps, entity-aware relationships and authoritative shared read policy. |
 | 0.0.5 | Pinned retained payload continuation reads. |
+| 0.0.6 | Read checked Prio declarations from supplied text with `parse.prio`. |
+| 0.0.7 | Acquire bounded, authorized local Git content from an exact commit. |
 
 The interface version is independent of the document format, wire protocol,
 index schema and project milestones. See the [version map](../README.md#current-state).
