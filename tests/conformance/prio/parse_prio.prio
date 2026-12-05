@@ -1,0 +1,72 @@
+# Conformance: checked Prio data
+
+prio: 0.0.3
+namespace: conformance.prio
+
+## subagent parse_data
+version: 0.1.0
+purpose: Read checked Prio records supplied as text
+entry: main
+
+## script main
+````lua
+function main()
+  local source = [=[
+# Synthetic catalogue
+prio: 0.0.4
+namespace: example.audio
+
+## import helper
+package: library
+module: example.helper
+
+## schema Track
+title: string
+duration: number
+previous: Track?
+
+## record track.first : Track
+title: Signal
+duration: 1
+
+## record track.second : Track
+title: Sound
+duration: 2.0
+previous: @track.first
+
+## record note
+previous: @another.release/track.last
+
+## script dormant
+```lua
+print("unexpected execution")
+error("a data read must not execute this script")
+```
+]=]
+  local data = parse.prio(source)
+  local first, second, note = data.records[1], data.records[2], data.records[3]
+  print(data.namespace, data.language, #data.records, data.schemas.Track.previous)
+  print(first.id, first.schema, first.data.title, math.type(first.data.duration))
+  print(second.id, second.schema, second.data.previous["$ref"], math.type(second.data.duration))
+  print(note.id, note.schema, note.data.previous["$ref"])
+  local encoded = encode.json(second.data.previous)
+  print(parse.json(encoded)["$ref"])
+  local malformed = string.gsub(source, "title: Sound", "title: true")
+  local ok, err = pcall(function() return parse.prio(malformed) end)
+  print(ok, err.kind, err.code, type(err.line), type(err.column), type(err.reason))
+  ok, err = pcall(function() return parse.prio(8) end)
+  print(ok, err.kind)
+end
+````
+
+## record expect
+stdout:
+```text
+example.audio	0.0.4	3	Track?
+track.first	Track	Signal	integer
+track.second	Track	example.audio/track.first	float
+note	nil	another.release/track.last
+example.audio/track.first
+false	parse.error	P3301	number	number	string
+false	host.bad_argument
+```

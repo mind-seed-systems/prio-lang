@@ -1,6 +1,6 @@
 # The host interface
 
-Interface version 0.0.5, protocol version 1. This document is normative for the
+Interface version 0.0.6, protocol version 1. This document is normative for the
 boundary between a compiled Prio program and its host. The single definition
 of the function list is `crates/prio-rt/src/api.rs`; this document describes
 it.
@@ -28,7 +28,7 @@ line of JSON. The program speaks first.
 
 | From | Message | Reply |
 | --- | --- | --- |
-| program | `{"op":"hello","protocol":1,"build":KEY,"interface":"0.0.5"}` | The input, or a refusal |
+| program | `{"op":"hello","protocol":1,"build":KEY,"interface":"0.0.6"}` | The input, or a refusal |
 | program | `{"op":"call","fn":NAME,"args":[…]}` | A result |
 | program | `{"op":"print","text":TEXT}` | none |
 | program | `{"op":"finish","ok":true,"values":[…]}` | none |
@@ -189,6 +189,7 @@ No capability. These read nothing but their arguments.
 | `parse.json(text)` | The value. Fails with `parse.error`. |
 | `parse.yaml(text)`, `parse.toml(text)` | The value, read as described under [structured text](#structured-text). Fails with `parse.error`. |
 | `parse.markdown(text)` | `{headings = [{level, text, line, anchor}], links = [{text, target, line, image}]}`. Fenced code is skipped. |
+| `parse.prio(text)` | `{namespace, language, records, schemas}` from checked Prio declarations. Fails with `parse.error`. |
 | `encode.json(value [, {pretty = true}])` | JSON text |
 | `hash.sha256(text)` | Lowercase hexadecimal digest |
 
@@ -221,6 +222,27 @@ instead.
 (64-bit; beyond that is an error), a float a float (`inf` and `nan` are
 errors). A date or a time is a string, in the form it was written. Keys keep
 their order.
+
+#### Prio declarations
+
+`parse.prio` checks the supplied document's declarations with the current
+frontend. Scripts remain inert and package imports stay unresolved. The
+result gives the declared language label, document namespace, records in
+source order (`{id, schema, data}` as in `prio.records`) and a map from schema
+name to field names and rendered types. References use the existing
+`{"$ref":"namespace/id"}` form. A document-local unqualified reference
+receives the document namespace. Reference resolution across documents is
+an Index operation.
+
+The call accepts up to 256 KiB of text. It enforces budgets for record-schema
+checking and namespace expansion in references, and rejects record values
+with the reserved wire key `$prio`. If the frontend reports declaration
+errors, `parse.error` carries the first error's `code`, one-based `line` and
+`column`, and a `reason` limited to 512 characters. Unsupported formats and
+budget errors also use `parse.error`.
+
+The [compiled example](../../tests/conformance/prio/parse_prio.prio) shows
+typed data, references and access to a document with dormant script content.
 
 ### The program's own declarations
 
@@ -468,8 +490,8 @@ stores for data that must be isolated from different index readers.
 
 #### Retained Index reads and reconciliation
 
-The compatibility versions `0.0.4`, `0.0.3`, `0.0.2` and `0.2` remain accepted.
-The current retained interface is `0.0.5` over wire protocol `1`.
+The compatibility versions `0.0.5`, `0.0.4`, `0.0.3`, `0.0.2` and `0.2`
+remain accepted. The current interface is `0.0.6` over wire protocol `1`.
 
 | Function | Capability | Result |
 | --- | --- | --- |
@@ -1021,6 +1043,7 @@ a host refuses a program built for another version rather than guess.
 | 0.0.3 | Scoped retained Index queries, named reconciliation requests and `git.observe`. |
 | 0.0.4 | Scoped attempt status, acquisition timestamps, entity-aware relationships and authoritative shared read policy. |
 | 0.0.5 | Pinned retained payload continuation reads. |
+| 0.0.6 | Read checked Prio declarations from supplied text with `parse.prio`. |
 
 The interface version is independent of the document format, wire protocol,
 index schema and project milestones. See the [version map](../README.md#current-state).
