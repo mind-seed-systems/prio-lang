@@ -1,5 +1,4 @@
-//! Base64 decoding (RFC 4648, the standard alphabet), as far as the contents
-//! API needs it: GitHub sends a file as padded base64 broken into lines.
+//! Base64 with the RFC 4648 standard alphabet.
 
 /// The value of a base64 digit.
 fn digit(byte: u8) -> Option<u32> {
@@ -61,11 +60,8 @@ pub fn decode(text: &str) -> Result<Vec<u8>, String> {
     Ok(out)
 }
 
-/// Encodes bytes as padded base64 in lines of sixty digits, the way the
-/// contents API sends a file. Only tests need it, to build what the decoder
-/// must read.
-#[cfg(test)]
-pub fn encode(bytes: &[u8]) -> String {
+/// Encodes bytes as padded base64 without line breaks.
+pub fn encode_compact(bytes: &[u8]) -> String {
     const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     let mut digits = String::new();
     for chunk in bytes.chunks(3) {
@@ -81,6 +77,13 @@ pub fn encode(bytes: &[u8]) -> String {
             }
         }
     }
+    digits
+}
+
+/// Reproduces the wrapped form GitHub sends in Contents API fixtures.
+#[cfg(test)]
+pub fn encode(bytes: &[u8]) -> String {
+    let digits = encode_compact(bytes);
     let mut out = String::new();
     for (index, digit) in digits.chars().enumerate() {
         if index > 0 && index.is_multiple_of(60) {

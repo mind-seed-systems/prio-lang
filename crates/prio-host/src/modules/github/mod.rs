@@ -11,7 +11,6 @@
 //! This module also serves `effects.*`: those functions are views of the
 //! ledger it writes.
 
-mod base64;
 mod index;
 mod read;
 #[cfg(test)]
@@ -23,7 +22,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde_json::{Map, Value as Json};
 
-use super::{Context, Module};
+use super::{Context, Module, base64};
 use crate::effects::Ledger;
 use crate::error::{HostError, arg_record, arg_str, bad_argument};
 

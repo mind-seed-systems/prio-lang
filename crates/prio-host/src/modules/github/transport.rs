@@ -364,9 +364,19 @@ fn drain<R: Read + Send + 'static>(pipe: Option<R>, limit: u64) -> Receiver<(Vec
 /// Runs a command to its end, or stops it when it takes too long. Returns
 /// how it ended and what it wrote to its standard error.
 pub(crate) fn run_process(
+    command: Command,
+    input: Option<Vec<u8>>,
+    timeout: Duration,
+) -> (Ended, Vec<u8>) {
+    run_process_capped(command, input, timeout, MAX_ANSWER)
+}
+
+/// Runs a command with an explicit bound on captured standard output.
+pub(crate) fn run_process_capped(
     mut command: Command,
     input: Option<Vec<u8>>,
     timeout: Duration,
+    output_limit: u64,
 ) -> (Ended, Vec<u8>) {
     command
         .stdin(if input.is_some() {
@@ -387,7 +397,7 @@ pub(crate) fn run_process(
             let _ = pipe.write_all(&bytes);
         });
     }
-    let stdout = drain(child.stdout.take(), MAX_ANSWER);
+    let stdout = drain(child.stdout.take(), output_limit);
     let stderr = drain(child.stderr.take(), MAX_DIAGNOSTICS);
     let deadline = Instant::now() + timeout;
     let status = loop {

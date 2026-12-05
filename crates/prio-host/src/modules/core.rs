@@ -4,6 +4,10 @@
 
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use prio_lang::SourceFile;
+use prio_lang::check::inspect_parsed_declarations;
+use prio_lang::data::Data;
+use prio_lang::doc::{SectionKind, Value, ValueKind, parse_document};
 use serde_json::{Map, Value as Json, json};
 use sha2::{Digest, Sha256};
 
@@ -68,6 +72,96 @@ fn schemas(manifest: &Json) -> Map<String, Json> {
         .and_then(Json::as_object)
         .cloned()
         .unwrap_or_default()
+}
+
+const MAX_PRIO_PARSE_BYTES: usize = 256 << 10;
+const MAX_PRIO_REFERENCE_BYTES: usize = 1 << 20;
+const MAX_PRIO_RECORD_CHECK_WORK: usize = 2_000_000;
+
+fn parse_prio(text: &str) -> Result<Json, HostError> {
+    if text.len() > MAX_PRIO_PARSE_BYTES {
+        return Err(HostError::new(
+            "parse.error",
+            format!("Prio text exceeds {MAX_PRIO_PARSE_BYTES} bytes"),
+        ));
+    }
+    let file = SourceFile::load("document.prio", text.as_bytes())
+        .map_err(|error| HostError::new("parse.error", format!("not valid Prio: {error}")))?;
+    prio_lang::with_deep_stack(|| checked_prio_data(&file))
+}
+
+fn checked_prio_data(file: &SourceFile) -> Result<Json, HostError> {
+    let (document, diagnostics) = parse_document(file);
+    let namespace_bytes = document.namespace().map_or(0, str::len);
+    let mut reference_budget = MAX_PRIO_REFERENCE_BYTES;
+    for record in document.sections_of(SectionKind::Record) {
+        for field in &record.fields {
+            check_wire_value(&field.value, namespace_bytes, &mut reference_budget)?;
+        }
+    }
+    let (checked, diagnostics) =
+        inspect_parsed_declarations(document, diagnostics, MAX_PRIO_RECORD_CHECK_WORK).map_err(
+            |_| HostError::new("parse.error", "Prio record checking exceeds its work limit"),
+        )?;
+    let Some(checked) = checked else {
+        let mut error = HostError::new("parse.error", "not valid Prio");
+        if let Some(first) = diagnostics.iter().find(|diagnostic| diagnostic.is_error()) {
+            let (line, column) = file.line_col(first.span.start);
+            let reason: String = first.message.chars().take(512).collect();
+            error = error
+                .with("code", first.code)
+                .with("line", line)
+                .with("column", column)
+                .with("reason", reason);
+        }
+        return Err(error);
+    };
+    let data = Data::record(vec![
+        ("namespace", Data::str(&checked.namespace)),
+        ("language", Data::str(checked.language_version)),
+        ("records", checked.records_data()),
+        ("schemas", checked.schemas_data()),
+    ]);
+    serde_json::from_str(&data.to_json())
+        .map_err(|_| HostError::new("parse.error", "Prio data cannot be encoded for the host"))
+}
+
+fn check_wire_value(
+    value: &Value,
+    namespace_bytes: usize,
+    reference_budget: &mut usize,
+) -> Result<(), HostError> {
+    match &value.kind {
+        ValueKind::Ref(reference) if reference.namespace.is_none() => {
+            // Projection copies the namespace into each local reference.
+            *reference_budget = reference_budget
+                .checked_sub(namespace_bytes)
+                .ok_or_else(|| {
+                    HostError::new(
+                        "parse.error",
+                        "Prio reference expansion exceeds its byte limit",
+                    )
+                })?;
+        }
+        ValueKind::List(items) => {
+            for item in items {
+                check_wire_value(item, namespace_bytes, reference_budget)?;
+            }
+        }
+        ValueKind::Record(fields) => {
+            for (key, item) in fields {
+                if key.text == "$prio" {
+                    return Err(HostError::new(
+                        "parse.error",
+                        "the wire key '$prio' is reserved",
+                    ));
+                }
+                check_wire_value(item, namespace_bytes, reference_budget)?;
+            }
+        }
+        _ => {}
+    }
+    Ok(())
 }
 
 /// Headings and links of a Markdown text, with the lines they are on.
@@ -203,6 +297,7 @@ impl Module for Core {
                     .map_err(|e| HostError::new("parse.error", format!("not valid TOML: {e}")))
             }
             "parse.markdown" => Ok(vec![markdown_outline(arg_str(args, 0, function)?)]),
+            "parse.prio" => parse_prio(arg_str(args, 0, function)?).map(|value| vec![value]),
             "encode.json" => {
                 let value = args.first().unwrap_or(&Json::Null);
                 let pretty = arg_record(args, 1, function)?
@@ -338,6 +433,52 @@ impl Module for Core {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn prio_parsing_bounds_text_reference_expansion_and_schema_work() {
+        let oversized = "x".repeat(MAX_PRIO_PARSE_BYTES + 1);
+        assert!(
+            parse_prio(&oversized)
+                .unwrap_err()
+                .message
+                .contains("text exceeds")
+        );
+
+        let namespace = "n".repeat(8192);
+        let references = "@previous, ".repeat(129);
+        let expanded = format!(
+            "# Reference data\nprio: 0.0.3\nnamespace: {namespace}\n\n## record previous\n\n## record next\nlinks: [{references}@previous]\n"
+        );
+        assert!(
+            parse_prio(&expanded)
+                .unwrap_err()
+                .message
+                .contains("reference expansion")
+        );
+
+        let nested = format!("{}false{}", "{a: ".repeat(28), "}".repeat(28));
+        let recursive = format!(
+            "# Schema data\nprio: 0.0.3\nnamespace: sample\n\n## schema Loop\na: Loop | Loop\n\n## record item : Loop\na: {nested}\n"
+        );
+        assert!(
+            parse_prio(&recursive)
+                .unwrap_err()
+                .message
+                .contains("work limit")
+        );
+    }
+
+    #[test]
+    fn prio_parsing_rejects_reserved_wire_keys() {
+        let text = concat!(
+            "# Data\nprio: 0.0.3\nnamespace: sample\n\n## record item\n",
+            "payload: {nested: [{\"$prio\": reserved}]}\n",
+        );
+        assert_eq!(
+            parse_prio(text).unwrap_err().message,
+            "the wire key '$prio' is reserved"
+        );
+    }
 
     #[test]
     fn timestamps() {

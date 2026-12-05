@@ -226,6 +226,31 @@ its approved paths before the next observation. A missing or unverified
 binding yields an acquisition error. Recording absence or changing project
 lifecycle requires independent evidence and authority.
 
+### Local Git content bindings
+
+A host can explicitly approve a finite file selection from a commit in a
+configured checkout. This extends the `[git]` configuration above.
+
+```toml
+[git.content.published-catalogue]
+checkout = "sample"
+commit = "0123456789abcdef0123456789abcdef01234567"
+paths = ["catalogue.prio", "records/sources.prio"]
+```
+
+Grant `git.content:published-catalogue` to the exact program that can read
+those files. Both the grant and the program's request use the exact binding
+name. Configure a new selection using an approved full SHA-1 or SHA-256
+commit ID and paths determined by the source's disclosure policy. A path is
+relative to the commit root and selects one regular file by its exact UTF-8
+name. The configured command, linked checkout metadata and scoped Git
+object store retain the isolation requirements of Git checkout observations.
+
+Changes to an operator binding change the authorized input to future runs.
+Keep all bindings in trusted host configuration outside indexed content.
+Use the [local content interface](spec/host-interface.md#local-git-commit-content)
+to interpret acquisition results and limits.
+
 ## Adapter settings
 
 GitHub and subagent adapters take their settings at host startup. See

@@ -1,5 +1,9 @@
 //! Read-only, checkout-scoped Git observations from host-owned bindings.
 
+mod content;
+
+pub use content::GitContentBinding;
+
 use std::collections::BTreeMap;
 use std::io::{BufRead, BufReader, Read};
 use std::os::fd::{AsRawFd, OwnedFd};
@@ -39,6 +43,7 @@ pub struct GitCheckout {
 /// mounted at their original absolute paths, never whole host trees.
 pub struct GitObservation {
     checkouts: BTreeMap<String, GitCheckout>,
+    content: BTreeMap<String, GitContentBinding>,
     program: PathBuf,
     runtime_files: Vec<PathBuf>,
     has_disjoint_bindings: bool,
@@ -53,6 +58,7 @@ impl GitObservation {
         let has_disjoint_bindings = disjoint_checkouts(&checkouts);
         Self {
             checkouts,
+            content: BTreeMap::new(),
             program,
             runtime_files,
             has_disjoint_bindings,
@@ -99,12 +105,15 @@ impl Module for GitObservation {
         args: &[Json],
         context: &mut Context<'_>,
     ) -> Result<Vec<Json>, HostError> {
-        if function != OPERATION {
-            return Err(unavailable());
+        let binding = arg_str(args, 0, function)?;
+        match function {
+            OPERATION => self.observe(binding, context, None),
+            content::OPERATION => self
+                .read_content(binding, context)
+                .map(|view| view.into_json()),
+            _ => Err(unavailable()),
         }
-        let binding = arg_str(args, 0, OPERATION)?;
-        self.observe(binding, context, None)
-            .map(|report| vec![report])
+        .map(|report| vec![report])
     }
 }
 

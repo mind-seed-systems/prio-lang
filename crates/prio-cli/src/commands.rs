@@ -688,11 +688,10 @@ pub fn run_cancellable(
         modules.push(Box::new(github));
     }
     if let Some(git) = config.git.clone() {
-        modules.push(Box::new(GitObservation::new(
-            git.checkouts,
-            git.program,
-            git.runtime_files,
-        )));
+        modules.push(Box::new(
+            GitObservation::new(git.checkouts, git.program, git.runtime_files)
+                .with_content(git.content),
+        ));
     }
     modules.push(agent_module(&options)?);
     let mut host = Host::new(modules);

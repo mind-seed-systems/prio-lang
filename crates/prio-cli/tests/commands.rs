@@ -204,7 +204,7 @@ fn version_reports_current_three_part_labels() {
         "{version}"
     );
     assert!(
-        version.lines().any(|line| line == "host interface 0.0.5"),
+        version.lines().any(|line| line == "host interface 0.0.7"),
         "{version}"
     );
 }
