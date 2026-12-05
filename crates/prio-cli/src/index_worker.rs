@@ -8,6 +8,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use prio_host::index::{glob::Filter, watch, worker};
+use prio_host::modules::git_observation::GitObservation;
 use prio_host::modules::github::{GhCli, GitHub};
 use prio_host::modules::index::Index;
 use prio_host::policy::normalize_path;
@@ -24,7 +25,13 @@ fn explain(error: HostError) -> String {
 pub fn run(args: &[String], out: &mut dyn Write, cancel: Arc<AtomicBool>) -> CommandResult {
     let options = Options::parse(
         args,
-        &["config", "worker", "source", "github"],
+        &[
+            "config",
+            "worker",
+            "source",
+            "github",
+            "git-content-binding-sha256",
+        ],
         &["watch", "hint"],
     )?;
     let required = |key| {
@@ -36,6 +43,27 @@ pub fn run(args: &[String], out: &mut dyn Write, cancel: Arc<AtomicBool>) -> Com
         return Err("index-worker accepts either --watch or --hint".to_string());
     }
     let config = HostConfig::load(Path::new(required("config")?))?;
+    let git = config.git.clone().map(|git| {
+        GitObservation::new(git.checkouts, git.program, git.runtime_files).with_content(git.content)
+    });
+    if let Some(binding) = options.value("git-content-binding-sha256") {
+        if !options.positional.is_empty()
+            || options.value("worker").is_some()
+            || options.value("source").is_some()
+            || options.value("github").is_some()
+            || options.flag("watch")
+            || options.flag("hint")
+        {
+            return Err(
+                "--git-content-binding-sha256 takes a configured selection and no worker options"
+                    .to_string(),
+            );
+        }
+        let git = git.ok_or_else(|| "the host has no configured Git bindings".to_string())?;
+        let digest = git.content_binding_sha256(binding).map_err(explain)?;
+        writeln!(out, "{digest}").map_err(|error| error.to_string())?;
+        return Ok(0);
+    }
     let connection = config
         .index_connection()
         .ok_or_else(|| "index-worker needs a configured Index connection".to_string())?;
@@ -52,6 +80,9 @@ pub fn run(args: &[String], out: &mut dyn Write, cancel: Arc<AtomicBool>) -> Com
         .iter()
         .find(|index| index.name == source)
         .ok_or_else(|| "the worker's document has no matching Index source".to_string())?;
+    if declaration.source == "local-git" && options.flag("watch") {
+        return Err("a local Git Index source uses one-shot reconciliation".to_string());
+    }
     let binding = worker::Binding {
         principal: required("worker")?,
         namespace: &loaded.checked.namespace,
@@ -64,6 +95,9 @@ pub fn run(args: &[String], out: &mut dyn Write, cancel: Arc<AtomicBool>) -> Com
         return Ok(0);
     }
     let mut index = Index::new(connection.clone());
+    if let Some(git) = git {
+        index = index.with_local_git(git);
+    }
     match options.value("github").unwrap_or("off") {
         "gh" => {
             let driver =

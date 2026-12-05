@@ -3,6 +3,7 @@
 mod content;
 
 pub use content::GitContentBinding;
+pub(crate) use content::Snapshot as GitSnapshot;
 
 use std::collections::BTreeMap;
 use std::io::{BufRead, BufReader, Read};
@@ -109,7 +110,7 @@ impl Module for GitObservation {
         match function {
             OPERATION => self.observe(binding, context, None),
             content::OPERATION => self
-                .read_content(binding, context)
+                .read_content(binding, context, None)
                 .map(|view| view.into_json()),
             _ => Err(unavailable()),
         }

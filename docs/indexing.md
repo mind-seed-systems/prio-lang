@@ -17,6 +17,7 @@ indexed content, or gives scripts authority to act on those instructions.
 | Index declarations in documents | Implemented: [document format](spec/document.md#index-declarations) |
 | Filesystem acquisition and path selection | Implemented and exercised against local file fixtures |
 | GitHub acquisition | Implemented and exercised against scripted transport fixtures |
+| Local Git acquisition | One-shot authenticated workers publish pinned commits from sparse checkouts through the retained Index |
 | PostgreSQL store, declaration application, search and rebuild | Implemented and exercised against disposable PostgreSQL |
 | Retained identities, revisions and evidence | PostgreSQL ledger with resumable import of recoverable step-1 data |
 | Retained queries and graph | Single-source capability-scoped exact, structured, full-text, history and Markdown graph reads |
@@ -70,6 +71,7 @@ the filters, result fields and errors for each operation.
 | Apply checked records and schemas or rebuild the store's derived data | `index.write` |
 | Scan a filesystem source | `index.write` and `fs.read` covering the root |
 | Scan named GitHub repositories | `index.write` and `github.read:<owner>/<repo>` for every repository |
+| Scan a local Git content binding | Operator worker policy with an exact `git.content:<binding>` acquisition grant |
 | Discover and scan the visible repositories of a GitHub owner | `index.write`, `github.read:<owner>/*` and read access covering each repository acquired |
 
 The GitHub connector must be enabled for acquisition. With the CLI, choose
@@ -132,7 +134,7 @@ prio index-worker source.prio --config host.toml --worker library --source docum
 
 A one-shot invocation takes a due or dirty claim. `--watch` starts with a
 sweep, then uses filesystem hints for a filesystem source and the configured
-schedule for all connectors. GitHub acquisition also requires `--github gh`.
+schedule for filesystem and GitHub sources. GitHub acquisition also requires `--github gh`.
 On Linux the observer subscribes to pinned directory descriptors and filters
 ordinary file hints using the declared selectors. Directory changes, overflow
 and lost subscriptions prompt revalidation. A periodic full sweep recovers
@@ -150,6 +152,55 @@ result commit together. The final transaction checks the source generation,
 attempt and current operator grant revision. A revoked worker closes only
 its interrupted attempt and leaves retained content and the publication
 watermark in place. A later authorized claim can recover the request.
+
+### Publish a local Git source
+
+Configure an exact [Git content binding](host-configuration.md#local-git-content-bindings)
+and obtain its current pin with:
+
+```sh
+prio index-worker --config host.toml --git-content-binding-sha256 release-notes
+```
+
+Name the binding in the checked declaration and replace the example digest
+with the resulting value:
+
+```prio check
+# Release notes
+prio: 0.0.3
+namespace: example.release
+
+## index notes
+source: local-git
+binding: release-notes
+binding-sha256: "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+extract: [text, prio]
+```
+
+Apply Index migration 11 through the trusted migration role before starting
+the worker. Provision the exact worker database role and OID, namespace and
+source, checked document path and SHA-256, and the independent acquisition
+grant `git.content:release-notes`. Keep role and connection setup under
+the [shared policy rules](#shared-role-and-policy-setup). Reconcile once:
+
+```sh
+prio index-worker source.prio --config host.toml --worker library --source notes
+```
+
+The source identity binds the approved checkout and the complete exact path
+selection. To publish another commit for that source, update the host
+binding commit, recompute its pin and authorize the new checked document digest.
+Preserving the same selection preserves the resource identities and history.
+Use a new source for a changed selection. A local Git worker takes one
+claim per invocation. Use `--hint` before the invocation to request
+reconciliation when the source has no due claim.
+
+Acquisition from a sparse checkout verifies every selected object before
+staging the complete set. The commit ID is retained in each document's
+acquisition provenance. Missing objects, unsupported entries, breached
+limits and worker revocation prevent new document publication. A failed
+attempt can be visible in status while the previous revisions remain
+available. An absent selected path supplies no deletion evidence.
 
 ### Shared role and policy setup
 
@@ -240,6 +291,9 @@ each parser found and the outcome of running it. Semantic retrieval is a
 
 An index declaration names a source:
 
+- `local-git`: the exact approved file selection of an operator-pinned local
+  Git commit, independent of the working-tree materialization.
+
 - `fs`: a directory. The files under `root`.
 - `github`: named repositories or the repositories visible to the host
   under an owner, plus the work-management evidence the declaration lists
@@ -250,8 +304,9 @@ An index declaration names a source:
   entries. Work observations are collected from separate listings and have
   their own retrieval times.
 
-A declaration is inert until a program passes its name to `index.scan`. The
-host resolves the declaration from the calling program's checked document.
+Filesystem and GitHub declarations are inert until a program or worker
+selects their checked declaration. A local Git declaration is selected by
+its one-shot worker. The host resolves the declaration from the checked document.
 A filesystem root is relative to that document. A GitHub scan needs a read
 grant for each repository, and wildcard discovery also needs the owner-wide
 grant. See [the host interface](spec/host-interface.md#the-index).

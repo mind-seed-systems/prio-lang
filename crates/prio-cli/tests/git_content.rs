@@ -2,24 +2,12 @@ mod common;
 
 use std::fs;
 use std::os::unix::fs::{PermissionsExt, symlink};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::Command;
 
 use serde_json::{Value as Json, json};
 
-fn git(checkout: &Path, args: &[&str]) -> String {
-    let output = Command::new("git")
-        .current_dir(checkout)
-        .env_clear()
-        .env("PATH", std::env::var_os("PATH").unwrap())
-        .env("GIT_CONFIG_NOSYSTEM", "1")
-        .env("GIT_CONFIG_GLOBAL", "/dev/null")
-        .args(args)
-        .output()
-        .unwrap();
-    assert!(output.status.success(), "git {args:?}: {output:?}");
-    String::from_utf8(output.stdout).unwrap().trim().to_owned()
-}
+use common::git;
 
 fn run(root: &Path, binding: &str, grant: &str) -> Json {
     let report = root.join("report.json");
@@ -49,25 +37,7 @@ fn run(root: &Path, binding: &str, grant: &str) -> Json {
 }
 
 fn write_config(root: &Path, checkout: &Path, commit: &str) {
-    let program = prio_host::sandbox::find_program("git")
-        .unwrap()
-        .canonicalize()
-        .unwrap();
-    let output = Command::new("ldd").arg(&program).output().unwrap();
-    let libraries = String::from_utf8(output.stdout).unwrap();
-    let libraries = libraries
-        .lines()
-        .filter_map(|line| {
-            line.split_ascii_whitespace()
-                .find(|word| word.starts_with('/'))
-                .map(PathBuf::from)
-        })
-        .collect::<Vec<_>>();
-    let git_dir = checkout.join(".git");
-    let mut definition = format!(
-        "[git]\nprogram = {program:?}\nruntime_files = {libraries:?}\n\
-         [git.checkouts.fixture]\npath = {checkout:?}\ngit_dir = {git_dir:?}\ncommon_dir = {git_dir:?}\n"
-    );
+    let mut definition = common::git_host_config(checkout);
     for (binding, paths) in [
         ("selection", &["hidden/binary", "visible/note"][..]),
         ("missing", &["hidden/absent", "visible/note"][..]),

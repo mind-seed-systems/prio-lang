@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 use command_fds::CommandFdExt;
 use serde_json::{Value as Json, json};
 
-use super::{Context, GitObservation, PinnedCheckout, bind, valid_binding};
+use super::{Context, GitCheckout, GitObservation, PinnedCheckout, bind, valid_binding};
 use crate::error::{HostError, bad_argument};
 use crate::modules::base64;
 use crate::modules::core::sha256_hex;
@@ -143,28 +143,68 @@ impl GitObservation {
         self
     }
 
-    pub(crate) fn read_content(
+    fn configured_content(
         &self,
         id: &str,
-        context: &Context<'_>,
-    ) -> Result<Snapshot, HostError> {
-        if !valid_binding(id) {
-            return Err(bad_argument(OPERATION, 0, "a host Git content binding"));
-        }
-        context.authority.require(OPERATION, Some(id))?;
+    ) -> Result<(&GitContentBinding, &GitCheckout), HostError> {
         let binding = self.content.get(id).ok_or_else(unavailable)?;
         let checkout = self
             .checkouts
             .get(&binding.checkout)
             .filter(|_| self.has_disjoint_bindings)
             .ok_or_else(unavailable)?;
+        Ok((binding, checkout))
+    }
+
+    /// The current binding pin the Index operator provisions in its worker document.
+    pub fn content_binding_sha256(&self, id: &str) -> Result<String, HostError> {
+        self.content_pins(id).map(|(_, pin)| pin)
+    }
+
+    pub(crate) fn content_pins(&self, id: &str) -> Result<(String, String), HostError> {
+        let (binding, checkout) = self.configured_content(id)?;
+        let strict_path =
+            |path: &std::path::Path| path.to_str().map(str::to_owned).ok_or_else(unavailable);
+        let selection = json!({
+            "version": 1,
+            "binding": id,
+            "checkout": binding.checkout,
+            "path": strict_path(&checkout.path)?,
+            "git_dir": strict_path(&checkout.git_dir)?,
+            "common_dir": strict_path(&checkout.common_dir)?,
+            "paths": binding.paths,
+        });
+        let scope = sha256_hex(selection.to_string().as_bytes());
+        let definition = json!({
+            "version": 1,
+            "selection": scope,
+            "commit": binding.commit,
+            "program": strict_path(&self.program)?,
+            "runtime_files": self.runtime_files.iter().map(|path| strict_path(path)).collect::<Result<Vec<_>, _>>()?,
+        });
+        let pin = sha256_hex(definition.to_string().as_bytes());
+        Ok((scope, pin))
+    }
+
+    pub(crate) fn read_content(
+        &self,
+        id: &str,
+        context: &Context<'_>,
+        deadline: Option<Instant>,
+    ) -> Result<Snapshot, HostError> {
+        if !valid_binding(id) {
+            return Err(bad_argument(OPERATION, 0, "a host Git content binding"));
+        }
+        context.authority.require(OPERATION, Some(id))?;
+        let (binding, checkout) = self.configured_content(id)?;
         let pinned = PinnedCheckout::open(checkout).map_err(|_| unavailable())?;
+        let limit_at = Instant::now() + TIME_LIMIT;
         let reader = ObjectReader {
             host: self,
             pinned: &pinned,
             context,
             config: synthetic_config(binding.commit.len()),
-            deadline: Instant::now() + TIME_LIMIT,
+            deadline: deadline.map_or(limit_at, |earlier| earlier.min(limit_at)),
             object_bytes: binding.commit.len() / 2,
         };
         let snapshot = reader.read(binding)?;
@@ -254,6 +294,9 @@ impl ObjectReader<'_, '_> {
             budget as u64,
         );
         check_cancel()?;
+        if Instant::now() >= self.deadline {
+            return Err(limit());
+        }
         let bytes = match ended {
             Ended::Exited {
                 success: true,

@@ -95,7 +95,7 @@ impl Subagent {
 pub struct IndexDecl {
     pub name: String,
     pub span: Span,
-    /// `fs` or `github`.
+    /// `fs`, `github` or `local-git`.
     pub source: String,
     /// For `fs`: the directory, relative to the document.
     pub root: Option<String>,
@@ -104,6 +104,9 @@ pub struct IndexDecl {
     pub repos: Vec<String>,
     /// For `github`: which kinds of work-management evidence to read.
     pub work: Vec<String>,
+    /// For `local-git`: the exact operator binding and its current digest.
+    pub binding: Option<String>,
+    pub binding_sha256: Option<String>,
     pub include: Vec<String>,
     pub exclude: Vec<String>,
     pub extract: Vec<String>,
@@ -114,7 +117,7 @@ pub struct IndexDecl {
 impl IndexDecl {
     pub fn to_data(&self) -> Data {
         let optional = |value: &Option<String>| value.clone().map(Data::Str).unwrap_or(Data::Null);
-        Data::record(vec![
+        let mut data = vec![
             ("name", Data::str(&self.name)),
             ("source", Data::str(&self.source)),
             ("root", optional(&self.root)),
@@ -126,7 +129,12 @@ impl IndexDecl {
             ("extract", Data::list_of_strings(&self.extract)),
             ("visibility", Data::str(&self.visibility)),
             ("max_file_bytes", Data::Int(self.max_file_bytes as i64)),
-        ])
+        ];
+        if self.source == "local-git" {
+            data.push(("binding", optional(&self.binding)));
+            data.push(("binding_sha256", optional(&self.binding_sha256)));
+        }
+        Data::record(data)
     }
 }
 
@@ -651,6 +659,8 @@ impl Checker<'_> {
                     "owner",
                     "repos",
                     "work",
+                    "binding",
+                    "binding-sha256",
                     "include",
                     "exclude",
                     "extract",
@@ -661,6 +671,8 @@ impl Checker<'_> {
             let source = self.text(section, "source", true).unwrap_or_default();
             let root = self.text(section, "root", false);
             let owner = self.text(section, "owner", false);
+            let binding = self.text(section, "binding", false);
+            let binding_sha256 = self.text(section, "binding-sha256", false);
             let repos: Vec<String> = self
                 .text_list(section, "repos")
                 .into_iter()
@@ -703,6 +715,47 @@ impl Checker<'_> {
                         self.error("P3101", field.key.span, "'root' applies to fs indexes only");
                     }
                 }
+                "local-git" => {
+                    if !binding.as_deref().is_some_and(|id| {
+                        (1..=128).contains(&id.len())
+                            && id
+                                .bytes()
+                                .all(|byte| byte.is_ascii_alphanumeric() || b"_.-".contains(&byte))
+                    }) {
+                        let span = section
+                            .field("binding")
+                            .map_or(section.span, |field| field.value.span);
+                        self.error(
+                            "P3101",
+                            span,
+                            "a local Git index needs one exact 'binding' identifier",
+                        );
+                    }
+                    if !binding_sha256.as_deref().is_some_and(|digest| {
+                        digest.len() == 64
+                            && digest
+                                .bytes()
+                                .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
+                    }) {
+                        let span = section
+                            .field("binding-sha256")
+                            .map_or(section.span, |field| field.value.span);
+                        self.error(
+                            "P3101",
+                            span,
+                            "a local Git index needs a lowercase 'binding-sha256' digest",
+                        );
+                    }
+                    for key in ["root", "owner", "repos", "work", "include", "exclude"] {
+                        if let Some(field) = section.field(key) {
+                            self.error(
+                                "P3101",
+                                field.key.span,
+                                format!("'{key}' does not apply to a local Git index; the operator binding owns the complete selection"),
+                            );
+                        }
+                    }
+                }
                 "" => {}
                 other => {
                     let span = section
@@ -712,8 +765,19 @@ impl Checker<'_> {
                     self.error(
                         "P3100",
                         span,
-                        format!("unknown index source '{other}'; expected fs or github"),
+                        format!("unknown index source '{other}'; expected fs, github or local-git"),
                     );
+                }
+            }
+            if matches!(source.as_str(), "fs" | "github") {
+                for key in ["binding", "binding-sha256"] {
+                    if let Some(field) = section.field(key) {
+                        self.error(
+                            "P3101",
+                            field.key.span,
+                            format!("'{key}' applies to local-git indexes only"),
+                        );
+                    }
                 }
             }
             let checked_list =
@@ -774,6 +838,8 @@ impl Checker<'_> {
                 owner,
                 repos,
                 work,
+                binding,
+                binding_sha256,
                 include: self
                     .text_list(section, "include")
                     .into_iter()
@@ -1202,10 +1268,10 @@ impl Checker<'_> {
             .any(|u| matches!(u.function.name, "index.scan" | "index.reconcile"));
         if scans {
             for index in indexes {
-                used_classes.insert(if index.source == "github" {
-                    "github.read"
-                } else {
-                    "fs.read"
+                used_classes.insert(match index.source.as_str() {
+                    "github" => "github.read",
+                    "local-git" => "git.content",
+                    _ => "fs.read",
                 });
             }
         }

@@ -226,6 +226,10 @@ const STEPS: &[(&str, &str)] = &[
         "durable catalogue observation publishers",
         include_str!("catalogue_publishers.sql"),
     ),
+    (
+        "operator-pinned local Git sources",
+        include_str!("local_git.sql"),
+    ),
 ];
 
 /// The steps in the form `db.migrate` reads them.

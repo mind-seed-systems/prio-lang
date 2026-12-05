@@ -252,20 +252,26 @@ visibility: private
 
 | Field | Applies to | Meaning |
 | --- | --- | --- |
-| `source` | all | `fs` or `github`. Required. |
+| `source` | all | `fs`, `github` or `local-git`. Required. |
 | `root` | `fs` | The directory to read, relative to the document. Required. |
 | `owner` | `github` | The account or organisation. Required. |
 | `repos` | `github` | Repository names, or `["*"]` for every repository visible to the host. Required. |
 | `work` | `github` | Work-management evidence to read: `issues`, `pulls`, `branches`, `runs`, `releases`, `milestones`. |
-| `include`, `exclude` | all | Glob patterns on paths. |
+| `binding` | `local-git` | Exact operator-configured Git content binding. Required. |
+| `binding-sha256` | `local-git` | Full lowercase SHA-256 pin of that host binding. Required. |
+| `include`, `exclude` | `fs`, `github` | Glob patterns on paths. |
 | `extract` | all | Extractors: `text`, `markdown`, `structured`, `rust`, `prio`. Default `[text]`. |
 | `visibility` | all | `private` (default) or `public`: what the indexed content may be shown to. |
-| `max-file-bytes` | all | Larger files are recorded but not read. Default 1048576. |
+| `max-file-bytes` | all | Default 1048576. Filesystem and GitHub scans record oversized entries as unread. A local Git scan fails if any selected file exceeds this limit. |
 
 A declaration is data. A compiled program can ask the host to scan it in
 a [configured index](../host-configuration.md#the-index). The host checks
 index and source capabilities before acquisition. See the [walkthroughs](../indexing.md)
 and [API reference](host-interface.md#the-index).
+
+An [operator-provisioned worker](../indexing.md#publish-a-local-git-source)
+runs each `local-git` declaration once per acquisition. The exact file
+selection belongs to the pinned host binding.
 
 ## Subagent contracts
 
